@@ -856,6 +856,120 @@ brain_gdn_conv_pool_bf16(const unsigned int* params, const float* mixed, const f
     brain_gdn_conv_pool_entry<unsigned short>(params, mixed, conv_w, hist, conv_out, rows);
 }
 
+// brain_gdn_recur_pool_reg: `brain_gdn_recur_pool` for a part without `cp.async` or 64 KB of shared memory a block (compute
+// below 8.0: a Pascal block holds at most 48 KB). The block is the same, 128 threads per (batch row, value head), and thread j
+// holds column j of the head's state in 128 registers, as the fused body's Phase C does (here nothing else is live beside it,
+// so nothing spills); the loads of the column are independent, all in flight at once. The gated norm's gate is params[7]
+// (0 SiLU, 1 sigmoid), as in `brain_gdn_decode`. Every expression is the fused body's for one row in its order, so the output
+// and the state are bit-identical to it.
+extern "C" __global__ void __launch_bounds__(BRAIN_GDN_HD)
+brain_gdn_recur_pool_reg(const unsigned int* params, const float* conv_out, const float* bproj, const float* aproj, const float* a_log,
+                         const float* dt_bias, float* state, const float* z, const float* norm_w, float* gated, const unsigned int* rows) {
+    const unsigned int nkh = params[0];
+    const unsigned int nvh = params[1];
+    const unsigned int group = params[2];
+    const float l2_eps = __uint_as_float(params[3]);
+    const float rms_eps = __uint_as_float(params[4]);
+    const float q_scale = __uint_as_float(params[5]);
+    const unsigned int b = params[6];
+    const bool sigmoid_gate = params[7] != 0u;
+    const unsigned int blk = blockIdx.y * gridDim.x + blockIdx.x;
+    const unsigned int bi = blk / nvh;                // batch row
+    const unsigned int vh = blk - bi * nvh;           // value head
+    if (bi >= b) { return; }                          // block-uniform
+    const unsigned int kh = vh / group;
+    const unsigned int j = threadIdx.x;               // column of the head's state
+    const unsigned long long key_dim = static_cast<unsigned long long>(nkh) * BRAIN_GDN_HD;
+    const unsigned long long conv_dim = 2ull * key_dim + static_cast<unsigned long long>(nvh) * BRAIN_GDN_HD;
+    const unsigned long long value_dim = static_cast<unsigned long long>(nvh) * BRAIN_GDN_HD;
+
+    __shared__ __align__(16) float qk[2][BRAIN_GDN_HD];
+    __shared__ __align__(16) float vo[BRAIN_GDN_HD];
+    __shared__ float gate_s[2];   // beta, decay
+    __shared__ float inv_rms;
+
+    // The column does not depend on the kernel before, so its loads are issued first.
+    float* col = state + (static_cast<unsigned long long>(rows[bi]) * nvh + vh) * BRAIN_GDN_HD * BRAIN_GDN_HD + j;
+    float s[BRAIN_GDN_HD];
+#pragma unroll
+    for (int i = 0; i < BRAIN_GDN_HD; ++i) { s[i] = col[static_cast<unsigned long long>(i) * BRAIN_GDN_HD]; }
+
+    BRAIN_PDL_ENTRY();
+    const float* co = conv_out + bi * conv_dim;
+    qk[0][j] = co[kh * BRAIN_GDN_HD + j];
+    qk[1][j] = co[key_dim + kh * BRAIN_GDN_HD + j];
+    const float v_in = co[2ull * key_dim + vh * BRAIN_GDN_HD + j];
+    if (j == 0) {
+        const float b_in = bproj[bi * nvh + vh];
+        const float a_in = aproj[bi * nvh + vh];
+        gate_s[0] = __fdiv_rn(1.0f, __fadd_rn(1.0f, expf(-b_in)));
+        const float xg = __fadd_rn(a_in, dt_bias[vh]);
+        const float softplus = __fadd_rn(fmaxf(xg, 0.0f), logf(__fadd_rn(1.0f, expf(-fabsf(xg)))));
+        gate_s[1] = expf(__fmul_rn(-expf(a_log[vh]), softplus));
+    }
+    __syncthreads();
+
+    // L2-normalise q and k: one thread each, the reference's own ascending walk.
+    if (j < 2u) {
+        const float r = __fdiv_rn(1.0f, __fsqrt_rn(__fadd_rn(brain_sum_sq(qk[j]), l2_eps)));
+        float4* v4 = reinterpret_cast<float4*>(qk[j]);
+#pragma unroll
+        for (int i = 0; i < BRAIN_GDN_HD / 4; ++i) {
+            const float4 x = v4[i];
+            v4[i] = make_float4(__fmul_rn(x.x, r), __fmul_rn(x.y, r), __fmul_rn(x.z, r), __fmul_rn(x.w, r));
+        }
+    }
+    __syncthreads();
+
+    // The delta rule on column j, the fused body's Phase C for one row.
+    const float4* qn4 = reinterpret_cast<const float4*>(qk[0]);
+    const float4* kn4 = reinterpret_cast<const float4*>(qk[1]);
+    const float decay = gate_s[1];
+#pragma unroll
+    for (int i = 0; i < BRAIN_GDN_HD; ++i) { s[i] = __fmul_rn(s[i], decay); }
+    float kv = 0.0f;
+#pragma unroll
+    for (int i = 0; i < BRAIN_GDN_HD / 4; ++i) {
+        const float4 k4 = kn4[i];
+        kv = __fadd_rn(kv, __fmul_rn(k4.x, s[4 * i + 0]));
+        kv = __fadd_rn(kv, __fmul_rn(k4.y, s[4 * i + 1]));
+        kv = __fadd_rn(kv, __fmul_rn(k4.z, s[4 * i + 2]));
+        kv = __fadd_rn(kv, __fmul_rn(k4.w, s[4 * i + 3]));
+    }
+    const float delta = __fmul_rn(gate_s[0], __fsub_rn(v_in, kv));
+    // The rank-1 update goes through `0.0f + k * delta`, as the reference's `bmm_acc` computes it.
+#pragma unroll
+    for (int i = 0; i < BRAIN_GDN_HD / 4; ++i) {
+        const float4 k4 = kn4[i];
+        s[4 * i + 0] = __fadd_rn(s[4 * i + 0], __fadd_rn(0.0f, __fmul_rn(k4.x, delta)));
+        s[4 * i + 1] = __fadd_rn(s[4 * i + 1], __fadd_rn(0.0f, __fmul_rn(k4.y, delta)));
+        s[4 * i + 2] = __fadd_rn(s[4 * i + 2], __fadd_rn(0.0f, __fmul_rn(k4.z, delta)));
+        s[4 * i + 3] = __fadd_rn(s[4 * i + 3], __fadd_rn(0.0f, __fmul_rn(k4.w, delta)));
+    }
+    float o = 0.0f;
+#pragma unroll
+    for (int i = 0; i < BRAIN_GDN_HD / 4; ++i) {
+        const float4 q4 = qn4[i];
+        o = __fadd_rn(o, __fmul_rn(q4.x, s[4 * i + 0]));
+        o = __fadd_rn(o, __fmul_rn(q4.y, s[4 * i + 1]));
+        o = __fadd_rn(o, __fmul_rn(q4.z, s[4 * i + 2]));
+        o = __fadd_rn(o, __fmul_rn(q4.w, s[4 * i + 3]));
+    }
+    vo[j] = __fmul_rn(q_scale, o);
+#pragma unroll
+    for (int i = 0; i < BRAIN_GDN_HD; ++i) { col[static_cast<unsigned long long>(i) * BRAIN_GDN_HD] = s[i]; }
+    __syncthreads();
+
+    // The gated RMSNorm: the inverse RMS of the head is one thread's walk in the chain's order.
+    if (j == 0) { inv_rms = __fdiv_rn(1.0f, __fsqrt_rn(__fadd_rn(__fdiv_rn(brain_rms_sum_sq(vo), static_cast<float>(BRAIN_GDN_HD)), rms_eps))); }
+    const float nw = norm_w[j];
+    const float zin = z[bi * value_dim + static_cast<unsigned long long>(vh) * BRAIN_GDN_HD + j];
+    __syncthreads();
+    const float nrm = __fmul_rn(__fmul_rn(vo[j], inv_rms), nw);
+    const float gate = sigmoid_gate ? brain_sigmoid(zin) : brain_silu(zin);
+    gated[bi * value_dim + static_cast<unsigned long long>(vh) * BRAIN_GDN_HD + j] = __fmul_rn(nrm, gate);
+}
+
 // ---- kernels that need compute 8.0 or 9.0 ---------------------------------------------------------------------------
 //
 // Everything above runs on any part the backend supports. The split recurrences below stage their state tile with

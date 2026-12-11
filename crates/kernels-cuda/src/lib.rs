@@ -4962,6 +4962,24 @@ pub const ALL: &[CudaKernel] = &[
         src: include_str!("../cu/gdn_decode.cu"),
     },
     CudaKernel {
+        name: "gdn_recur_pool_reg",
+        // The split pooled Gated DeltaNet decode's recurrence for a part below compute 8.0, asked for by name (`gpu_core::Fused`); see
+        // `cu/gdn_decode.cu`.
+        op: Op::RmsNorm,
+        weight: Dtype::F32,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: BASELINE_MIN_CC,
+        entry: "brain_gdn_recur_pool_reg",
+        what: "gdn_recur_pool with each thread's state column held in registers instead of a shared tile (no cp.async, no 64 KB block), the gated norm's gate SiLU or sigmoid; bit-identical to the fused body",
+        reported: "native:gdn_recur_pool_reg",
+        block_dim: 128,
+        tile: (1, 1),
+        shared_bytes: (2 * 128 + 128) * 4 + 12,
+        programmatic: true,
+        src: include_str!("../cu/gdn_decode.cu"),
+    },
+    CudaKernel {
         name: "gdn_recur_pool_stream",
         // The streaming recurrence of the split pooled decode over an f32 pool, asked for by name (`gpu_core::Fused`); see `cu/gdn_decode.cu`.
         op: Op::RmsNorm,

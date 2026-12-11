@@ -827,7 +827,7 @@ fn a_fused_decode_launch_is_priced_as_the_chain_it_replaces() {
 }
 
 /// One decode step of a Qwen4 GDN layer (16 key heads x 2 value heads, sigmoid gate) through the portable chain against
-/// the one-launch native kernel, each the best of 50 runs, bracketed by `poll_wait` (`--ignored --nocapture`).
+/// the native step (`gdn_mixer_decode_fused`), each the best of 50 runs, bracketed by `poll_wait` (`--ignored --nocapture`).
 #[brain_testutil::test]
 #[ignore = "a measurement on a card; run explicitly with --ignored --nocapture"]
 fn measure_the_sigmoid_gated_decode_step_against_the_chain() {

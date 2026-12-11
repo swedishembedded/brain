@@ -1190,11 +1190,12 @@ pub fn gdn_mixer_decode_state_fwd(
     gated
 }
 
-/// [`gdn_mixer_decode_fwd`] for ONE sequence as a single native launch - the
-/// `gdn_decode` kernel, which does the conv, the gates, the delta-rule state
-/// update and the gated norm that function dispatches nineteen kernels for, and
-/// leaves `stream`'s state and conv window updated exactly as it does. Returns
-/// `gated` (`[1, value_dim]`).
+/// [`gdn_mixer_decode_fwd`] for ONE sequence natively - the conv, the gates, the
+/// delta-rule state update and the gated norm that function dispatches nineteen
+/// kernels for, leaving `stream`'s state and conv window updated exactly as it
+/// does: the split pair (`gdn_conv_pool`, then a block per value head) where the
+/// device offers it, else the one-launch `gdn_decode` kernel (a block per key
+/// head). Returns `gated` (`[1, value_dim]`).
 ///
 /// `None` - nothing submitted, `stream` untouched - where the device is not
 /// offered the kernel, or the shape is outside its block shape: one sequence,
@@ -1238,7 +1239,7 @@ pub fn rows_fused_offered(g: &Gpu, shape: &GdnMixerShape) -> bool {
 }
 
 /// [`gdn_mixer_decode_fused`] for `rows` CONSECUTIVE tokens of one sequence in a
-/// single launch: the rows are taken in order inside the kernel, each from the
+/// single launch (one row takes the split pair where it is offered): the rows are taken in order inside the kernel, each from the
 /// state and conv window the previous one left, so the outputs, the state and
 /// the window are exactly what `rows` single steps produce. `shape.gdn.t` must
 /// be `rows`; the inputs and the returned `gated` are `[rows, ..]`.
@@ -1264,6 +1265,9 @@ pub fn gdn_mixer_rows_fused(
     }
     let gated = g.storage(rows as u64 * shape.value_dim() as u64);
     let params = [shape.nkh, gdn.h, shape.group(), f(1e-6), f(shape.rms_eps), f(1.0f32 / (gdn.dk as f32).sqrt()), rows, shape.decode_gate_param()];
+    if rows == 1 && split_step_one(g, shape, w, mixed_qkv, bproj, aproj, z, stream, &params, &gated) {
+        return Some(gated);
+    }
     let step = g.fused_step(
         gpu_core::Fused::GdnDecode,
         &[mixed_qkv, w.conv1d_weight, stream.hist, bproj, aproj, w.a_log, w.dt_bias, stream.state, z, w.norm_weight, &gated],
@@ -1271,6 +1275,28 @@ pub fn gdn_mixer_rows_fused(
     )?;
     g.submit(&[], &[step]);
     Some(gated)
+}
+
+/// One decode step of one sequence as the split pair the pooled decode runs where the device offers it for every gate: the
+/// conv of every channel (`gdn_conv_pool`), then a block per value head for the rest (`gdn_recur_pool_reg`), the sequence's
+/// state and window a pool of one row. The single-launch body runs a block per key head (16 on a 16-key-head layer, under
+/// the multiprocessors of a mid-size card); the split runs twice as many blocks for the recurrence, bit-identical to it.
+/// `false` (nothing submitted) where a launch is not offered; `params` are the single-launch body's for one row.
+#[allow(clippy::too_many_arguments)]
+fn split_step_one(g: &Gpu, shape: &GdnMixerShape, w: &GdnMixerWeights, mixed_qkv: &DeviceBuffer, bproj: &DeviceBuffer, aproj: &DeviceBuffer, z: &DeviceBuffer, stream: &GdnStream, params: &[u32; 8], gated: &DeviceBuffer) -> bool {
+    let (conv, recur) = (gpu_core::Fused::GdnConvPool, gpu_core::Fused::GdnRecurPoolReg);
+    let conv_params = [shape.nkh, shape.gdn.h, 1, 0];
+    if !(g.has_fused(conv) && g.has_fused(recur) && conv.serves(&conv_params) && recur.serves(params)) {
+        return false;
+    }
+    // Pool row 0 of a one-row pool: the zero-filled word.
+    let row = g.storage(1);
+    let conv_out = g.storage_uninit(shape.conv_dim() as u64);
+    let conv_step = g.fused_step(conv, &[mixed_qkv, w.conv1d_weight, stream.hist, &conv_out, &row], &conv_params);
+    let recur_step = conv_step.is_some().then(|| g.fused_step(recur, &[&conv_out, bproj, aproj, w.a_log, w.dt_bias, stream.state, z, w.norm_weight, gated, &row], params)).flatten();
+    let (Some(conv_step), Some(recur_step)) = (conv_step, recur_step) else { return false };
+    g.submit(&[], &[conv_step, recur_step]);
+    true
 }
 
 /// [`gdn_mixer_decode_state_fwd`] for a BATCH over pool rows as a single native

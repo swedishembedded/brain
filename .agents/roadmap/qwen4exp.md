@@ -73,9 +73,9 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   equals one prefill to 4e-7 and the reference's uncached 68-token forward to 1e-6. Flipping the GDN gate back to
   SiLU fails the gate. Not materialised by the port (pinned by later stages): GDN `conv.out`/`core.out`, QSA
   `q_norm`/`k_norm`/probabilities/indexer internals (QSA's own test compares those), PLE `norm_key`/`norm_query`.
-  The GDN gated norm's gate is `GdnMixerShape::out_gate` (sigmoid here); the one-sequence native decode kernel
-  (`gdn_decode`) takes it (params index 7), the pooled, verify and chunked kernels are SiLU-only and decline it, so
-  those paths run the portable chain.
+  The GDN gated norm's gate is `GdnMixerShape::out_gate` (sigmoid here); the one-sequence native decode (`gdn_decode`, and
+  the split pair's `gdn_recur_pool_reg`) takes it (params index 7), the other pooled, verify and chunked kernels are
+  SiLU-only and decline it, so those paths run the portable chain.
   The reference's GDN convolution cache keeps the last `kernel` inputs per channel, the port the `kernel - 1` the
   next step reads.
 - Real-weight parity (`tests/it/real_slice.rs`): the first four layers (three GDN, the QSA layer at index 3, PLE on
@@ -232,6 +232,7 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   | start (the pass above) | 10.54 | 180.6 | 1577 |
   | freed blocks held for reuse | 6.97 | 274.2 | 2373 |
   | bf16 GEMV at 2 to 8 rows without the library | 6.89 | 297.8 | 2376 |
+  | GDN decode step as the split pair | 6.82 | 311.6 | 2373 |
 
   Freed blocks held: an nsys trace of a batch-1 decode step (268 launches, 5.7 ms of kernels) showed 224 `cuMemAlloc` and
   224 `cuMemFree` a step, the frees waiting for the device; `Qwen4Device` now has both of a stage's handles (its own and
@@ -251,6 +252,17 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   suite pass on CUDA with it, except two failures that fail identically without it (qwen35moe
   `the_int8_tier_computes_the_reference_w8a8_function`: its golden predates the dumper; qwen35
   `a_parameter_sharded_run_resumes_exactly_and_writes_a_checkpoint`: 1.39e-3 against a 1.18e-3 bound).
+
+  GDN decode step as the split pair: the one-launch `gdn_decode` runs a block per key head (16 here, on a 30-multiprocessor
+  card), because the q and k conv windows a key head's value heads share are rewritten in place. The split pair the pooled
+  decode already had (`gdn_conv_pool`, then a block per value head) takes the conv out, but its recurrence stages a 64 KB
+  f32 tile with `cp.async` (compute 8.0; a Pascal block holds 48 KB). `gdn_recur_pool_reg` is that recurrence with each
+  thread's state column in registers, the gate SiLU or sigmoid (params index 7), bit-identical to the fused body (the
+  byte-identity tests of `gdn_decode_native.rs` run through it; a sigmoid-as-SiLU mutation fails them);
+  `gdn_mixer_decode_fused` takes it for one row where it is offered. Per layer and sequence (kernel timing): 79 -> 41 + 9 us
+  at one sequence, 83 -> 42 us at four; one layer step with its host submit 138 -> 66 us
+  (`measure_the_sigmoid_gated_decode_step_against_the_chain`). The recurrence still reads its 2 MB of state at about 100
+  GB/s (32 blocks of 4 warps). Measured on the P40 only; a card with `cp.async` takes the same pair at one row.
 - Catalog (`catalog::resident_qwen4exp`): a safetensors directory or the official GGUF text model, served under the
   scheduler; the prompt is the release's chat encoding (`reasoning_effort` off/low/high/xhigh, tools), the reply read by
   the Qwen3.8 scanner (think block, `<function=>` calls), which reads every well-formed reply of the

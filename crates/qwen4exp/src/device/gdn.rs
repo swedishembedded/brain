@@ -9,8 +9,8 @@
 //! state and convolution window resident.
 //!
 //! The gated norm's gate is the configuration's (a sigmoid in the release). A decoded row runs the one-sequence native
-//! decode kernel where the device offers it (`gdn_mixer_decode_fused`, which takes either gate and equals the portable
-//! chain bit for bit): one launch per sequence in place of the chain's nineteen. Elsewhere a batch whose sequences each
+//! decode where the device offers it (`gdn_mixer_decode_fused`, which takes either gate and equals the portable chain bit
+//! for bit): one or two launches per sequence in place of the chain's nineteen. Elsewhere a batch whose sequences each
 //! bring one row is one decode step over all of them (`gdn_mixer_decode_fwd`: the states gathered into one slab, one
 //! recurrent step, scattered back); the native pooled and chunked kernels are SiLU-only, so the chunked forward of a
 //! prefill runs the portable chain, each sequence's rows in turn. The projections always run once over the whole batch.

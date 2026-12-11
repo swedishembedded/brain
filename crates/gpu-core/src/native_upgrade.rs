@@ -3363,6 +3363,10 @@ pub enum Fused {
     /// [`Fused::GdnDecodePool`] replaces, with a block per value head and the conv outside, so many more blocks run at once.
     GdnRecurPool,
     GdnRecurPoolBf16,
+    /// `gdn_recur_pool_reg`: [`Fused::GdnRecurPool`] over an f32 pool for a device below compute 8.0 (no `cp.async`, at most 48 KB of
+    /// shared memory a block): each thread holds its state column in registers. Bit-identical to the fused body; params as
+    /// [`Fused::GdnDecodePool`] with index 7 the gated norm's gate (0 SiLU, 1 sigmoid, as [`Fused::GdnDecode`]'s); the same bindings.
+    GdnRecurPoolReg,
     /// `gdn_recur_pool_stream`: [`Fused::GdnRecurPool`] over an f32 pool built for the memory roof - the state tile arrives by one bulk
     /// copy before anything the conv kernel wrote is read, a thread owns two adjacent columns over half the rows, one bulk store returns
     /// the tile; agrees with the exact body to f32 reassociation. The same bindings; params as [`Fused::GdnDecodePool`], whose index 7
@@ -4051,6 +4055,7 @@ impl Fused {
             Fused::GdnConvPoolBf16 => "gdn_conv_pool_bf16",
             Fused::GdnRecurPool => "gdn_recur_pool",
             Fused::GdnRecurPoolBf16 => "gdn_recur_pool_bf16",
+            Fused::GdnRecurPoolReg => "gdn_recur_pool_reg",
             Fused::GdnDecodePoolStreamBf16 => "gdn_decode_pool_stream_bf16",
             Fused::GdnDecodePoolWide => "gdn_decode_pool_wide",
             Fused::GdnDecodePoolWideBf16 => "gdn_decode_pool_wide_bf16",
@@ -4103,7 +4108,7 @@ impl Fused {
             Fused::GdnDecode => GDN_DECODE_BINDINGS,
             Fused::GdnDecodePool | Fused::GdnDecodePoolBf16 | Fused::GdnDecodePoolWide | Fused::GdnDecodePoolWideBf16 | Fused::GdnDecodePoolStreamBf16 => GDN_DECODE_POOL_BINDINGS,
             Fused::GdnConvPool | Fused::GdnConvPoolBf16 => GDN_CONV_POOL_BINDINGS,
-            Fused::GdnRecurPool | Fused::GdnRecurPoolBf16 | Fused::GdnRecurPoolStream => GDN_RECUR_POOL_BINDINGS,
+            Fused::GdnRecurPool | Fused::GdnRecurPoolBf16 | Fused::GdnRecurPoolStream | Fused::GdnRecurPoolReg => GDN_RECUR_POOL_BINDINGS,
             Fused::GdnVerifyPool | Fused::GdnVerifyPoolStreamBf16 => GDN_VERIFY_POOL_BINDINGS,
             Fused::GdnConvVerifyPool => GDN_CONV_VERIFY_POOL_BINDINGS,
             Fused::GdnRecurVerifyPool | Fused::GdnRecurVerifyPoolStream => GDN_RECUR_VERIFY_POOL_BINDINGS,
@@ -4216,6 +4221,11 @@ impl Fused {
                 let step = GdnDecodeChain::pooled(params)?;
                 Some(step.staged(step.recurrence()))
             }
+            Fused::GdnRecurPoolReg => {
+                let gate = if *params.get(7)? == 0 { "silu" } else { "sigmoid" };
+                let step = GdnDecodeChain { gate, ..GdnDecodeChain::pooled(params)? };
+                Some(step.staged(step.recurrence()))
+            }
             Fused::GdnConvPool | Fused::GdnConvPoolBf16 => {
                 let (nkh, nvh, b) = (*params.first()?, *params.get(1)?, *params.get(2)?);
                 // Only the conv's shape is read; the norms' epsilons and the scale belong to the recurrence.
@@ -4251,6 +4261,7 @@ impl Fused {
             Fused::GdnDecodePool | Fused::GdnDecodePoolBf16 | Fused::GdnDecodePoolStreamBf16 | Fused::GdnVerifyPool | Fused::GdnVerifyPoolStreamBf16 | Fused::GdnRecurVerifyPool | Fused::GdnRecurVerifyPoolStream | Fused::GdnRecurPool | Fused::GdnRecurPoolBf16 | Fused::GdnRecurPoolStream => {
                 matches!(params, [nkh, nvh, group, _, _, _, b, _] if *nkh >= 1 && (1..=3).contains(group) && *nvh == nkh * group && *b >= 1)
             }
+            Fused::GdnRecurPoolReg => matches!(params, [nkh, nvh, group, _, _, _, b, gate] if *nkh >= 1 && (1..=3).contains(group) && *nvh == nkh * group && *b >= 1 && *gate <= 1),
             Fused::GdnConvPool | Fused::GdnConvPoolBf16 | Fused::GdnConvVerifyPool => matches!(params, [nkh, nvh, b, _] if *nkh >= 1 && *nvh >= *nkh && nvh % nkh == 0 && *b >= 1),
             Fused::GdnCommitPool | Fused::GdnCommitPoolBf16 => matches!(params, [b, state_len, hist_len, _] if *b >= 1 && *state_len >= 4 && state_len % 4 == 0 && hist_len % 4 == 0 && hist_len <= state_len),
             // A head is one 256-thread block holding up to 512 values; the
@@ -4337,7 +4348,7 @@ impl Fused {
             Fused::GdnDecode => params[0],
             Fused::GdnDecodePool | Fused::GdnDecodePoolBf16 | Fused::GdnDecodePoolWide | Fused::GdnDecodePoolWideBf16 | Fused::GdnDecodePoolStreamBf16 | Fused::GdnVerifyPool | Fused::GdnVerifyPoolStreamBf16 => params[0] * params[6],
             // A block a (sequence, value head), and 256 channels a block.
-            Fused::GdnRecurPool | Fused::GdnRecurPoolBf16 | Fused::GdnRecurVerifyPool | Fused::GdnRecurPoolStream | Fused::GdnRecurVerifyPoolStream => params[1] * params[6],
+            Fused::GdnRecurPool | Fused::GdnRecurPoolBf16 | Fused::GdnRecurPoolReg | Fused::GdnRecurVerifyPool | Fused::GdnRecurPoolStream | Fused::GdnRecurVerifyPoolStream => params[1] * params[6],
             Fused::GdnConvPool | Fused::GdnConvPoolBf16 | Fused::GdnConvVerifyPool => (params[2] * (2 * params[0] + params[1]) * 128).div_ceil(256),
             Fused::GdnCommitPool | Fused::GdnCommitPoolBf16 => params[0] * params[1].div_ceil(GDN_COMMIT_TILE),
             Fused::GqaDecodePrep | Fused::GqaDecodePrepI8 => (params[0] + params[1]) * params[6],
