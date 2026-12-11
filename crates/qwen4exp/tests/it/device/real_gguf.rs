@@ -213,8 +213,8 @@ fn the_real_release_tokenizes_the_prompts_as_llama_cpp_does() {
 /// cosine 0.991, `the_device_forward_of_the_real_release_tracks_the_host_forward_stage_by_stage`). The raw-logit cosine
 /// of a peaked row is set by its unlikely tail (0.915 on the 601-token prompt's first row, where llama.cpp's top logit
 /// leads by 4.7), so the distributions are compared by their KL divergence. Measured (one card, and split 20 + 20 over
-/// two, the same numbers): KL at most 2.9e-2 nats, mean 4.7e-3 / 1.4e-3 / 1.4e-3 over the three prompts' 32 rows each;
-/// median cosine 0.996 to 0.997; top-1 on all 96 rows, top-5 overlap 441 of 480; every greedy token of all three.
+/// two, the same numbers): KL at most 6.1e-2 nats, mean 4.5e-3 / 1.7e-3 / 2.3e-3 over the three prompts' 32 rows each;
+/// median cosine 0.996 to 0.997; top-1 on all 96 rows, top-5 overlap 437 of 480; every greedy token of all three.
 #[brain_testutil::test]
 fn the_real_release_on_the_cards_follows_llama_cpp() {
     let Some(path) = gguf() else { return };
