@@ -334,8 +334,6 @@ impl QsaCache {
                 return Err(format!("qsa: {name} holds {} values, not {want}", w.len()));
             }
         }
-        let start = self.len;
-
         let mut query = Vec::with_capacity(rows * sh.out_dim());
         let mut gate = Vec::with_capacity(rows * sh.out_dim());
         for head in x.q_full.chunks_exact(2 * hd) {
@@ -349,11 +347,28 @@ impl QsaCache {
         self.keys.extend_from_slice(&k);
         self.values.extend_from_slice(x.v);
 
-        let iq = Self::index_queries(sh, norms, x.index_qk, x.cos, x.sin, rows);
-        let id = sh.index_head_dim;
-        for (r, qk) in x.index_qk.chunks_exact(sh.index_qk_dim()).enumerate() {
+        let selection = self.extend_index(sh, norms, x.index_qk, x.cos, x.sin, rows)?;
+        let (attn, gated) = attend(sh, &q, &self.keys, &self.values, &gate, &selection)?;
+        Ok(QsaStep { selection, attn, gated })
+    }
+
+    /// The indexer half of [`Self::extend`]: appends `rows` tokens' index keys (`index_qk`
+    /// `[rows, index_qk_dim]`, rotary rows `cos`/`sin` `[rows, rope_half]`) and returns each new query's selection.
+    /// A cache used only through this method holds no attention keys or values: what a trainer that runs the
+    /// attention elsewhere needs to replay the forward's selection.
+    pub fn extend_index(&mut self, sh: &QsaShape, norms: &QsaNorms, index_qk: &[f32], cos: &[f32], sin: &[f32], rows: usize) -> Result<Selection, String> {
+        let (half, id) = (sh.rope_half, sh.index_head_dim);
+        if index_qk.len() != rows * sh.index_qk_dim() || cos.len() != rows * half || sin.len() != rows * half {
+            return Err(format!("qsa: index_qk ({}), cos ({}) and sin ({}) do not hold {rows} rows", index_qk.len(), cos.len(), sin.len()));
+        }
+        if norms.index_q_norm.len() != id || norms.index_k_norm.len() != id {
+            return Err(format!("qsa: the indexer norms hold {} and {} values, not {id}", norms.index_q_norm.len(), norms.index_k_norm.len()));
+        }
+        let start = self.len;
+        let iq = Self::index_queries(sh, norms, index_qk, cos, sin, rows);
+        for (r, qk) in index_qk.chunks_exact(sh.index_qk_dim()).enumerate() {
             let key = &qk[sh.index_heads * id..];
-            self.push_index_key(sh, norms, key, &x.cos[r * half..(r + 1) * half], &x.sin[r * half..(r + 1) * half]);
+            self.push_index_key(sh, norms, key, &cos[r * half..(r + 1) * half], &sin[r * half..(r + 1) * half]);
         }
         self.len += rows;
 
@@ -367,9 +382,7 @@ impl QsaCache {
             selection.ids[r * width..r * width + tokens.len()].copy_from_slice(&tokens);
             selection.lens.push(tokens.len() as u32);
         }
-
-        let (attn, gated) = attend(sh, &q, &self.keys, &self.values, &gate, &selection)?;
-        Ok(QsaStep { selection, attn, gated })
+        Ok(selection)
     }
 }
 

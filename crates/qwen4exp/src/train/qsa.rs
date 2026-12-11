@@ -19,7 +19,7 @@
 use model::hostmath::scalar::Fp;
 use model::lsa::attend::{sparse_attention, sparse_attention_backward, AttentionShape};
 use model::lsa::Selection;
-use model::qsa::{QsaCache, QsaNorms, QsaRows, QsaShape};
+use model::qsa::{QsaCache, QsaNorms, QsaShape};
 use model::rope_scaling::base_inv_freq;
 use model::rope_table::inv_freq_rows;
 
@@ -65,18 +65,25 @@ fn name(layer: usize, leaf: &str) -> String {
 
 /// The selection of every query of `x` (positions from 0), made by the serving path's cache from the f32 projections.
 fn select<T: Fp>(sh: &QsaShape, w: &View<T>, layer: usize, x: &[T], d: usize, cos: &[f32], sin: &[f32]) -> Result<Selection, String> {
+    index_selection(sh, &|leaf| Ok(cast(w.get(&name(layer, leaf))?)), &cast(x), d, cos, sin)
+}
+
+/// The QSA layers' indexer tensors (the leaves [`index_selection`] reads), each layer's under its `self_attn` scope.
+pub(crate) const INDEXER_LEAVES: [&str; 4] = ["indexer.q_proj.weight", "indexer.k_proj.weight", "indexer.q_layernorm.weight", "indexer.k_layernorm.weight"];
+
+/// The selection of every query of `x [n, d]` (positions from 0, rotary rows `cos`/`sin`), from the indexer alone:
+/// `weight(leaf)` reads the layer's [`INDEXER_LEAVES`] in the stored convention. The attention's own projections
+/// play no part, so a trainer that runs the attention on a device selects with this from its layer input.
+pub(crate) fn index_selection(sh: &QsaShape, weight: &dyn Fn(&str) -> Result<Vec<f32>, String>, x: &[f32], d: usize, cos: &[f32], sin: &[f32]) -> Result<Selection, String> {
     let n = x.len() / d;
-    let x32: Vec<f32> = cast(x);
-    let f = |leaf: &str| -> Result<Vec<f32>, String> { Ok(cast(w.get(&name(layer, leaf))?)) };
-    let project = |leaf: &str, out: usize| -> Result<Vec<f32>, String> { Ok(linear(&x32, &f(leaf)?, n, d, out)) };
-    let (q_full, k, v) = (project("q_proj.weight", sh.q_full_dim())?, project("k_proj.weight", sh.kv_dim())?, project("v_proj.weight", sh.kv_dim())?);
-    let mut iqk = f("indexer.q_proj.weight")?;
-    iqk.extend(f("indexer.k_proj.weight")?);
-    let index_qk = linear(&x32, &iqk, n, d, sh.index_qk_dim());
-    let (qn, kn, iqn, ikn) = (f("q_norm.weight")?, f("k_norm.weight")?, f("indexer.q_layernorm.weight")?, f("indexer.k_layernorm.weight")?);
-    let norms = QsaNorms { q_norm: &qn, k_norm: &kn, index_q_norm: &iqn, index_k_norm: &ikn };
-    let step = QsaCache::new().extend(sh, &norms, &QsaRows { q_full: &q_full, k: &k, v: &v, index_qk: &index_qk, cos, sin }, n)?;
-    Ok(step.selection)
+    let [iq, ik, iqn, ikn] = INDEXER_LEAVES;
+    let mut iqk = weight(iq)?;
+    iqk.extend(weight(ik)?);
+    let index_qk = linear(x, &iqk, n, d, sh.index_qk_dim());
+    let (iqn, ikn) = (weight(iqn)?, weight(ikn)?);
+    // The attention norms are not read by the indexer; `extend_index` checks only the indexer's.
+    let norms = QsaNorms { q_norm: &[], k_norm: &[], index_q_norm: &iqn, index_k_norm: &ikn };
+    QsaCache::new().extend_index(sh, &norms, &index_qk, cos, sin, n)
 }
 
 /// The mixer output `[n, hidden]` of decoder layer `layer` for its input `x [n, hidden]` at positions `0..n`, reading
