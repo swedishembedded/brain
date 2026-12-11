@@ -24,7 +24,7 @@ pub fn silu(x: &[f32], out: &mut [f32]) {
         let xi = &x[off * SIMD_LANES..off * SIMD_LANES + o.len()];
         #[cfg(target_arch = "x86_64")]
         if use_avx2 {
-            unsafe { silu_avx2(xi, o) };
+            whole_vectors([xi], o, |[x], o| unsafe { silu_avx2(x, o) });
             return;
         }
         for (oo, &v) in o.iter_mut().zip(xi) {
@@ -37,25 +37,46 @@ pub fn silu(x: &[f32], out: &mut [f32]) {
 /// an elementwise span, so that spans cut where a single-threaded pass would cut its vectors.
 const SIMD_LANES: usize = 8;
 
+/// Runs `kernel`, an elementwise microkernel over whole [`SIMD_LANES`]-wide vectors (`out[i]` from `inputs[..][i]`
+/// and `out[i]` alone), over all of `out`: the whole vectors in place, then the partial last one padded to a vector.
+/// Every element takes the vector arithmetic (the vector `exp`, fused multiply-adds) wherever it sits, so its value
+/// does not depend on the slice's length: the rows of a batch stacked into one call equal each row run alone, which a
+/// scalar tail (libm `exp`, separate multiply and add) would break for the elements it takes.
+#[cfg(target_arch = "x86_64")]
+fn whole_vectors<const I: usize>(inputs: [&[f32]; I], out: &mut [f32], kernel: impl Fn([&[f32]; I], &mut [f32])) {
+    let n = out.len();
+    let whole = n - n % SIMD_LANES;
+    kernel(inputs.map(|x| &x[..whole]), &mut out[..whole]);
+    if whole == n {
+        return;
+    }
+    let tail = n - whole;
+    let pad = |x: &[f32]| {
+        let mut lanes = [0.0f32; SIMD_LANES];
+        lanes[..tail].copy_from_slice(&x[whole..n]);
+        lanes
+    };
+    let padded = inputs.map(pad);
+    let mut lanes = pad(out);
+    kernel(padded.each_ref().map(|x| x.as_slice()), &mut lanes);
+    out[whole..].copy_from_slice(&lanes[..tail]);
+}
+
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
+/// Whole vectors only (see [`whole_vectors`]).
 unsafe fn silu_avx2(x: &[f32], out: &mut [f32]) {
     use std::arch::x86_64::*;
     let n = x.len();
+    debug_assert!(n.is_multiple_of(SIMD_LANES) && out.len() == n);
     let one = _mm256_set1_ps(1.0);
     let neg = _mm256_set1_ps(-1.0);
-    let mut i = 0usize;
-    while i + 8 <= n {
+    for i in (0..n).step_by(SIMD_LANES) {
         let v = _mm256_loadu_ps(x.as_ptr().add(i));
         // sigmoid(v) = 1/(1+exp(-v)); silu = v*sigmoid(v).
         let e = exp256_ps(_mm256_mul_ps(v, neg));
         let den = _mm256_add_ps(one, e);
         _mm256_storeu_ps(out.as_mut_ptr().add(i), _mm256_div_ps(v, den));
-        i += 8;
-    }
-    for j in i..n {
-        let v = *x.get_unchecked(j);
-        *out.get_unchecked_mut(j) = v / (1.0 + (-v).exp());
     }
 }
 
@@ -81,7 +102,7 @@ pub fn silu_mul(a: &[f32], b: &[f32], out: &mut [f32]) {
         let (ai, bi) = (&a[lo..lo + o.len()], &b[lo..lo + o.len()]);
         #[cfg(target_arch = "x86_64")]
         if use_avx2 {
-            unsafe { silu_mul_avx2(ai, bi, o) };
+            whole_vectors([ai, bi], o, |[a, b], o| unsafe { silu_mul_avx2(a, b, o) });
             return;
         }
         for ((oo, &av), &bv) in o.iter_mut().zip(ai).zip(bi) {
@@ -93,26 +114,20 @@ pub fn silu_mul(a: &[f32], b: &[f32], out: &mut [f32]) {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
+/// Whole vectors only (see [`whole_vectors`]).
 unsafe fn silu_mul_avx2(a: &[f32], b: &[f32], out: &mut [f32]) {
     use std::arch::x86_64::*;
-    let n = a.len().min(b.len()).min(out.len());
+    let n = out.len();
+    debug_assert!(n.is_multiple_of(SIMD_LANES) && a.len() == n && b.len() == n);
     let one = _mm256_set1_ps(1.0);
     let neg = _mm256_set1_ps(-1.0);
-    let mut i = 0usize;
-    while i + 8 <= n {
+    for i in (0..n).step_by(SIMD_LANES) {
         let av = _mm256_loadu_ps(a.as_ptr().add(i));
         let bv = _mm256_loadu_ps(b.as_ptr().add(i));
         let e = exp256_ps(_mm256_mul_ps(av, neg));
         let den = _mm256_add_ps(one, e);
         let silu = _mm256_div_ps(av, den);
         _mm256_storeu_ps(out.as_mut_ptr().add(i), _mm256_mul_ps(silu, bv));
-        i += 8;
-    }
-    for j in i..n {
-        let av = *a.get_unchecked(j);
-        let bv = *b.get_unchecked(j);
-        let silu = av / (1.0 + (-av).exp());
-        *out.get_unchecked_mut(j) = silu * bv;
     }
 }
 
@@ -839,7 +854,7 @@ pub(crate) fn affine_relu_inplace(buf: &mut [f32], s: f32, b: f32) {
 pub(crate) fn affine_sigmoid_inplace(buf: &mut [f32], s: f32, b: f32) {
     #[cfg(target_arch = "x86_64")]
     if crate::isa::isa_tier() != crate::isa::IsaTier::Scalar {
-        unsafe { affine_sigmoid_avx2(buf, s, b) };
+        whole_vectors([], buf, |[], o| unsafe { affine_sigmoid_avx2(o, s, b) });
         return;
     }
     for v in buf.iter_mut() {
@@ -850,24 +865,20 @@ pub(crate) fn affine_sigmoid_inplace(buf: &mut [f32], s: f32, b: f32) {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
+/// Whole vectors only (see [`whole_vectors`]).
 unsafe fn affine_sigmoid_avx2(buf: &mut [f32], s: f32, b: f32) {
     use std::arch::x86_64::*;
     let n = buf.len();
+    debug_assert!(n.is_multiple_of(SIMD_LANES));
     let sv = _mm256_set1_ps(s);
     let bv = _mm256_set1_ps(b);
     let one = _mm256_set1_ps(1.0);
     let neg = _mm256_set1_ps(-1.0);
-    let mut i = 0usize;
-    while i + 8 <= n {
+    for i in (0..n).step_by(SIMD_LANES) {
         let v = _mm256_loadu_ps(buf.as_ptr().add(i));
         let z = _mm256_fmadd_ps(v, sv, bv);
         let e = exp256_ps(_mm256_mul_ps(z, neg));
         _mm256_storeu_ps(buf.as_mut_ptr().add(i), _mm256_div_ps(one, _mm256_add_ps(one, e)));
-        i += 8;
-    }
-    for j in i..n {
-        let z = *buf.get_unchecked(j) * s + b;
-        *buf.get_unchecked_mut(j) = 1.0 / (1.0 + (-z).exp());
     }
 }
 
@@ -877,7 +888,7 @@ unsafe fn affine_sigmoid_avx2(buf: &mut [f32], s: f32, b: f32) {
 pub(crate) fn affine_silu_inplace(buf: &mut [f32], s: f32, b: f32) {
     #[cfg(target_arch = "x86_64")]
     if crate::isa::isa_tier() != crate::isa::IsaTier::Scalar {
-        unsafe { affine_silu_avx2(buf, s, b) };
+        whole_vectors([], buf, |[], o| unsafe { affine_silu_avx2(o, s, b) });
         return;
     }
     for v in buf.iter_mut() {
@@ -888,24 +899,20 @@ pub(crate) fn affine_silu_inplace(buf: &mut [f32], s: f32, b: f32) {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
+/// Whole vectors only (see [`whole_vectors`]).
 unsafe fn affine_silu_avx2(buf: &mut [f32], s: f32, b: f32) {
     use std::arch::x86_64::*;
     let n = buf.len();
+    debug_assert!(n.is_multiple_of(SIMD_LANES));
     let sv = _mm256_set1_ps(s);
     let bv = _mm256_set1_ps(b);
     let one = _mm256_set1_ps(1.0);
     let neg = _mm256_set1_ps(-1.0);
-    let mut i = 0usize;
-    while i + 8 <= n {
+    for i in (0..n).step_by(SIMD_LANES) {
         let v = _mm256_loadu_ps(buf.as_ptr().add(i));
         let z = _mm256_fmadd_ps(v, sv, bv);
         let e = exp256_ps(_mm256_mul_ps(z, neg));
         _mm256_storeu_ps(buf.as_mut_ptr().add(i), _mm256_div_ps(z, _mm256_add_ps(one, e)));
-        i += 8;
-    }
-    for j in i..n {
-        let z = *buf.get_unchecked(j) * s + b;
-        *buf.get_unchecked_mut(j) = z / (1.0 + (-z).exp());
     }
 }
 
@@ -1013,8 +1020,9 @@ unsafe fn affine_avx2(x: &[f32], s: f32, b: f32, out: &mut [f32]) {
         _mm256_storeu_ps(out.as_mut_ptr().add(i), _mm256_fmadd_ps(v, sv, bv));
         i += 8;
     }
+    // Fused as the vector lanes are, so an element's value does not depend on where the slice ends.
     for j in i..n {
-        *out.get_unchecked_mut(j) = *x.get_unchecked(j) * s + b;
+        *out.get_unchecked_mut(j) = x.get_unchecked(j).mul_add(s, b);
     }
 }
 
@@ -1376,8 +1384,9 @@ unsafe fn axpy_avx2(dst: &mut [f32], scale: f32, src: &[f32]) {
         _mm256_storeu_ps(dst.as_mut_ptr().add(i), _mm256_fmadd_ps(sv, s, d));
         i += 8;
     }
+    // Fused as the vector lanes are, so an element's value does not depend on where the slice ends.
     for j in i..n {
-        *dst.get_unchecked_mut(j) += scale * *src.get_unchecked(j);
+        *dst.get_unchecked_mut(j) = scale.mul_add(*src.get_unchecked(j), *dst.get_unchecked(j));
     }
 }
 
@@ -2903,6 +2912,50 @@ mod tests {
         for (i, &v) in x.iter().enumerate() {
             let r = v / (1.0 + (-v).exp());
             assert!((o[i] - r).abs() < 1e-4, "silu {v} -> {} vs {r}", o[i]);
+        }
+    }
+
+    /// `out` from the two operands `a` and `b` (a kernel reading one ignores `b`).
+    type ElementwiseKernel = dyn Fn(&[f32], &[f32], &mut [f32]);
+
+    /// An elementwise kernel's value for an element does not depend on how long the slice around it is: the rows of a
+    /// batch stacked into one call (a 12-wide row twice, whose second copy starts mid-vector) each equal the row run
+    /// alone, bit for bit, at widths that leave a partial vector and that do not. A served batch relies on it.
+    #[test]
+    fn elementwise_kernels_compute_each_row_as_alone_at_every_row_count() {
+        let mut s = 7u32;
+        for width in [12usize, 5, 8, 37] {
+            let a: Vec<f32> = (0..width).map(|_| lcg(&mut s) * 8.0).collect();
+            let b: Vec<f32> = (0..width).map(|_| lcg(&mut s) * 8.0).collect();
+            let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            let kernels: [(&str, &ElementwiseKernel); 5] = [
+                ("silu", &|a, _, o| silu(a, o)),
+                ("silu_mul", &|a, b, o| silu_mul(a, b, o)),
+                ("affine_silu", &|a, _, o| {
+                    o.copy_from_slice(a);
+                    affine_silu_inplace(o, 0.7, -0.3)
+                }),
+                ("affine_sigmoid", &|a, _, o| {
+                    o.copy_from_slice(a);
+                    affine_sigmoid_inplace(o, 0.7, -0.3)
+                }),
+                ("axpy", &|a, b, o| {
+                    o.copy_from_slice(b);
+                    axpy(o, 0.37, a)
+                }),
+            ];
+            for (name, kernel) in kernels {
+                let mut alone = vec![0.0f32; width];
+                kernel(&a, &b, &mut alone);
+                for rows in [2usize, 3, 9] {
+                    let (ra, rb) = (a.repeat(rows), b.repeat(rows));
+                    let mut batched = vec![0.0f32; width * rows];
+                    kernel(&ra, &rb, &mut batched);
+                    for (r, row) in batched.chunks_exact(width).enumerate() {
+                        assert_eq!(bits(row), bits(&alone), "{name}: width {width}, row {r} of {rows}");
+                    }
+                }
+            }
         }
     }
 

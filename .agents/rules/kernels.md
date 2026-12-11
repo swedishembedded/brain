@@ -406,6 +406,12 @@ loop warms up before it measures.
   scratch buffer, never `splice`/`region_copy` over `[buf, buf]`. `Gpu::step` and
   `Gpu::dispatch` read each kernel's declared access from its source and refuse such a
   dispatch on every backend, naming the kernel and the two bindings.
+- **A native CPU elementwise fast path computes an element the same way wherever
+  it sits.** Stacked rows of a batch put a row's elements at other offsets, so a
+  vector body with a scalar tail (libm `exp` against the vector `exp`, a separate
+  multiply and add against an FMA) makes a row's bits depend on the row count.
+  Run the partial last vector padded through the vector body
+  (`fast_ops::whole_vectors`), or fuse the tail as the lanes are (`mul_add`).
 - **No atomics, no subgroups, no f16** — a tree reduction is
   shared-memory + a second pass, never an atomic accumulate.
 - **The CPU JIT runs idiomatic WGSL, but not everything.** It scalarizes

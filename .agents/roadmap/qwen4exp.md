@@ -210,7 +210,9 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   1, 2, 8, 9, 16 and 33 rows and verify forwards of 2, 4 and 9 sequences x 4 rows on the tiny goldens (both ratios),
   the real slice as stored and in the release mix (`batch.rs` `every_row_of_a_decode_or_verify_batch_is_its_own_*`,
   CUDA); `model/tests/it/ops_row_invariance.rs` holds each tier at 1, 2, 8, 9, 16, 33 rows on CUDA, wgpu and the CPU
-  backend (which keeps its one-accumulator kernels, invariant already). Measured on the release mix, one idle P40,
+  backend (which keeps its one-accumulator kernels, invariant already; its native AVX2 elementwise kernels run a
+  slice's partial last vector padded through the vector arithmetic, since a libm `exp` scalar tail moved the elements a
+  row count put there: 1.7e-7 at the logits of a 2-row decode on the tiny goldens). Measured on the release mix, one idle P40,
   default against batch-invariant: decode batch 1 143 / 146 rows a second, batch 4 313 / 313, batch 16 380 / 419 (the
   bf16 products 4.5 -> 2.6 ms of device time a step), prefill 512 2374 / 2481 rows a second (bf16 41.8 -> 16.6 ms; the
   Q8_0 products 58.3 -> 77.4 ms, sixteen 32-row GEMV launches against one dp4a GEMM). Open: one launch for the int8
