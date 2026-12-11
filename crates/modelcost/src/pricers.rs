@@ -282,6 +282,17 @@ pub(crate) fn manifest_qwen35moe(config: &Value) -> Result<Vec<(String, usize)>,
     Ok(qwen35moe::config::Qwen35Config::from_json_checked(config)?.param_list())
 }
 
+/// The Qwen4 device forward over one prefill of `qwen4exp::cost::PRICED_TOKENS` tokens, priced without building the
+/// release: a dry pass at its shape would hold every weight, so the pass is summed from small dry builds (the embedding
+/// and head at three small vocabularies, one decoder layer of each kind at three small expert counts, every other width
+/// the configuration's own), each extrapolated only where the third point confirms it affine (`qwen4exp::cost`). The
+/// builds run on the CPU backend, which allocates host memory and executes nothing under the dry recording.
+pub(crate) fn price_qwen4exp(config: &Value) -> Result<CostReport, String> {
+    let cfg = qwen4exp::Qwen4Config::from_json_checked(&config.to_string()).map_err(|e| e.to_string())?;
+    let gpu = gpu_core::Gpu::new_cpu(&qwen4exp::device::pipelines());
+    qwen4exp::cost::forward_cost(&gpu, &cfg)
+}
+
 /// Every canonical parameter of the text decoder and its head (the N-gram table included, the derived integer buffers
 /// not), from the configuration alone.
 pub(crate) fn manifest_qwen4exp(config: &Value) -> Result<Vec<(String, usize)>, String> {

@@ -154,9 +154,9 @@ pub fn registry() -> &'static [CostEntry] {
         // are priced from a dry recorded pass and registered without `measure`.
         CostEntry { arch: "qwen35", price: Some(pricers::price_qwen35), tensor_manifest: Some(pricers::manifest_qwen35), measure: None },
         CostEntry { arch: "qwen35moe", price: Some(pricers::price_qwen35moe), tensor_manifest: Some(pricers::manifest_qwen35moe), measure: None },
-        // Its forward allocates every weight on the device it is built on, so a dry pass at the release's shape would
-        // hold the whole model: the bandwidth tier only, from the canonical manifest.
-        CostEntry { arch: "qwen4exp", price: None, tensor_manifest: Some(pricers::manifest_qwen4exp), measure: None },
+        // Its forward allocates every weight on the device it is built on, so the pass is summed from small dry builds
+        // (one layer of each kind, a few experts, a small vocabulary) checked affine and extrapolated to the shape.
+        CostEntry { arch: "qwen4exp", price: Some(pricers::price_qwen4exp), tensor_manifest: Some(pricers::manifest_qwen4exp), measure: None },
         // Text tower and diffusion transformer: no context length in the
         // config, so the priced pass is a fixed small one (see each pricer).
         // Both build per forward or stream, so there is nothing resident to time.
@@ -415,6 +415,25 @@ mod tests {
             assert!(!tensors.is_empty(), "{arch}: tensor_manifest reported zero tensors on its own tiny() config");
             assert!(tensors.iter().all(|(_, n)| *n > 0), "{arch}: every tensor should have a positive element count");
         }
+    }
+
+    /// The Qwen4 pricer sums small builds instead of building the configuration; on a configuration small enough to
+    /// build whole (the trainer's synthetic model: a PLE layer, both mixers) its sum equals one dry pass of the whole
+    /// model, kernel for kernel.
+    #[test]
+    fn qwen4exp_priced_from_small_builds_equals_a_whole_dry_pass() {
+        let mut cfg = qwen4exp::train::synthetic::config();
+        // Past the probes' own vocabulary and expert counts, so both are extrapolated.
+        cfg.text.vocab_size = 96;
+        cfg.text.moe.num_experts = 12;
+        let gpu = gpu_core::Gpu::new_cpu(&qwen4exp::device::pipelines());
+        let summed = qwen4exp::cost::forward_cost(&gpu, &cfg).unwrap_or_else(|e| panic!("{e}"));
+        let whole = qwen4exp::cost::forward_cost_measured(&gpu, &cfg).unwrap_or_else(|e| panic!("{e}"));
+        assert!(whole.total.flops > 0);
+        assert_eq!((summed.total, summed.steps), (whole.total, whole.steps), "summed {summed}\nwhole {whole}");
+        let calls = |r: &gpu_core::cost::CostReport| r.by_kernel.iter().map(|(k, c)| (k.clone(), c.calls, c.cost)).collect::<Vec<_>>();
+        assert_eq!(calls(&summed), calls(&whole), "kernel for kernel");
+        assert_eq!(summed.uncovered, whole.uncovered);
     }
 
     #[test]

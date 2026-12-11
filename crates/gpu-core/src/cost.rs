@@ -171,7 +171,8 @@ impl CostReport {
             let e = out.by_kernel.get_mut(k)?;
             e.calls = e.calls.checked_sub(v.calls)?;
             e.cost = e.cost.checked_sub(v.cost)?;
-            if e.calls == 0 {
+            // Equal calls with more work (a wider operand in the larger graph) is a difference to keep.
+            if e.calls == 0 && e.cost == Cost::default() {
                 out.by_kernel.remove(k);
             }
         }

@@ -27,6 +27,7 @@
 //! - [`weights`]: where the forward reads its parameters, decoded per use.
 
 pub mod config;
+pub mod cost;
 pub mod device;
 pub mod device_train;
 pub mod placement;
