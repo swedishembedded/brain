@@ -170,6 +170,14 @@ old path run twice, floored at the agreement bound of the step's longest reducti
 runnable in the test. Examples: `qwen3` `step_parity`, `rl` `kto_step_parity`. A change that cannot meet the band is a
 new arm, not an optimisation.
 
+## 2c. A trainer's parameter order is its model's order
+
+A `ParamStore` keeps registration order and a clipped step sums the gradient norm in it, so a role list built by
+iterating a `HashMap` or `HashSet` (random seed per map) makes a run unrepeatable and a resume unequal to the run it
+continues. Build role lists from the model's declared order (`param_list`, a manifest) or a `BTreeMap`, and sort names
+before any host-side float reduction over a map. A trainer's test compares `store.params` with the declared names
+(knowledge entry 655).
+
 ## 2a. Concurrency protocols are model-checked
 
 A protocol between threads (a lock-guarded handoff, a reply that must be sent
