@@ -43,7 +43,7 @@ fn read_dataset_spec() -> ActionSpec {
     reading_params(ActionSpec::new("read_dataset", "read every image of a split of a vision.dataset/v1 directory into predictions with per-stage timings").cancellable())
         .param(ParamSpec::new("data", ParamType::Str, "vision.dataset/v1 directory on the serving machine").required().host_resolved())
         .param(ParamSpec::new("split", ParamType::Enum(vec!["train".into(), "val".into(), "test".into()]), "the split read").default(json!("test")))
-        .param(ParamSpec::new("predictions", ParamType::Str, "where to write the predictions JSONL on the serving machine").required().host_resolved())
+        .param(ParamSpec::new("predictions", ParamType::Str, "the file to write the predictions to, as JSONL, on the serving machine").required().host_resolved())
         .param(ParamSpec::new("warmup", ParamType::Int, "images read first and left out of the timing (pipeline creation, first-touch)").min(0.0).max(1000.0).default(json!(3)))
 }
 
