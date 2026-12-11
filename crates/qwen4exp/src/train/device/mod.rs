@@ -219,6 +219,10 @@ pub struct DeviceTrainer<'a> {
     zero_centred: BTreeSet<String>,
     trainable: BTreeSet<String>,
     lora: BTreeMap<String, LoraSite>,
+    /// The frozen linears held in their stored encoding ([`Self::lora_stored`]), outside the parameter store.
+    stored: HashMap<String, Weight>,
+    /// Whether the routed experts run one by one through the trainer's linears (adapted or stored experts).
+    linear_experts: bool,
     /// Host copies of the QSA layers' indexer tensors (frozen): the selection is made on the host.
     indexer: HashMap<String, Vec<f32>>,
     ones: DeviceBuffer,
@@ -322,27 +326,69 @@ impl<'a> DeviceTrainer<'a> {
     /// [`pipelines`]), every tensor `cfg.targets` names trained with the device AdamW.
     pub fn full(gpu: Gpu, model: &Qwen4Config, params: &Params<f32>, table: impl Weights + 'a, cfg: FullConfig) -> Result<DeviceTrainer<'a>, String> {
         let trainable = crate::train::full_trainable(model, cfg.targets)?;
-        Self::build(gpu, model, params, Box::new(table), trainable, Vec::new(), Tuning::Full(cfg))
+        Self::build(gpu, model, Some(params), Box::new(table), trainable, Vec::new(), Tuning::Full(cfg))
     }
 
     /// LoRA over the frozen `params`: the adapter's tensors (named by `model::adapter`, a down factor `[rank, in]` and
     /// an up factor `[out, rank]` per site, as [`crate::train::Adapter::to_tensors`] writes them) are the only trained
-    /// parameters, each site adding `scale * B A`. Routed-expert sites are refused (the grouped expert pass reads
-    /// its weights unadapted).
+    /// parameters, each site adding `scale * B A`. A routed expert's site runs its expert through the trainer's
+    /// linears ([`moe`]'s expert-by-expert path).
     pub fn lora(gpu: Gpu, model: &Qwen4Config, params: &Params<f32>, table: impl Weights + 'a, adapter: &[(String, Vec<usize>, Vec<f32>)], scale: f32, lr: f32) -> Result<DeviceTrainer<'a>, String> {
-        Self::build(gpu, model, params, Box::new(table), BTreeSet::new(), adapter.to_vec(), Tuning::Lora { lr, adam: Adam::default() }).map(|mut t| {
+        Self::build(gpu, model, Some(params), Box::new(table), BTreeSet::new(), adapter.to_vec(), Tuning::Lora { lr, adam: Adam::default() }).map(|mut t| {
             t.lora.values_mut().for_each(|s| s.scale = scale);
             t
         })
     }
 
-    fn build(gpu: Gpu, model: &Qwen4Config, params: &Params<f32>, table: Box<dyn Weights + 'a>, trainable: BTreeSet<String>, adapter: Vec<(String, Vec<usize>, Vec<f32>)>, tuning: Tuning) -> Result<DeviceTrainer<'a>, String> {
+    /// [`Self::lora`] over the frozen base of `source` held as it is stored: every frozen linear (the routed experts,
+    /// the projections, the embedding and head) uploaded in its stored encoding the way the serving decoder holds it
+    /// (`crate::device::Upload`: BF16, FP8 blocks, int8 for Q8_0, the K-quants), never widened to f32; the gains,
+    /// convolutions, gates and the indexer (small) in f32. The products and their input gradients run through the
+    /// op façade's dequantizing kernels for each tier (`Ops::matmul`, `Ops::matmul_dx`), so the base gets no weight
+    /// gradient and only the factors train.
+    pub fn lora_stored(gpu: Gpu, model: &Qwen4Config, source: impl Weights + 'a, adapter: &[(String, Vec<usize>, Vec<f32>)], scale: f32, lr: f32) -> Result<DeviceTrainer<'a>, String> {
+        Self::build(gpu, model, None, Box::new(source), BTreeSet::new(), adapter.to_vec(), Tuning::Lora { lr, adam: Adam::default() }).map(|mut t| {
+            t.lora.values_mut().for_each(|s| s.scale = scale);
+            t
+        })
+    }
+
+    /// The trainer over `params` (the stored convention), or with `None` over `table`'s tensors: the frozen linears
+    /// in their stored encoding, the rest decoded to f32.
+    fn build(gpu: Gpu, model: &Qwen4Config, params: Option<&Params<f32>>, table: Box<dyn Weights + 'a>, trainable: BTreeSet<String>, adapter: Vec<(String, Vec<usize>, Vec<f32>)>, tuning: Tuning) -> Result<DeviceTrainer<'a>, String> {
         let text = model.text.clone();
         let held = crate::train::params::held_params(model)?;
         let mut shapes = HashMap::new();
         let mut zero_centred = BTreeSet::new();
         let mut roles = Vec::new();
         let mut init: HashMap<String, Vec<f32>> = HashMap::new();
+        let mut ops = Ops::new(gpu.share())?;
+        let indexer_names: BTreeSet<String> = text
+            .layer_types
+            .iter()
+            .enumerate()
+            .filter(|(_, ty)| **ty == LayerType::FullAttention)
+            .flat_map(|(l, _)| crate::train::qsa::INDEXER_LEAVES.iter().map(move |leaf| format!("blocks.{l}.self_attn.{leaf}")))
+            .collect();
+        // A tensor in the stored convention (a zero-centred gain without its 1).
+        let read = |name: &str, zc: bool| -> Result<Vec<f32>, String> {
+            match params {
+                Some(p) => Ok(p.get(name)?.to_vec()),
+                None => {
+                    let mut v = table.tensor(name)?;
+                    if zc {
+                        v.iter_mut().for_each(|g| *g -= 1.0);
+                    }
+                    Ok(v)
+                }
+            }
+        };
+        let mut stored = HashMap::new();
+        if params.is_none() {
+            // As the serving decoder holds them: int8 and K-quant weights stay packed on a device without native int8
+            // products, read as floats.
+            ops.hold_packed_by_float_read();
+        }
         for (name, shape, zc) in &held {
             // A vector is one row; a higher-rank tensor (a depthwise convolution's `[c, 1, taps]`) its first axis by
             // the rest.
@@ -355,9 +401,15 @@ impl<'a> DeviceTrainer<'a> {
             if *zc {
                 zero_centred.insert(name.clone());
             }
+            let linear = shape.len() == 2 && name.ends_with(".weight") && !indexer_names.contains(name);
+            if params.is_none() && linear && !trainable.contains(name) {
+                let up = crate::device::Upload::new(&gpu, &ops, table.as_ref());
+                stored.insert(name.clone(), up.linear(name, n as usize, k as usize)?);
+                continue;
+            }
             let role = if trainable.contains(name) { Role::Trainable } else { Role::Frozen };
             roles.push((name.clone(), (n * k) as usize, role));
-            init.insert(name.clone(), params.get(name)?.to_vec());
+            init.insert(name.clone(), read(name, *zc)?);
         }
         let mut lora = BTreeMap::new();
         let mut factors: HashMap<String, (Vec<usize>, Vec<f32>)> = adapter.into_iter().map(|(n, s, d)| (n, (s, d))).collect();
@@ -365,9 +417,6 @@ impl<'a> DeviceTrainer<'a> {
             let Some(stem) = site.strip_suffix(".weight") else { continue };
             let (a, b) = model::adapter::device::lora_names(stem);
             let (Some((sa, da)), Some((sb, db))) = (factors.remove(&a), factors.remove(&b)) else { continue };
-            if site.contains(".mlp.experts.") {
-                return Err(format!("qwen4exp device trainer: {site} is a routed expert; the grouped expert pass is not adapted on the device"));
-            }
             let rank = match (sa.as_slice(), sb.as_slice()) {
                 ([r, c], [o, r2]) if *c as u32 == k && *o as u32 == n && r == r2 && *r > 0 => *r as u32,
                 _ => return Err(format!("qwen4exp device trainer: the adapter of {site} [{n}, {k}] has factors {sa:?} and {sb:?}")),
@@ -382,15 +431,9 @@ impl<'a> DeviceTrainer<'a> {
         if let Some(name) = factors.keys().next() {
             return Err(format!("qwen4exp device trainer: adapter tensor {name} adapts no parameter of the model"));
         }
-        let mut indexer = HashMap::new();
-        for (l, ty) in text.layer_types.iter().enumerate() {
-            if *ty == LayerType::FullAttention {
-                for leaf in crate::train::qsa::INDEXER_LEAVES {
-                    let name = format!("blocks.{l}.self_attn.{leaf}");
-                    indexer.insert(name.clone(), params.get(&name)?.to_vec());
-                }
-            }
-        }
+        let indexer = indexer_names.iter().map(|name| Ok((name.clone(), init.get(name).cloned().ok_or_else(|| format!("qwen4exp device trainer: no indexer tensor {name}"))?))).collect::<Result<HashMap<_, _>, String>>()?;
+        // Experts with an adapter or in a stored encoding run one by one through the trainer's linears.
+        let linear_experts = lora.keys().chain(stored.keys()).any(|n| n.contains(".mlp.experts."));
         let ps = ParamStore::new_with_roles(&gpu, roles, &init);
         drop(init);
         let trained: BTreeSet<String> = ps.trainable.iter().map(|(n, _)| n.clone()).collect();
@@ -398,13 +441,24 @@ impl<'a> DeviceTrainer<'a> {
         let ones = gpu.storage_init("qwen4exp_train_ones", &vec![1.0; ones_len as usize]);
         let k = |name: &str| model::block::kernel_slot(&gpu, name);
         let optim = optim::Optim::new(k("adamw"), k("gradnorm_sq"), k("grad_scale"), k("clip_coef"), k("grad_scale_buf"));
-        let ops = Ops::new(gpu.share())?;
         let slots = Slots::resolve(&gpu);
         let saved = match &tuning {
             Tuning::Full(c) => c.saved,
             Tuning::Lora { .. } => SavedPolicy::Keep,
         };
-        Ok(DeviceTrainer { g: gpu, ops, text, slots, table, ps, shapes, zero_centred, trainable: trained, lora, indexer, ones, optim, tuning, saved, stream: None, t: 0, pending: None })
+        Ok(DeviceTrainer { g: gpu, ops, text, slots, table, ps, shapes, zero_centred, trainable: trained, lora, stored, linear_experts, indexer, ones, optim, tuning, saved, stream: None, t: 0, pending: None })
+    }
+
+    /// How many frozen linears are held in their stored encoding ([`Self::lora_stored`]), by the tier holding them.
+    pub fn stored_tiers(&self) -> Vec<(gpu_core::select::Dtype, usize)> {
+        let mut tiers: Vec<(gpu_core::select::Dtype, usize)> = Vec::new();
+        for w in self.stored.values() {
+            match tiers.iter_mut().find(|(d, _)| *d == w.dtype()) {
+                Some((_, n)) => *n += 1,
+                None => tiers.push((w.dtype(), 1)),
+            }
+        }
+        tiers
     }
 
     /// The tensors the run trains (the adapter's factors under LoRA).
@@ -458,6 +512,9 @@ impl<'a> DeviceTrainer<'a> {
     }
 
     fn check(&self, name: &str) -> Result<(), String> {
+        if self.stored.contains_key(name) {
+            return Err(format!("qwen4exp device trainer: {name} is a frozen base linear held in its stored encoding"));
+        }
         if self.ps.holds(name) {
             Ok(())
         } else {
@@ -472,8 +529,16 @@ impl<'a> DeviceTrainer<'a> {
     }
 
     fn weight(&self, name: &str) -> Weight {
+        if let Some(w) = self.stored.get(name) {
+            return w.clone();
+        }
         let (n, k) = self.shape_of(name);
         Weight::dense_f32(self.ps.w(name).clone(), n, k)
+    }
+
+    /// Whether the routed experts run one by one through [`Self::lin`] (see [`moe`]).
+    pub(crate) fn linear_experts(&self) -> bool {
+        self.linear_experts
     }
 
     pub(crate) fn w(&self, name: &str) -> &DeviceBuffer {

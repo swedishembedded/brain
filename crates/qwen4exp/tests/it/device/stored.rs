@@ -219,7 +219,7 @@ fn real_fp8_experts_expand_to_tile_banks_exactly() {
 
 /// The tiny configuration widened where a K-quant needs it: rows of 256 (one super-block) for the experts' gate and
 /// up, an expert width of 32 (one int8 group) for their down.
-fn kq_config() -> Qwen4Config {
+pub(crate) fn kq_config() -> Qwen4Config {
     let mut cfg = tiny_config();
     cfg.vision = None;
     cfg.text.hidden_size = 256;
@@ -267,13 +267,13 @@ fn encode(ty: GgmlType, values: &[f32]) -> Vec<u8> {
 /// A GGUF file whose tensors carry the canonical names (and each layer's expert stacks under
 /// [`expert_bank_name`]), served as [`Weights`] the way a release source serves them: decoded per read, and lent as
 /// stored for a device load.
-struct CanonicalGguf {
+pub(crate) struct CanonicalGguf {
     mg: MmapGguf,
     ple_row_len: usize,
 }
 
 impl CanonicalGguf {
-    fn write(path: &std::path::Path, cfg: &Qwen4Config) {
+    pub(crate) fn write(path: &std::path::Path, cfg: &Qwen4Config) {
         let manifest = Manifest::from_config(cfg, Layout::Bf16).unwrap();
         let mut tensors = Vec::new();
         let mut put = |name: &str, shape: Vec<usize>, values: Vec<f32>| {
@@ -300,7 +300,7 @@ impl CanonicalGguf {
         checkpoint::gguf_write::write(path.to_str().unwrap(), &[], &tensors, 32).unwrap();
     }
 
-    fn open(path: &std::path::Path, cfg: &Qwen4Config) -> CanonicalGguf {
+    pub(crate) fn open(path: &std::path::Path, cfg: &Qwen4Config) -> CanonicalGguf {
         let p = &cfg.text.ple;
         CanonicalGguf { mg: MmapGguf::open(path.to_str().unwrap()).unwrap(), ple_row_len: p.embed_dim / ((p.ngram_size - 1) * p.heads_per_ngram) }
     }

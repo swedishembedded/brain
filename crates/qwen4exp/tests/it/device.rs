@@ -17,7 +17,7 @@
 mod serve;
 mod served_slice;
 mod sharded;
-mod stored;
+pub(crate) mod stored;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;

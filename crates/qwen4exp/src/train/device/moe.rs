@@ -17,9 +17,15 @@
 //! router through the renormalised top-k and the softmax (the selection held fixed: `qwen35moe`'s router policy, the
 //! host trainer's). A replayed selection is forced onto the router's own weights (`router_fwd_replay`). The shared
 //! expert and its gate run through the trainer's linears, so an adapter on them trains.
+//!
+//! A build whose experts are adapted or held in their stored encoding runs each routed expert through the trainer's
+//! linears instead ([`Experts::Linear`]): the expert's rows gathered (`embed`), its three projections as
+//! `Ops` products of whatever tier the weight is held at (each with its adapter), the output scattered back
+//! gate-scaled (`moe_scatter_scaled_add`); the backward is the same frame transposed (`scale_add_dgate` for the gate's
+//! column, `scale_add_dexp`, `rows_scatter_add`) with the router's backward (`router_bwd`) before it.
 
 use gpu_core::{f, DeviceBuffer};
-use model::moe::{experts_fwd_train, moe_layer_bwd, router_fwd_kind, router_fwd_replay, ExpertBwdScratch, ExpertGrads, ExpertWeights, MoeIds, MoeIdsBwd, MoeShape, RouterBwdIds, RouterKind, RouterOverride};
+use model::moe::{experts_fwd_train, moe_layer_bwd, router_bwd, router_fwd_kind, router_fwd_replay, ExpertBwdScratch, ExpertGrads, ExpertWeights, MoeIds, MoeIdsBwd, MoeShape, RouterBwdIds, RouterKind, RouterOverride};
 
 use super::DeviceTrainer;
 
@@ -31,13 +37,33 @@ pub(crate) struct MoeActs {
     logits: DeviceBuffer,
     gate: DeviceBuffer,
     fe: DeviceBuffer,
-    acts: model::moe::MoeActs,
+    experts: Experts,
     s_gate: DeviceBuffer,
     s_up: DeviceBuffer,
     s_h: DeviceBuffer,
     s_out: DeviceBuffer,
     s_logit: DeviceBuffer,
     s_scale: DeviceBuffer,
+}
+
+/// The routed experts' forward, as the backward reads it.
+enum Experts {
+    /// `model::moe`'s compacted path over f32 expert weights.
+    Compact(model::moe::MoeActs),
+    /// Expert by expert through the trainer's linears: every expert that routed a row.
+    Linear(Vec<ExpertActs>),
+}
+
+/// One routed expert's rows and activations on the [`Experts::Linear`] path.
+struct ExpertActs {
+    e: u32,
+    idx: DeviceBuffer,
+    rows: u32,
+    x: DeviceBuffer,
+    gate: DeviceBuffer,
+    up: DeviceBuffer,
+    h: DeviceBuffer,
+    out: DeviceBuffer,
 }
 
 fn name(layer: usize, leaf: &str) -> String {
@@ -95,10 +121,14 @@ pub(crate) fn forward(t: &DeviceTrainer, layer: usize, x: &DeviceBuffer, rows: u
     g.submit(&[], &s);
     let host_gate = g.read(&gate, (rows * e) as usize);
     let selection = selected(&host_gate, e as usize, top_k as usize);
-    let acts = model::moe::MoeActs::compact(g, &sh, &host_gate);
-    let weights = expert_weights(t, layer);
     let acc = g.storage(u64::from(rows * d));
-    let mut s = experts_fwd_train(g, &ids, &sh, x, &gate, &weights, &acts, &acc);
+    let (experts, mut s) = if t.linear_experts() {
+        linear_fwd(t, layer, &sh, x, &gate, &host_gate, &acc)
+    } else {
+        let acts = model::moe::MoeActs::compact(g, &sh, &host_gate);
+        let s = experts_fwd_train(g, &ids, &sh, x, &gate, &expert_weights(t, layer), &acts, &acc);
+        (Experts::Compact(acts), s)
+    };
 
     let s_gate = t.lin(&mut s, &name(layer, "shared_expert.gate.weight"), x, rows);
     let s_up = t.lin(&mut s, &name(layer, "shared_expert.up.weight"), x, rows);
@@ -114,7 +144,66 @@ pub(crate) fn forward(t: &DeviceTrainer, layer: usize, x: &DeviceBuffer, rows: u
     let (out, step) = t.add(&acc, &scaled, rows * d);
     s.push(step);
     g.submit(&[], &s);
-    Ok((out, MoeActs { logits, gate, fe: g.storage(u64::from(e)), acts, s_gate, s_up, s_h, s_out, s_logit, s_scale }, selection))
+    Ok((out, MoeActs { logits, gate, fe: g.storage(u64::from(e)), experts, s_gate, s_up, s_h, s_out, s_logit, s_scale }, selection))
+}
+
+/// The routed experts of [`Experts::Linear`]: each expert's rows of `x` gathered, its gated product through the
+/// trainer's linears, its output added into `acc` scaled by its gate.
+fn linear_fwd(t: &DeviceTrainer, layer: usize, sh: &MoeShape, x: &DeviceBuffer, gate: &DeviceBuffer, host_gate: &[f32], acc: &DeviceBuffer) -> (Experts, Vec<gpu_core::Step>) {
+    let g = &t.g;
+    let (d, ne) = (sh.d_model, sh.n_experts);
+    let (gather, scatter, silu_mul) = (slot(t, "embed"), slot(t, "moe_scatter_scaled_add"), slot(t, "silu_mul"));
+    let (combined, regions) = model::moe::route_rows(sh, host_gate);
+    let mut s = Vec::new();
+    let mut acts = Vec::new();
+    for (e, &(start, rows)) in regions.iter().enumerate().filter(|(_, r)| r.1 > 0) {
+        let idx = g.storage(u64::from(rows));
+        g.write(&idx, &combined[start as usize..(start + rows) as usize]);
+        let xe = g.storage(u64::from(rows * d));
+        s.push(g.step(gather, &[&idx, x, &xe], &[d, rows], rows * d));
+        let gate_e = t.lin(&mut s, &expert(layer, e, "gate"), &xe, rows);
+        let up_e = t.lin(&mut s, &expert(layer, e, "up"), &xe, rows);
+        let ff = t.shape_of(&expert(layer, e, "gate")).0;
+        let h = g.storage(u64::from(rows * ff));
+        s.push(g.step(silu_mul, &[&gate_e, &up_e, &h], &[rows * ff], rows * ff));
+        let out = t.lin(&mut s, &expert(layer, e, "down"), &h, rows);
+        s.push(g.step(scatter, &[&idx, gate, &out, acc], &[rows, d, ne, e as u32, 1], rows * d));
+        acts.push(ExpertActs { e: e as u32, idx, rows, x: xe, gate: gate_e, up: up_e, h, out });
+    }
+    (Experts::Linear(acts), s)
+}
+
+/// The backward of [`linear_fwd`] for the layer output's gradient `dout`, as two step lists: the gate's gradient
+/// `d_gate` (zeros in, one column per expert written), which the router's backward reads, then every expert's input
+/// gradient added into `dx` with each trained weight's and adapter's gradient.
+#[allow(clippy::too_many_arguments)]
+fn linear_bwd(t: &DeviceTrainer, layer: usize, sh: &MoeShape, acts: &[ExpertActs], gate: &DeviceBuffer, dout: &DeviceBuffer, d_gate: &DeviceBuffer, dx: &DeviceBuffer) -> (Vec<gpu_core::Step>, Vec<gpu_core::Step>) {
+    let g = &t.g;
+    let (d, ne) = (sh.d_model, sh.n_experts);
+    let (gather, scatter_add) = (slot(t, "embed"), slot(t, "rows_scatter_add"));
+    let (dgate, dexp, da, db) = (slot(t, "scale_add_dgate"), slot(t, "scale_add_dexp"), slot(t, "silu_bwd_da"), slot(t, "silu_bwd_db"));
+    let (mut s, mut b) = (Vec::new(), Vec::new());
+    for a in acts {
+        let (rows, e) = (a.rows, a.e);
+        let (dacc, gate_c, dgate_c) = (g.storage(u64::from(rows * d)), g.storage(u64::from(rows * ne)), g.storage(u64::from(rows * ne)));
+        s.push(g.step(gather, &[&a.idx, dout, &dacc], &[d, rows], rows * d));
+        s.push(g.step(gather, &[&a.idx, gate, &gate_c], &[ne, rows], rows * ne));
+        s.push(g.step(dgate, &[&a.out, &dacc, &dgate_c], &[rows, d, ne, e], rows));
+        s.push(g.step(scatter_add, &[&a.idx, &dgate_c, d_gate], &[rows, 1, ne, ne, e], rows));
+        let dy = g.storage(u64::from(rows * d));
+        b.push(g.step(dexp, &[&gate_c, &dacc, &dy], &[rows, d, ne, e], rows * d));
+        let ff = t.shape_of(&expert(layer, e as usize, "gate")).0;
+        let dh = g.storage(u64::from(rows * ff));
+        t.lin_bwd(&mut b, &expert(layer, e as usize, "down"), &a.h, &dy, rows, Some((&dh, false)));
+        let (dg, du) = (g.storage(u64::from(rows * ff)), g.storage(u64::from(rows * ff)));
+        b.push(g.step(da, &[&a.gate, &a.up, &dh, &dg], &[rows * ff], rows * ff));
+        b.push(g.step(db, &[&a.gate, &dh, &du], &[rows * ff], rows * ff));
+        let dxe = g.storage(u64::from(rows * d));
+        t.lin_bwd(&mut b, &expert(layer, e as usize, "up"), &a.x, &du, rows, Some((&dxe, false)));
+        t.lin_bwd(&mut b, &expert(layer, e as usize, "gate"), &a.x, &dg, rows, Some((&dxe, true)));
+        b.push(g.step(scatter_add, &[&a.idx, &dxe, dx], &[rows, d, d, d, 0], rows * d));
+    }
+    (s, b)
 }
 
 fn expert_weights(t: &DeviceTrainer, layer: usize) -> Vec<ExpertWeights> {
@@ -133,41 +222,54 @@ pub(crate) fn backward(t: &DeviceTrainer, layer: usize, a: &MoeActs, x: &DeviceB
     let (d_router_logits, d_gate) = (g.storage(u64::from(rows * e)), g.storage(u64::from(rows * e)));
     let mut router_weight_bwd = Vec::new();
     t.lin_bwd(&mut router_weight_bwd, &name(layer, "router.weight"), x, &d_router_logits, rows, Some((&dx, false)));
-    let names: Vec<[String; 3]> = (0..e as usize).map(|i| [expert(layer, i, "gate"), expert(layer, i, "up"), expert(layer, i, "down")]).collect();
-    let grads: Vec<ExpertGrads> = names.iter().map(|[gn, un, dn]| ExpertGrads { gate_w: t.grad(gn), up_w: t.grad(un), down_w: t.grad(dn) }).collect();
-    let (d_expert_out, d_h, d_gate_pre, d_up) = (g.storage(u64::from(rows * d)), g.storage(u64::from(rows * ff)), g.storage(u64::from(rows * ff)), g.storage(u64::from(rows * ff)));
-    let sb = ExpertBwdScratch { d_expert_out: &d_expert_out, d_h: &d_h, d_gate_pre: &d_gate_pre, d_up: &d_up };
     let router_ids = RouterBwdIds { router_bwd: slot(t, "router_bwd"), expert_counts: Some(slot(t, "expert_counts")) };
-    let expert_ids = MoeIdsBwd {
-        scale_add_dexp: slot(t, "scale_add_dexp"),
-        scale_add_dgate: slot(t, "scale_add_dgate"),
-        silu_da: slot(t, "silu_bwd_da"),
-        silu_db: slot(t, "silu_bwd_db"),
-        linear_dx: slot(t, "moe_linear_gated_dx"),
-        linear_dw: slot(t, "moe_linear_gated_dw"),
-        linear_gated: true,
-    };
-    let steps = moe_layer_bwd(
-        g,
-        &router_ids,
-        &expert_ids,
-        ROUTER,
-        &sh,
-        &a.logits,
-        &a.gate,
-        Some(&a.fe),
-        &d_gate,
-        &d_router_logits,
-        &router_weight_bwd,
-        x,
-        &expert_weights(t, layer),
-        &grads,
-        &a.acts,
-        &sb,
-        dout,
-        &dx,
-    );
-    g.submit(&[], &steps);
+    match &a.experts {
+        Experts::Compact(acts) => {
+            let names: Vec<[String; 3]> = (0..e as usize).map(|i| [expert(layer, i, "gate"), expert(layer, i, "up"), expert(layer, i, "down")]).collect();
+            let grads: Vec<ExpertGrads> = names.iter().map(|[gn, un, dn]| ExpertGrads { gate_w: t.grad(gn), up_w: t.grad(un), down_w: t.grad(dn) }).collect();
+            let (d_expert_out, d_h, d_gate_pre, d_up) = (g.storage(u64::from(rows * d)), g.storage(u64::from(rows * ff)), g.storage(u64::from(rows * ff)), g.storage(u64::from(rows * ff)));
+            let sb = ExpertBwdScratch { d_expert_out: &d_expert_out, d_h: &d_h, d_gate_pre: &d_gate_pre, d_up: &d_up };
+            let expert_ids = MoeIdsBwd {
+                scale_add_dexp: slot(t, "scale_add_dexp"),
+                scale_add_dgate: slot(t, "scale_add_dgate"),
+                silu_da: slot(t, "silu_bwd_da"),
+                silu_db: slot(t, "silu_bwd_db"),
+                linear_dx: slot(t, "moe_linear_gated_dx"),
+                linear_dw: slot(t, "moe_linear_gated_dw"),
+                linear_gated: true,
+            };
+            let steps = moe_layer_bwd(
+                g,
+                &router_ids,
+                &expert_ids,
+                ROUTER,
+                &sh,
+                &a.logits,
+                &a.gate,
+                Some(&a.fe),
+                &d_gate,
+                &d_router_logits,
+                &router_weight_bwd,
+                x,
+                &expert_weights(t, layer),
+                &grads,
+                acts,
+                &sb,
+                dout,
+                &dx,
+            );
+            g.submit(&[], &steps);
+        }
+        Experts::Linear(acts) => {
+            // The gate's columns, the router's backward and the router weight's (the first write of `dx`), then
+            // every expert's input gradient added.
+            let (mut steps, experts) = linear_bwd(t, layer, &sh, acts, &a.gate, dout, &d_gate, &dx);
+            steps.extend(router_bwd(g, &router_ids, ROUTER, &sh, &a.logits, &a.gate, &d_gate, &d_router_logits, Some(&a.fe)));
+            steps.extend(router_weight_bwd);
+            steps.extend(experts);
+            g.submit(&[], &steps);
+        }
+    }
 
     // The shared expert under its sigmoid gate: out += s * shared(x), s = sigmoid(gate . x).
     let sff = t.shape_of(&name(layer, "shared_expert.gate.weight")).0;

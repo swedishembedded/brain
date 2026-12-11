@@ -9,8 +9,9 @@
 //! checkpoint, and its new backward kernels against f64 finite differences:
 //!
 //! - the gated residual read/write and per-stream RMSNorm backward kernels equal the derivatives of their forwards;
-//! - one LoRA step: the loss and every adapter factor's gradient equal the host's (the host's effective-weight
-//!   gradient projected onto the factors), the host's routes replayed;
+//! - one LoRA step over every site (the routed experts' too, which then run expert by expert through the trainer's
+//!   linears): the loss and every adapter factor's gradient equal the host's (the host's effective-weight gradient
+//!   projected onto the factors), the host's routes replayed;
 //! - one full fine-tune step: the loss and every trained tensor's gradient equal the host's, and the loss after one
 //!   AdamW step equals the host's after its own;
 //! - recomputing each layer in the backward gives keeping's loss and gradients bit for bit;
@@ -30,7 +31,7 @@ use model::saved::{BlockStep, SavedPolicy};
 use qwen4exp::train::device::{self, DeviceTrainer};
 use qwen4exp::train::{Adapter, Example, FullConfig, FullTrainer, LoraTargets, Net};
 
-use super::train::{overfit, report, sequence, tiny, Tiny};
+use super::train::{overfit, report, sequence, tiny};
 
 /// Relative L2 bound on a device gradient against the host's: the chunked delta rule, the native sparse attention's
 /// online softmax and the device GEMMs reassociate f32 sums the host evaluates token by token.
@@ -167,9 +168,10 @@ fn the_gated_residual_backward_kernels_match_finite_differences() {
 
 // ---- the trainer against the host -------------------------------------------------------------------------------
 
-/// A LoRA over every dense site and the head with nonzero `B` (a fresh adapter's `B = 0` makes every `dA` zero).
-fn nonzero_adapter(t: &Tiny, cfg: HostLoraCfg) -> Adapter {
-    let fresh = Adapter::new(&t.cfg.text, LoraTargets { experts: false, head: true }, cfg);
+/// A LoRA over every site, the routed experts and the head included, with nonzero `B` (a fresh adapter's `B = 0`
+/// makes every `dA` zero).
+fn nonzero_adapter(text: &qwen4exp::config::TextConfig, cfg: HostLoraCfg) -> Adapter {
+    let fresh = Adapter::new(text, LoraTargets { experts: true, head: true }, cfg);
     let mut rng = Lcg::new(31);
     let tensors: HashMap<String, (Vec<usize>, Vec<f32>)> = fresh
         .to_tensors()
@@ -181,24 +183,13 @@ fn nonzero_adapter(t: &Tiny, cfg: HostLoraCfg) -> Adapter {
             (n, (s, v))
         })
         .collect();
-    Adapter::from_tensors(&t.cfg.text, LoraTargets { experts: false, head: true }, cfg, &tensors).unwrap()
+    Adapter::from_tensors(text, LoraTargets { experts: true, head: true }, cfg, &tensors).unwrap()
 }
 
-#[brain_testutil::test]
-fn a_device_lora_step_matches_the_host() {
-    let Some(t) = tiny() else { return };
-    let Some(gpu) = device() else { return };
-    let cfg = HostLoraCfg { rank: 4, alpha: 8.0, seed: 7 };
-    let adapter = nonzero_adapter(&t, cfg);
-    let examples = batch(41, 2, 24);
-    let effective = adapter.effective(&t.params).unwrap();
-    let host = Net::new(&t.cfg.text, &t.params, Some(&effective), &t.table).step(&examples, &adapter.site_names(), None, SavedPolicy::Keep).unwrap();
-
+/// The worst relative L2 of the device's factor gradients against the host's effective-weight gradients `host`
+/// projected onto the factors (`dA = s Bᵀ dW`, `dB = s dW Aᵀ`), its name and how many were compared.
+fn factor_errors(adapter: &Adapter, cfg: HostLoraCfg, host: &qwen4exp::train::Params<f32>, dt: &DeviceTrainer) -> (f64, String, usize) {
     let tensors = adapter.to_tensors();
-    let mut dt = DeviceTrainer::lora(gpu, &t.cfg, &t.params, &t.table, &tensors, cfg.scale(), 1e-3).unwrap();
-    let got = dt.gradients(&examples, Some(&host.routes)).unwrap();
-    let loss_err = (got.loss - host.loss).abs() / host.loss;
-
     let factors: HashMap<&str, (&Vec<usize>, &Vec<f32>)> = tensors.iter().map(|(n, s, v)| (n.as_str(), (s, v))).collect();
     let (mut worst, mut worst_name, mut checked) = (0f64, String::new(), 0);
     for site in adapter.site_names() {
@@ -206,9 +197,8 @@ fn a_device_lora_step_matches_the_host() {
         let (a_name, b_name) = model::adapter::device::lora_names(stem);
         let ((sa, a), (sb, b)) = (factors[a_name.as_str()], factors[b_name.as_str()]);
         let (rank, inn, out) = (sa[0], sa[1], sb[0]);
-        let dw = host.grads.get(&site).unwrap();
+        let dw = host.get(&site).unwrap();
         let s = f64::from(cfg.scale());
-        // dA = s Bᵀ dW, dB = s dW Aᵀ.
         let want_a: Vec<f64> = matmul(b, dw, (rank, out, inn), true, false).iter().map(|v| v * s).collect();
         let want_b: Vec<f64> = matmul(dw, a, (out, inn, rank), false, true).iter().map(|v| v * s).collect();
         for (name, want) in [(&a_name, want_a), (&b_name, want_b)] {
@@ -219,6 +209,24 @@ fn a_device_lora_step_matches_the_host() {
             checked += 1;
         }
     }
+    (worst, worst_name, checked)
+}
+
+#[brain_testutil::test]
+fn a_device_lora_step_matches_the_host() {
+    let Some(t) = tiny() else { return };
+    let Some(gpu) = device() else { return };
+    let cfg = HostLoraCfg { rank: 4, alpha: 8.0, seed: 7 };
+    let adapter = nonzero_adapter(&t.cfg.text, cfg);
+    let examples = batch(41, 2, 24);
+    let effective = adapter.effective(&t.params).unwrap();
+    let host = Net::new(&t.cfg.text, &t.params, Some(&effective), &t.table).step(&examples, &adapter.site_names(), None, SavedPolicy::Keep).unwrap();
+
+    let tensors = adapter.to_tensors();
+    let mut dt = DeviceTrainer::lora(gpu, &t.cfg, &t.params, &t.table, &tensors, cfg.scale(), 1e-3).unwrap();
+    let got = dt.gradients(&examples, Some(&host.routes)).unwrap();
+    let loss_err = (got.loss - host.loss).abs() / host.loss;
+    let (worst, worst_name, checked) = factor_errors(&adapter, cfg, &host.grads, &dt);
     println!("device LoRA step vs host ({}): loss {:.6} vs {:.6} (rel {loss_err:.2e}); {checked} factor gradients, worst rel L2 {worst:.2e} ({worst_name})", gpu_core::backend_name(), got.loss, host.loss);
     assert!(loss_err < LOSS_TOL, "loss {} vs host {}", got.loss, host.loss);
     assert!(worst < GRAD_TOL, "{worst_name}: rel L2 {worst:.3e} against the host's projected gradient");
@@ -322,5 +330,58 @@ fn a_layer_streamed_full_fine_tune_trains_what_every_layer_held_trains() {
             println!("live device bytes: plain {plain}, streamed {streamed}");
             assert!(streamed < plain, "the streamed build holds {streamed} live bytes, the plain one {plain}");
         }
+    }
+}
+
+/// LoRA over a base held as it is stored, against the host trainer over the same base decoded to f32: a GGUF file in
+/// the official release's mix (Q4_K gate and up experts, Q8_0 down experts, Q8_0 and BF16 linears, F32 routers) and the
+/// tiny checkpoint as a BF16 release. The device holds each frozen linear in its stored encoding, none in f32 beyond the
+/// ones stored so; the loss and every factor's gradient (the routed experts' included) track the host's, exactly for
+/// BF16 up to the reduction order and within the int8 activation quantization for the integer tiers.
+#[brain_testutil::test]
+fn lora_over_a_base_held_as_stored_tracks_the_host_over_its_decoded_values() {
+    let Some(gpu) = device() else { return };
+    let dir = super::support::TempDir::new("device-train-stored");
+    let cfg = super::device::stored::kq_config();
+    let path = dir.path().join("canonical.gguf");
+    super::device::stored::CanonicalGguf::write(&path, &cfg);
+    let gguf = super::device::stored::CanonicalGguf::open(&path, &cfg);
+    let release = dir.path().join("release");
+    let tiny = brain_testutil::testdata_path("golden/qwen4exp/tiny");
+    let bf16 = brain_testutil::golden::Source::open(&tiny, "tools/goldens/qwen4exp_dump_reference.py").map(|_| {
+        std::fs::create_dir_all(&release).unwrap();
+        qwen4exp::train::export::encode_release(&tiny.join("checkpoint"), &release).unwrap_or_else(|e| panic!("{e}"));
+        let tcfg = qwen4exp::Qwen4Config::from_json_checked(&std::fs::read_to_string(release.join("config.json")).unwrap()).unwrap();
+        let source = qwen4exp::import::open_dir(&release, &tcfg, qwen4exp::import::ImportScope::default()).unwrap_or_else(|e| panic!("{e}"));
+        (tcfg, source)
+    });
+    let lora = HostLoraCfg { rank: 4, alpha: 8.0, seed: 7 };
+    // Measured on CUDA (P40): the GGUF's loss within rel 1.2e-4 and its factor gradients within rel L2 5.8e-2 (the int8
+    // activations of its Q8_0 and K-quant products; the smallest projections move most), the BF16 release's within
+    // 3e-8 and 1.7e-5.
+    type Case = (&'static str, qwen4exp::Qwen4Config, Box<dyn qwen4exp::weights::Weights>, f64, f64);
+    let mut cases: Vec<Case> = vec![("GGUF in the release's encodings", cfg, Box::new(gguf), 1e-3, 1e-1)];
+    if let Some((tcfg, source)) = bf16 {
+        cases.push(("BF16 release", tcfg, Box::new(source), LOSS_TOL, GRAD_TOL));
+    }
+    for (what, cfg, source, loss_tol, grad_tol) in cases {
+        let params = qwen4exp::train::load(&cfg, source.as_ref()).unwrap();
+        let adapter = nonzero_adapter(&cfg.text, lora);
+        let examples = batch(53, 2, 20).into_iter().map(|mut e| {
+            e.tokens.iter_mut().for_each(|t| *t %= cfg.text.vocab_size as u32);
+            e
+        });
+        let examples: Vec<Example> = examples.collect();
+        let effective = adapter.effective(&params).unwrap();
+        let host = Net::new(&cfg.text, &params, Some(&effective), source.as_ref()).step(&examples, &adapter.site_names(), None, SavedPolicy::Keep).unwrap();
+        let mut dt = DeviceTrainer::lora_stored(gpu.share(), &cfg, source.as_ref(), &adapter.to_tensors(), lora.scale(), 1e-3).unwrap();
+        let tiers = dt.stored_tiers();
+        let got = dt.gradients(&examples, Some(&host.routes)).unwrap();
+        let loss_err = (got.loss - host.loss).abs() / host.loss;
+        let (worst, worst_name, checked) = factor_errors(&adapter, lora, &host.grads, &dt);
+        println!("stored-base LoRA, {what} ({}): linears held {tiers:?}; loss {:.6} vs {:.6} (rel {loss_err:.2e}); {checked} factor gradients, worst rel L2 {worst:.2e} ({worst_name})", gpu_core::backend_name(), got.loss, host.loss);
+        assert!(tiers.iter().all(|(dtype, _)| *dtype != gpu_core::select::Dtype::F32 || what.starts_with("GGUF")), "{what}: a stored linear widened to f32: {tiers:?}");
+        assert!(loss_err < loss_tol, "{what}: loss {} vs host {}", got.loss, host.loss);
+        assert!(worst < grad_tol, "{what}: {worst_name}: rel L2 {worst:.3e} against the host's projected gradient");
     }
 }

@@ -268,7 +268,12 @@ pub(crate) struct Upload<'a> {
     pub(crate) stored_banks: std::cell::OnceCell<model::moe::StoredBankCtx>,
 }
 
-impl Upload<'_> {
+impl<'a> Upload<'a> {
+    /// An upload of `w`'s tensors onto `g` through `ops`, reading `w`'s stored form when it has one.
+    pub(crate) fn new(g: &'a Gpu, ops: &'a Ops, w: &'a dyn Weights) -> Upload<'a> {
+        Upload { g, ops, w, stored: w.stored(), staging: BoundedWorkspace::new(MemoryBudget::new(STAGING_BYTES, 0)), stored_banks: std::cell::OnceCell::new() }
+    }
+
     /// `name` whole, as f32.
     pub(crate) fn tensor(&self, name: &str) -> Result<DeviceBuffer, String> {
         self.stacked(&[name])
@@ -502,7 +507,7 @@ impl<W: Weights> Qwen4Device<W> {
             ops.hold_packed_by_float_read();
             let slots = Slots::resolve(&gpu);
             let stored_banks = {
-                let up = Upload { g: &gpu, ops: &ops, w: &weights, stored: weights.stored(), staging: BoundedWorkspace::new(MemoryBudget::new(STAGING_BYTES, 0)), stored_banks: std::cell::OnceCell::new() };
+                let up = Upload::new(&gpu, &ops, &weights);
                 if shard.embed {
                     embed = Some(up.linear("tok.weight", vocab, d)?);
                 }
