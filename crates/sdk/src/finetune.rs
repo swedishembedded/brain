@@ -634,9 +634,16 @@ impl ChatFineTune {
         }
         let located = self.locate_base(named)?;
         let family = ChatFamily::of(located.arch.id, self.bf16_base, self.int8_base, self.nf4_base, self.base_format.as_deref())?;
+        let (rank, _, _) = lora_shape(None, self.rank, self.alpha, self.tuning)?;
+        // A family that plans its own placement on the card (its base held as the release stores it) is reserved by
+        // that plan.
+        if let (ChatFamily::Chat(entry, _), Some(card)) = (&family, card_bytes) {
+            if let Some((demands, plan)) = (entry.lora_demands)(&located.open, rank, block, card).map_err(Error::Backend)? {
+                return Ok(planned_footprint(&demands, Some(card), "stored", plan));
+            }
+        }
         let (params, layers, width) = family.base_shape(&located.open)?.ok_or_else(|| Error::InvalidRequest(format!("ChatFineTune: {} declares no base shape, so its training footprint cannot be planned", located.arch.id)))?;
         let explicit = self.bf16_base || self.int8_base || self.nf4_base || self.f32_base || self.base_format.is_some();
-        let (rank, _, _) = lora_shape(None, self.rank, self.alpha, self.tuning)?;
         let (family, reason) = match (explicit, card_bytes) {
             (false, Some(card)) => {
                 let row = family.with_tier(BaseTierChoice::Bf16).row_bytes(&located.open, params, layers, width, block, rank, true)?;
@@ -649,19 +656,25 @@ impl ChatFineTune {
         let cards: Vec<u64> = card_bytes.into_iter().collect();
         let layout = self.micro_batches(&family, &located.open, block, rank, &cards)?;
         let demands = family.step_demands(&located.open, params, layers, width, block, layout.rows, rank, card_bytes.is_some())?;
-        let device_bytes = model::memplan::train_reservation(model::memplan::device_total(&demands), card_bytes);
-        let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
-        let cache = card_bytes.map_or(0, gpu_core::runtime::block_cache_cap);
-        let breakdown = format!(
-            "{} + {}% margin + {:.2} GiB device context + {:.2} GiB of freed blocks the backend keeps = {:.2} GiB",
-            model::memplan::summary(&demands),
-            model::memplan::TRAIN_MARGIN_PERCENT,
-            gib(model::memplan::TRAIN_DEVICE_CONTEXT_BYTES),
-            gib(cache),
-            gib(device_bytes)
-        );
-        Ok(TrainFootprint { device_bytes, breakdown, base_tier: family.tier_name().to_string(), reason })
+        Ok(planned_footprint(&demands, card_bytes, family.tier_name(), reason))
     }
+}
+
+/// What a run of `demands` reserves on a card of `card_bytes` (`None`: a host-tier run), its base held at `base_tier`
+/// for `reason`.
+fn planned_footprint(demands: &[model::memplan::Demand], card_bytes: Option<u64>, base_tier: &str, reason: String) -> TrainFootprint {
+    let device_bytes = model::memplan::train_reservation(model::memplan::device_total(demands), card_bytes);
+    let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
+    let cache = card_bytes.map_or(0, gpu_core::runtime::block_cache_cap);
+    let breakdown = format!(
+        "{} + {}% margin + {:.2} GiB device context + {:.2} GiB of freed blocks the backend keeps = {:.2} GiB",
+        model::memplan::summary(demands),
+        model::memplan::TRAIN_MARGIN_PERCENT,
+        gib(model::memplan::TRAIN_DEVICE_CONTEXT_BYTES),
+        gib(cache),
+        gib(device_bytes)
+    );
+    TrainFootprint { device_bytes, breakdown, base_tier: base_tier.to_string(), reason }
 }
 
 impl ChatFineTune {
@@ -1424,8 +1437,15 @@ impl ChatFineTune {
         let explicit = self.bf16_base || self.int8_base || self.nf4_base || self.f32_base || self.base_format.is_some();
         let shape = if explicit { None } else { family.base_shape(&open)? };
         let cards: Vec<u64> = gpu_core::devices::gpus().iter().filter(|d| selected_gpus.contains(&d.index)).map(|d| d.identity.vram_bytes).collect();
+        // A trainer that plans its own placement holds the base as the release stores it, whatever the family's tier.
+        let own_plan = match (&family, cards.iter().max()) {
+            (ChatFamily::Chat(entry, _), Some(&card)) if !explicit => (entry.lora_demands)(&open, rank, block, card).map_err(Error::Backend)?.map(|(_, plan)| plan),
+            _ => None,
+        };
         let (family, base_tier_reason) = if explicit {
             (family, "asked for".to_string())
+        } else if let Some(plan) = own_plan.clone() {
+            (family, plan)
         } else if let Some((params, layers, width)) = shape {
             let native = !cards.is_empty() && gpu_core::select::int8_tensor_cores(gpu_core::Gpu::new(&[]).caps().arch.compute_capability);
             let row = family.with_tier(BaseTierChoice::Bf16).row_bytes(&open, params, layers, width, block, rank, !cards.is_empty())?;
@@ -1434,7 +1454,8 @@ impl ChatFineTune {
         } else {
             (family, "the trainer declares no base shape to choose a tier by: the default of its declared bases".to_string())
         };
-        eprintln!("ChatFineTune: base tier {} ({base_tier_reason})", family.tier_name());
+        let base_tier = if own_plan.is_some() { "stored" } else { family.tier_name() };
+        eprintln!("ChatFineTune: base tier {base_tier} ({base_tier_reason})");
         let scoring_tier = family.scoring_tier();
         let parallel = self.parallel.as_ref();
         let (tok_ref, tmpl_ref) = (&tok, &tmpl);
@@ -1502,7 +1523,7 @@ impl ChatFineTune {
             // What else the resolved run depends on beyond the optimiser options the loop records itself: how the
             // frozen base is held (whatever the automatic choice came to), how the records are rendered, and which
             // base tensors train beside the adapter.
-            "base_tier": family.tier_name(),
+            "base_tier": base_tier,
             "thinking": self.thinking,
             "pack_answers": self.pack_answers,
             "modules_to_save": self.modules_to_save,
@@ -1600,7 +1621,7 @@ impl ChatFineTune {
             tuned_score: None,
             base_text_score,
             tuned_text_score: None,
-            base_tier: family.tier_name().to_string(),
+            base_tier: base_tier.to_string(),
             base_tier_reason,
             step_work,
             policy_gradient,

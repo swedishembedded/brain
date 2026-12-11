@@ -107,14 +107,6 @@ impl GgufSource {
         data::qwen_tokenizer::QwenBpe::from_gguf(&embedded)
     }
 
-    /// The chat template embedded in the file, with the release's own record encoder
-    /// ([`crate::encoding::RecordEncoder`]).
-    pub fn chat_template(&self) -> Result<data::chat_template::ChatTemplate, String> {
-        let embedded = self.mg.tokenizer().ok_or("qwen4exp gguf: the file carries no embedded tokenizer (tokenizer.ggml.*)")?;
-        let template = data::chat_template::ChatTemplate::from_gguf(&embedded).map_err(|e| format!("qwen4exp gguf: {e}"))?;
-        Ok(template.with_encoder(std::sync::Arc::new(crate::encoding::RecordEncoder)))
-    }
-
     fn source(&self, name: &str) -> Result<&Source, String> {
         self.sources.get(name).ok_or_else(|| format!("{name} is not served"))
     }

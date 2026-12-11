@@ -390,11 +390,28 @@ type ImproveFn = for<'e> fn(&Improve, DynEnv<'e>, DynVerifier<'e>, &ImproveOptio
 /// told by the card of its `model.safetensors` or `model.brain.safetensors`: the row whose adapter family the card
 /// names.
 pub(crate) fn arch_of_checkpoint(dir: &Path) -> Option<&'static ArchEntry> {
-    let Ok(bytes) = std::fs::read(dir.join("config.json")) else { return arch_of_card(dir) };
+    let Ok(bytes) = std::fs::read(dir.join("config.json")) else { return arch_of_card(dir).or_else(|| arch_of_gguf(dir)) };
     let config: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let class = config["architectures"].get(0).and_then(|c| c.as_str()).or_else(|| config["model_type"].as_str())?;
     let row = brain_arch::by_hf_config(class, |key| config.get(key).is_some())?;
     ARCHS.iter().find(|a| a.id == row.id)
+}
+
+/// The row whose GGUF spelling (`general.architecture`) a GGUF file in `dir` declares, as the model store keeps a
+/// pulled GGUF release: the first file in name order that declares a registered one (a split file read by its first
+/// part).
+fn arch_of_gguf(dir: &Path) -> Option<&'static ArchEntry> {
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "gguf")).collect();
+    files.sort();
+    files.iter().find_map(|file| {
+        let name = file.file_name()?.to_str()?;
+        if checkpoint::split::split_name(name, "gguf").is_some_and(|(_, part, _, _)| part != 1) {
+            return None;
+        }
+        let mg = checkpoint::gguf::MmapGguf::open(file.to_str()?).ok()?;
+        let row = brain_arch::by_gguf(mg.kv().get("general.architecture")?.as_str()?)?;
+        ARCHS.iter().find(|a| a.id == row.id)
+    })
 }
 
 /// The row whose family the card of the brain checkpoint in `dir` names.
@@ -877,6 +894,22 @@ mod tests {
 
     fn touch(path: &Path) {
         std::fs::write(path, b"adapter").unwrap();
+    }
+
+    /// A model-store directory holding only a GGUF release (a split text model and files beside it) is told by the
+    /// architecture its first part declares, as a directory with a `config.json` is told by that.
+    #[test]
+    fn a_directory_holding_a_gguf_release_is_told_by_its_declared_architecture() {
+        use checkpoint::gguf::GgufValue;
+        let dir = tmp("gguf-arch");
+        let tensor = |name: &str| checkpoint::gguf_write::TensorOut { name: name.to_string(), shape: vec![4], ty: checkpoint::gguf::GgmlType::F32.id(), data: vec![0; 16] };
+        let kv = vec![("general.architecture".to_string(), GgufValue::String("qwen4exp".to_string()))];
+        checkpoint::gguf_write::write_split(dir.to_str().unwrap(), "Q4_K_M", &kv, &[vec![tensor("a")], vec![tensor("b")]], 32).unwrap();
+        assert_eq!(arch_of_checkpoint(&dir).map(|a| a.id), Some("qwen4exp"));
+        let unknown = tmp("gguf-arch-unknown");
+        let kv = vec![("general.architecture".to_string(), GgufValue::String("not-a-registered-arch".to_string()))];
+        checkpoint::gguf_write::write(unknown.join("Q8_0.gguf").to_str().unwrap(), &kv, &[tensor("a")], 32).unwrap();
+        assert!(arch_of_checkpoint(&unknown).is_none(), "an architecture the registry does not hold names no row");
     }
 
     /// The publish contract, both halves at once: the name is the one

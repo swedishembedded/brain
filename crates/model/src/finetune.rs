@@ -288,6 +288,15 @@ pub trait ChatTrainer {
         Ok(None)
     }
 
+    /// The device demands of a LoRA run of `rank` over the checkpoint at `open`, with steps of `tokens` tokens, on a
+    /// card of `card_bytes`, for a family that plans its own placement on the card (its base held as the release
+    /// stores it, the layers resident or streamed); with a description of the plan. What a caller reserves before the
+    /// run is placed. `None` (the default): the caller sizes the base by [`Self::base_shape`] at a tier of
+    /// [`Self::LORA_BASES`].
+    fn lora_demands(_open: &Path, _rank: u32, _tokens: u32, _card_bytes: u64) -> Result<Option<(Vec<crate::memplan::Demand>, String)>, String> {
+        Ok(None)
+    }
+
     /// Train every parameter of the checkpoint at `base` through `fit`.
     fn train_full(base: &Path, opts: &FitOpts, state: OptimizerState, fit: &mut impl ModelFit) -> std::io::Result<(FitReport, Self::Trained)>;
 

@@ -61,12 +61,22 @@ impl ConversationEncoder for RecordEncoder {
 
 /// The vocabulary and the chat template of a Qwen4 model directory, the template carrying [`RecordEncoder`]. The
 /// template is the release's Jinja file, beside the directory's `tokenizer_config.json` or, as the release ships it,
-/// in `tokenizer-compat/`; it answers everything but the encoding of a training record.
+/// in `tokenizer-compat/`; it answers everything but the encoding of a training record. A directory with no
+/// `config.json` holding a GGUF text model ([`crate::gguf::text_model_in`]) gives the vocabulary and template embedded
+/// in that file.
 ///
 /// # Errors
 /// The directory holds no vocabulary or no chat template.
 pub fn open_chat_protocol(dir: &Path) -> Result<(QwenBpe, ChatTemplate), String> {
     let name = dir.to_str().ok_or_else(|| format!("{}: not a UTF-8 path", dir.display()))?;
+    if !dir.join("config.json").is_file() {
+        if let Some(file) = crate::gguf::text_model_in(dir).map_err(|e| e.to_string())? {
+            let mg = checkpoint::gguf::MmapGguf::open(&file.to_string_lossy()).map_err(|e| format!("{}: {e}", file.display()))?;
+            let embedded = mg.tokenizer().ok_or_else(|| format!("{}: the file carries no embedded tokenizer (tokenizer.ggml.*)", file.display()))?;
+            let template = ChatTemplate::from_gguf(&embedded).map_err(|e| format!("{}: {e}", file.display()))?;
+            return Ok((QwenBpe::from_gguf(&embedded)?, template.with_encoder(Arc::new(RecordEncoder))));
+        }
+    }
     let tok = open_tokenizer(name)?;
     let template = ChatTemplate::from_model_dir(dir).or_else(|_| ChatTemplate::from_model_dir(&dir.join("tokenizer-compat"))).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok((tok, template.with_encoder(Arc::new(RecordEncoder))))

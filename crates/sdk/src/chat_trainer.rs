@@ -190,6 +190,9 @@ pub(crate) struct DistillJob<'a> {
 /// [`ChatTrainer::base_shape`]: `(parameters, layers, width)` of a base, or `None` when the trainer declares none.
 pub(crate) type BaseShapeFn = fn(&Path) -> Result<Option<(u64, u64, u64)>, String>;
 
+/// [`ChatTrainer::lora_demands`]: a family's own plan of a LoRA run on a card, or `None` when it declares none.
+pub(crate) type LoraDemandsFn = fn(&Path, u32, u32, u64) -> Result<Option<(Vec<model::memplan::Demand>, String)>, String>;
+
 /// What the SDK's full-parameter and preference fine-tuners need of one
 /// architecture, resolved once per table row.
 #[derive(Clone, Copy)]
@@ -201,6 +204,8 @@ pub(crate) struct ChatEntry {
     /// `(parameters, layers, width)` of a base, for the automatic base-tier choice; `None` when the trainer declares
     /// none ([`ChatTrainer::base_shape`]).
     pub base_shape: BaseShapeFn,
+    /// The family's own plan of a LoRA run on a card ([`ChatTrainer::lora_demands`]).
+    pub lora_demands: LoraDemandsFn,
     pub full: FullFn,
     pub export: ExportFn,
     pub preference: PreferenceFn,
@@ -263,6 +268,7 @@ impl ChatEntry {
             checkpoint_path: T::checkpoint_path,
             vocab: T::vocab,
             base_shape: T::base_shape,
+            lora_demands: T::lora_demands,
             full: full::<T>,
             export: T::export_checkpoint,
             preference: preference::<T>,

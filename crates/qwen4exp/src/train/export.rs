@@ -93,6 +93,9 @@ fn fold(params: &Params<f32>, adapter: &Path) -> Result<Params<f32>, String> {
 /// of the base release in `base` (its integer buffers derived again when it is opened), its configuration and tokenizer files. `keep_going` is asked before each tensor
 /// written; once it says no, nothing the export wrote is left behind and the answer is `Err(CANCELLED)`.
 pub(crate) fn export(trained: &Path, base: &Path, out: &Path, adapter: Option<&Path>, keep_going: &mut dyn FnMut() -> bool) -> Result<(), String> {
+    if !base.join("config.json").is_file() && crate::gguf::text_model_in(base).map_err(|e| e.to_string())?.is_some() {
+        return Err(format!("{}: a GGUF release is not exported (a release of the trained model would be a converted copy of all its weights); an adapter trained over it is served folded into the release's own file (qwen4exp::train::Folded)", base.display()));
+    }
     let config_text = std::fs::read_to_string(base.join("config.json")).map_err(|e| format!("{}: config.json: {e}", base.display()))?;
     let cfg = Qwen4Config::from_json_checked(&config_text).map_err(|e| format!("{}: {e}", base.display()))?;
     let base_reader = PackedReader::open(base)?;

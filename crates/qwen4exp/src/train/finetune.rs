@@ -902,18 +902,37 @@ pub fn open_base(path: &Path, block: u32) -> std::io::Result<(TrainConfig, Param
     Ok((cfg, params, source))
 }
 
-/// The release at `path` (its directory or a file in it) opened as it is stored, nothing decoded: its configuration for
-/// rows of `block` tokens and the release itself.
+/// The release at `path` opened as it is stored, nothing decoded: its configuration for rows of `block` tokens and the
+/// release itself. `path` is a safetensors release (its directory or a file in it), or a GGUF text model (the file,
+/// any part of a split one, or a directory holding it with no `config.json`, as the model store keeps a pulled GGUF).
 pub fn open_release(path: &Path, block: u32) -> std::io::Result<(TrainConfig, Rc<dyn Weights>)> {
     let dir = release_dir(path);
-    let text = std::fs::read_to_string(dir.join("config.json")).map_err(|e| invalid(dir, format!("config.json: {e}")))?;
-    let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| invalid(dir, format!("config.json: {e}")))?;
+    let (json, source): (serde_json::Value, Rc<dyn Weights>) = match gguf_release(path)? {
+        Some(file) => {
+            let source = crate::gguf::GgufSource::open(&file.to_string_lossy()).map_err(|e| invalid(&file, e))?;
+            (source.config_json().map_err(|e| invalid(&file, e))?, Rc::new(source))
+        }
+        None => {
+            let text = std::fs::read_to_string(dir.join("config.json")).map_err(|e| invalid(dir, format!("config.json: {e}")))?;
+            let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| invalid(dir, format!("config.json: {e}")))?;
+            let cfg = Qwen4Config::from_json_checked(&json.to_string()).map_err(|e| invalid(dir, e))?;
+            (json, Rc::new(open_dir(dir, &cfg, ImportScope::default()).map_err(|e| invalid(dir, e))?))
+        }
+    };
     let cfg = TrainConfig::from_value(json, block).map_err(|e| invalid(dir, e))?;
     if block as usize > cfg.model.text.max_position_embeddings {
         return Err(invalid(dir, format!("training rows of {block} tokens are longer than the model's {} positions", cfg.model.text.max_position_embeddings)));
     }
-    let source = open_dir(dir, &cfg.model, ImportScope::default()).map_err(|e| invalid(dir, e))?;
-    Ok((cfg, Rc::new(source)))
+    Ok((cfg, source))
+}
+
+/// The GGUF text model `path` names ([`crate::gguf::text_model_in`]), when it names one and is not a safetensors
+/// release (a directory with a `config.json`).
+fn gguf_release(path: &Path) -> std::io::Result<Option<PathBuf>> {
+    if path.is_dir() && path.join("config.json").is_file() {
+        return Ok(None);
+    }
+    crate::gguf::text_model_in(path).map_err(|e| invalid(path, e))
 }
 
 /// The memory a build of `m` holds where it trains, as the planner prices a run ([`model::memplan`]): the frozen base
@@ -928,6 +947,23 @@ pub fn training_footprint(m: &Qwen4Train<'_>) -> model::memplan::TrainingFootpri
         Tuning::Lora { .. } => held,
     };
     footprint(m.text(), frozen * 4, trained, m.rows * m.block)
+}
+
+/// The memory a full fine-tune of `cfg`'s text model holds on a device (the device trainer's: every held tensor in
+/// f32, a gradient and two AdamW moments per trained value) for steps of `tokens` tokens, from the configuration
+/// alone: what a plan for a release too large to load is made from.
+pub fn full_footprint(cfg: &Qwen4Config, targets: FullTargets, tokens: usize) -> Result<model::memplan::TrainingFootprint, String> {
+    let trainable = full_trainable(cfg, targets)?;
+    let (mut frozen, mut trained) = (0u64, Vec::new());
+    for (name, shape, _) in held_params(cfg)? {
+        let n: usize = shape.iter().product();
+        if trainable.contains(&name) {
+            trained.push((name, n));
+        } else {
+            frozen += n as u64;
+        }
+    }
+    Ok(footprint(&cfg.text, frozen * 4, trained, tokens))
 }
 
 /// A device run's footprint: `frozen` bytes of base, `trained` f32 values with a gradient and two AdamW moments each,
@@ -1081,6 +1117,10 @@ impl ChatTrainer for Qwen4Trainer {
     }
 
     fn vocab(open: &Path) -> Result<usize, String> {
+        if let Some(file) = gguf_release(open).map_err(|e| e.to_string())? {
+            let mg = checkpoint::gguf::MmapGguf::open(&file.to_string_lossy()).map_err(|e| format!("{}: {e}", file.display()))?;
+            return Ok(crate::gguf::config_from_gguf(&mg).map_err(|e| format!("{}: {e}", file.display()))?.text.vocab_size);
+        }
         let dir = release_dir(open);
         let text = std::fs::read_to_string(dir.join("config.json")).map_err(|e| format!("{}: {e}", dir.display()))?;
         Ok(Qwen4Config::from_json_checked(&text).map_err(|e| format!("{}: {e}", dir.display()))?.text.vocab_size)
@@ -1123,6 +1163,17 @@ impl ChatTrainer for Qwen4Trainer {
                 fit.fit(Qwen4Train::lora(cfg, params, table, rows, adapter).map_err(std::io::Error::other)?)
             }
         }
+    }
+
+    /// The plan [`Self::train_lora`] trains a release held as stored by ([`stored_lora_plan`]), on a card of
+    /// `card_bytes`; `None` for a release the device trainer does not take as stored (none yet: every release opens).
+    fn lora_demands(open: &Path, rank: u32, tokens: u32, card_bytes: u64) -> Result<Option<(Vec<model::memplan::Demand>, String)>, String> {
+        let (cfg, table) = open_release(open, tokens).map_err(|e| e.to_string())?;
+        // The factors are drawn only to be sized.
+        let adapter = Adapter::new(&cfg.model.text, LoraTargets::default(), HostLoraCfg { rank: rank as usize, alpha: rank as f32, seed: data::rng::Lcg::random().next_u32() as u64 });
+        let capacity = model::memplan::Capacity { device_bytes: model::memplan::train_room(card_bytes), host_bytes: u64::MAX };
+        let (residency, policy, demands) = stored_lora_plan(&cfg.model, &|n| table.stored_tier(n), &adapter, tokens as usize, capacity).map_err(|why| format!("qwen4exp: a LoRA run of rank {rank} over rows of {tokens} tokens does not fit a card of {card_bytes} bytes ({why})"))?;
+        Ok(Some((demands, format!("the base held as the release stores it ({residency:?}), activations {}", policy.label()))))
     }
 
     fn save_adapter(trained: &Qwen4Train<'static>, path: &Path, lineage: &AdapterLineage<'_>) -> std::io::Result<()> {

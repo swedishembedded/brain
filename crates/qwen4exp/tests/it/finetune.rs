@@ -453,3 +453,29 @@ fn the_real_releases_lora_plan_fits_a_24_gb_card_with_the_base_streamed_by_layer
         assert!(model::memplan::device_total(&planned) <= capacity.device_bytes);
     }
 }
+
+/// A full fine-tune of the real release holds every text weight in f32 with its gradient and two AdamW moments: from
+/// the configuration, far past one 24 GB card (and past two), with the activations of one 256-token row rebuilt layer by
+/// layer; and its f32 values alone past the host memory a machine with two such cards has.
+#[brain_testutil::test]
+fn a_full_fine_tune_of_the_real_release_fits_no_card() {
+    use qwen4exp::train::finetune::full_footprint;
+    use qwen4exp::train::FullTargets;
+    const GIB: u64 = 1 << 30;
+    let cfg = super::manifest::real_config();
+    let footprint = full_footprint(&cfg, FullTargets::default(), 256).unwrap();
+    let trained: u64 = footprint.trainable.iter().map(|(_, n)| *n as u64).sum();
+    let demands = model::memplan::training_demands(&footprint).unwrap();
+    let total = model::memplan::device_total(&demands);
+    let gib = |b: u64| b as f64 / GIB as f64;
+    println!(
+        "qwen4exp full fine-tune plan, the real release: {:.2}B trained values, {:.1} GiB frozen; {:.1} GiB on the device in all ({})",
+        trained as f64 / 1e9,
+        gib(footprint.frozen_weight_bytes),
+        gib(total),
+        model::memplan::summary(&demands),
+    );
+    let two_cards = model::memplan::Capacity { device_bytes: 2 * 22 * GIB, host_bytes: u64::MAX };
+    assert!(model::memplan::plan(&demands, two_cards, &model::memplan::Authorized::only(&[model::memplan::Lever::Recompute])).is_err(), "a full fine-tune of the release fits two 24 GB cards");
+    assert!(trained * 4 > 128 * GIB, "the release's f32 values alone fit a 128 GiB host");
+}
