@@ -1292,6 +1292,8 @@ pub const MOE_I8_GEMV_GATHER: &str = include_str!("../wgsl/moe_i8_gemv_gather.wg
 pub const MOE_I8_GROUPED: &str = include_str!("../wgsl/moe_i8_grouped.wgsl");
 /// `wgsl/moe_kq_gemv_gather.wgsl`
 pub const MOE_KQ_GEMV_GATHER: &str = include_str!("../wgsl/moe_kq_gemv_gather.wgsl");
+/// `wgsl/moe_kq_grouped.wgsl`
+pub const MOE_KQ_GROUPED: &str = include_str!("../wgsl/moe_kq_grouped.wgsl");
 /// `wgsl/moe_linear_gated.wgsl`
 pub const MOE_LINEAR_GATED: &str = include_str!("../wgsl/moe_linear_gated.wgsl");
 /// `wgsl/moe_linear_gated_dw.wgsl`
@@ -2572,6 +2574,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("moe_i8_gemv_gather", MOE_I8_GEMV_GATHER),
     ("moe_i8_grouped", MOE_I8_GROUPED),
     ("moe_kq_gemv_gather", MOE_KQ_GEMV_GATHER),
+    ("moe_kq_grouped", MOE_KQ_GROUPED),
     ("moe_linear_gated", MOE_LINEAR_GATED),
     ("moe_linear_gated_dw", MOE_LINEAR_GATED_DW),
     ("moe_linear_gated_dx", MOE_LINEAR_GATED_DX),

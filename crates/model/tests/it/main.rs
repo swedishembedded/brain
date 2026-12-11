@@ -119,6 +119,7 @@ mod moe_grouped_weight_first;
 mod moe_linear_gated_offset;
 mod moe_i8_slots;
 mod moe_kq_gemv_gather;
+mod moe_kq_grouped;
 mod moe_linear_gated_kq;
 mod moe_expert_lora;
 mod moe_micro_bwd;

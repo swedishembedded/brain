@@ -12,6 +12,10 @@
 //! layer as ONE fused bank held as stored, and the gather GEMV that reads each
 //! routed slot's expert out of it by id.
 //!
+//! From a few rows up the slots are ordered by expert (`moe_route_*`, [`crate::moe_i8`]'s routing table) and the
+//! grouped product decodes each weight group once for up to eight slots of its expert (`moe_kq_grouped`), with the
+//! gather's arithmetic to the bit.
+//!
 //! The bank is [`crate::ops::Weight::KQuant`]'s device layout stacked over
 //! experts: expert `e`'s `[n, k]` matrix is rows `e*n .. (e+1)*n` of every
 //! plane, so a K-quant release's stacked expert tensor becomes a bank by the
@@ -28,9 +32,10 @@ use crate::int8::GROUP;
 /// restated to size its grid.
 const GATHER_COLS: u32 = 4;
 
-/// Name of the gather kernel specialised to `bits`-wide codes (4 for Q4_K, 8 for Q5_K).
-fn gather_name(bits: u32) -> String {
-    format!("moe_kq_gemv_gather#CODE_BITS={bits}")
+/// Name of kernel `base` (`moe_kq_gemv_gather` or `moe_kq_grouped`) specialised to `bits`-wide codes (4 for Q4_K, 8 for
+/// Q5_K).
+fn kernel_name(base: &str, bits: u32) -> String {
+    format!("{base}#CODE_BITS={bits}")
 }
 
 /// The K-quant code width of a bank tier: 4 for [`Dtype::Q4K`], 8 for [`Dtype::Q8K`] (a Q5_K bank holds its codes in
@@ -72,20 +77,38 @@ impl KqBank {
     }
 }
 
+/// The slots of a sublayer call ordered by expert: `moe_route_scan`'s table and `moe_route_emit`'s permutation.
+pub struct Routes<'a> {
+    pub tab: &'a DeviceBuffer,
+    pub perm: &'a DeviceBuffer,
+    pub slots: u32,
+    /// Experts the table covers (the bank's blocks).
+    pub experts: u32,
+}
+
+/// The int8 activation rows a product reads: `xq` (`[rows, k / 4]`), its group scales `sx` (`[rows, k / 32]`), and
+/// `xdiv`, the slots that share one row (slot `s` reads row `s / xdiv`).
+pub struct SlotAct<'a> {
+    pub xq: &'a DeviceBuffer,
+    pub sx: &'a DeviceBuffer,
+    pub xdiv: u32,
+}
+
 /// The kernels the K-quant slot sublayer dispatches, by pipeline index on one [`Gpu`].
 #[derive(Clone, Copy, Debug)]
 pub struct KqKernels {
     gather: [usize; 2],
+    grouped: [usize; 2],
     group_sum: usize,
 }
 
 impl KqKernels {
-    /// The `(name, source)` pairs a model adds to its pipeline list: the gather kernel at each code width and the
-    /// activation group sums its correction term reads.
+    /// The `(name, source)` pairs a model adds to its pipeline list: the gather and grouped kernels at each code width
+    /// and the activation group sums the gather's correction term reads.
     pub fn pipelines() -> Vec<(&'static str, &'static str)> {
-        let mut v: Vec<(&'static str, &'static str)> = [4u32, 8]
+        let mut v: Vec<(&'static str, &'static str)> = [("moe_kq_gemv_gather", kernels::MOE_KQ_GEMV_GATHER), ("moe_kq_grouped", kernels::MOE_KQ_GROUPED)]
             .into_iter()
-            .map(|bits| kernels::template::interned("moe_kq_gemv_gather", kernels::MOE_KQ_GEMV_GATHER, &[("CODE_BITS", bits)]).unwrap_or_else(|e| panic!("moe_kq_gemv_gather at {bits}-bit codes: {e}")))
+            .flat_map(|(base, src)| [4u32, 8].map(|bits| kernels::template::interned(base, src, &[("CODE_BITS", bits)]).unwrap_or_else(|e| panic!("{base} at {bits}-bit codes: {e}"))))
             .collect();
         v.push(("quant_group_sum", kernels::QUANT_GROUP_SUM));
         v
@@ -94,7 +117,8 @@ impl KqKernels {
     /// Look the kernels up by name on `g`.
     pub fn resolve(g: &Gpu) -> Result<KqKernels, String> {
         let find = |name: &str| g.kernel_index(name).ok_or_else(|| format!("K-quant slot MoE: kernel '{name}' is not registered on this Gpu (add moe_kq::KqKernels::pipelines)"));
-        Ok(KqKernels { gather: [find(&gather_name(4))?, find(&gather_name(8))?], group_sum: find("quant_group_sum")? })
+        let both = |base: &str| -> Result<[usize; 2], String> { Ok([find(&kernel_name(base, 4))?, find(&kernel_name(base, 8))?]) };
+        Ok(KqKernels { gather: both("moe_kq_gemv_gather")?, grouped: both("moe_kq_grouped")?, group_sum: find("quant_group_sum")? })
     }
 
     /// The group sums `xgs` (`[rows, k / 32]` f32) of `rows` int8-packed activation rows `xq` (`[rows, k / 4]`): the
@@ -110,5 +134,20 @@ impl KqKernels {
     pub fn gather(&self, g: &Gpu, bank: &KqBank, slots: u32, xq: &DeviceBuffer, sx: &DeviceBuffer, xgs: &DeviceBuffer, ids: &DeviceBuffer, xdiv: u32, out: &DeviceBuffer) -> Step {
         let kernel = self.gather[usize::from(bank.bits == 8)];
         g.dispatch(kernel, &[xq, sx, ids, &bank.wq, &bank.wsm, &bank.wd, xgs, out], &[slots, bank.k, bank.n, xdiv], Dispatch::Workgroups(slots * bank.n.div_ceil(GATHER_COLS)))
+    }
+
+    /// One launch computing every slot's projection over `bank` with the slots ordered by expert (`routes`): each weight
+    /// group is decoded once for up to [`crate::moe_i8::GROUPED_MR`] slots of its expert. Writes `out[s, 0..n]` for every
+    /// slot `s`, equal bit for bit to [`Self::gather`]'s; needs no activation group sums.
+    pub fn grouped(&self, g: &Gpu, bank: &KqBank, routes: &Routes, act: &SlotAct, out: &DeviceBuffer) -> Step {
+        let kernel = self.grouped[usize::from(bank.bits == 8)];
+        // Worst-case tile count; a workgroup past the real count finds the table's end and exits.
+        let tiles = routes.experts + routes.slots.div_ceil(crate::moe_i8::GROUPED_MR);
+        g.dispatch(
+            kernel,
+            &[act.xq, act.sx, routes.tab, routes.perm, &bank.wq, &bank.wsm, &bank.wd, out],
+            &[tiles, bank.k, bank.n, act.xdiv, routes.experts],
+            Dispatch::Workgroups(tiles * bank.n.div_ceil(crate::moe_i8::GROUPED_COLS)),
+        )
     }
 }
