@@ -52,6 +52,7 @@ use capability::{
 use serde_json::{json, Value};
 
 use crate::calibration::Calibrated;
+use crate::config::TIME_AGO_SPAN;
 use crate::ensemble::{Loaded, Members};
 use crate::forecast::{ForecastRequest, RiskForecast};
 use crate::history::PatientHistory;
@@ -102,7 +103,7 @@ pub fn predict_spec() -> ActionSpec {
     )
     .param(ParamSpec::new("next_events", ParamType::Bool, "also answer, for subjects, which code of the model's next-event group happens first by each time (`next_event`; a model trained with next_events)").default(json!(false)))
     .param(ParamSpec::new("forecast", ParamType::Str, "comma-separated numeric variables to also forecast for subjects, as quantiles `forecast_ahead` after entry (`forecast`; a model trained with forecasts, not an ensemble)"))
-    .param(ParamSpec::new("forecast_ahead", ParamType::Float, "how long after entry the `forecast` variables are forecast, in the data's unit").min(0.0))
+    .param(ParamSpec::new("forecast_ahead", ParamType::Float, "how long after entry the `forecast` variables are forecast, in the data's unit, up to the span of the model's time axis (a longer one is the same query)").min(0.0).max(TIME_AGO_SPAN))
     .param(ParamSpec::new("forecast_levels", ParamType::Str, "comma-separated quantile levels of each forecast, each in (0, 1)").default(json!(DEFAULT_LEVELS)))
     .input(BlobSpec::new(
         "subjects",

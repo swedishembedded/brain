@@ -71,7 +71,7 @@ pub fn train_spec() -> ActionSpec {
     .param(ParamSpec::new("knots", ParamType::Str, "comma-separated hazard piece boundaries after entry, starting at 0 and ascending, in the data's unit; default: the model's own (0 to 22 years)").default(json!("")))
     .param(ParamSpec::new("steps", ParamType::Int, "optimiser steps at most (early stopping usually ends sooner)").default(json!(DEFAULT_STEPS)).min(1.0).max(1_000_000.0))
     .param(ParamSpec::new("batch", ParamType::Int, "subjects per batch").default(json!(DEFAULT_BATCH)).min(1.0).max(4096.0))
-    .param(ParamSpec::new("seed", ParamType::Int, "seed of the initial weights, the batches and the masks (member i of an ensemble uses seed + i); drawn at random when omitted and reported per member").min(0.0))
+    .param(ParamSpec::new("seed", ParamType::Int, "seed of the initial weights, the batches and the masks (member i of an ensemble uses seed + i); drawn at random when omitted and reported per member").min(0.0).max(capability::bounds::SEED))
     .param(ParamSpec::new("eval_interval", ParamType::Int, "steps between held-out evaluations (and progress reports)").max(capability::bounds::TRAIN_COUNT).default(json!(DEFAULT_EVAL_INTERVAL)).min(1.0))
     .param(ParamSpec::new("patience", ParamType::Int, "held-out evaluations without improvement before training stops").max(capability::bounds::TRAIN_COUNT).default(json!(DEFAULT_PATIENCE)).min(1.0))
     .param(ParamSpec::new("next_events", ParamType::Str, "comma-separated event codes to also model as 'which happens first, and when' (a self-supervised signal); default none").default(json!("")))
@@ -98,7 +98,7 @@ pub fn train_spec() -> ActionSpec {
     .param(ParamSpec::new("value_weight", ParamType::Float, "weight of the value objective against the event objective; default: the model's own").min(0.0))
     .param(ParamSpec::new("additive", ParamType::Bool, "train the additive proportional-hazards baseline instead of the set encoder").default(json!(false)))
     .param(ParamSpec::new("max_tokens", ParamType::Int, "tokens read per subject, the summary token included; default: the model's own").min(2.0).max(65_536.0))
-    .param(ParamSpec::new("lr", ParamType::Float, "peak learning rate").default(json!(DEFAULT_LR)).min(0.0))
+    .param(ParamSpec::new("lr", ParamType::Float, "peak learning rate").default(json!(DEFAULT_LR)).min(0.0).max(capability::bounds::UNIT))
     .param(ParamSpec::new("mask_rate", ParamType::Float, "share of numeric values hidden for the value objective (0 turns it off)").default(json!(DEFAULT_MASK_RATE)).min(0.0).max(1.0))
     .param(ParamSpec::new(
         "activations",

@@ -50,7 +50,7 @@ fn training_params(spec: ActionSpec) -> ActionSpec {
         .param(ParamSpec::new("eval_every", ParamType::Int, "steps between validations; 0 validates at the end only").default(json!(500)).min(0.0).max(capability::bounds::TRAIN_STEPS))
         .param(ParamSpec::new("workers", ParamType::Int, "image decode and augmentation threads").default(json!(8)).min(1.0).max(256.0))
         .param(ParamSpec::new("augment", ParamType::Bool, "geometric and photometric augmentation of the training lines").default(json!(true)))
-        .param(ParamSpec::new("seed", ParamType::Int, "seed of the weights, the order and the augmentation (omit for random)").min(0.0))
+        .param(ParamSpec::new("seed", ParamType::Int, "seed of the weights, the order and the augmentation (omit for random)").min(0.0).max(capability::bounds::SEED))
         .param(ParamSpec::new("activations", ParamType::Enum(SavedPolicy::ACTIVATIONS_CHOICES.map(String::from).to_vec()), "what the backward keeps of the forward: every unit's intermediates, or only each unit's input, rebuilt in the backward for the same gradients at lower memory (default keep)"))
 }
 
