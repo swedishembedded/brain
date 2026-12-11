@@ -16,6 +16,7 @@
 
 mod serve;
 mod served_slice;
+mod sharded;
 mod stored;
 
 use std::collections::{BTreeMap, HashMap};
@@ -136,6 +137,17 @@ struct Pair {
     host: Qwen4Model<GoldenWeights>,
     device: Qwen4Device<GoldenWeights>,
     taps: Tensors,
+}
+
+/// The configuration of golden checkpoint `checkpoint` and a maker of its weights; `None` (skipped by name) when the
+/// goldens are absent.
+fn golden_checkpoint(checkpoint: &str) -> Option<(Qwen4Config, impl Fn() -> GoldenWeights)> {
+    let dir = brain_testutil::testdata_path(GOLDEN);
+    brain_testutil::golden::Source::open(&dir, DUMPER)?;
+    let cfg = Qwen4Config::from_json_checked(&std::fs::read_to_string(dir.join(format!("{checkpoint}/config.json"))).expect("config.json")).unwrap_or_else(|e| panic!("{e}"));
+    let manifest = Manifest::from_config(&cfg, Layout::Bf16).unwrap();
+    let file = format!("{checkpoint}/model.safetensors");
+    Some((cfg, move || GoldenWeights { stored: load(&file), manifest: manifest.clone() }))
 }
 
 fn pair(name: &'static str, checkpoint: &str) -> Option<Pair> {

@@ -439,6 +439,39 @@ pub fn plan_fewest_devices(cost: &LayerBytes, devices: &[(usize, u64)]) -> Optio
     (1..=devices.len()).find_map(|n| plan_by_capacity(cost, &devices[..n]))
 }
 
+/// Why [`plan_by_capacity`] finds no placement of `cost` over `devices`, in bytes a caller can act on: the total
+/// against the cards' sum, the largest single layer (with the embedding or head its stage must also carry) against the
+/// largest card, and otherwise the contiguity of the cut (the layers fit in sum but no contiguous split of them does).
+/// Meant for the `None` of the planners; it does not re-check feasibility.
+pub fn infeasibility(cost: &LayerBytes, devices: &[(usize, u64)]) -> String {
+    const MIB: u64 = 1 << 20;
+    let cards: Vec<String> = devices.iter().map(|&(i, c)| format!("gpu{i} {} MiB", c / MIB)).collect();
+    let capacity: u64 = devices.iter().map(|&(_, c)| c).sum();
+    let largest_card = devices.iter().map(|&(_, c)| c).max().unwrap_or(0);
+    let whole = format!("the model needs {} MiB ({} MiB of layers, {} MiB embedding, {} MiB head)", cost.total() / MIB, (cost.total() - cost.embed - cost.head) / MIB, cost.embed / MIB, cost.head / MIB);
+    if devices.is_empty() {
+        return format!("{whole} and no card is offered");
+    }
+    if cost.total() > capacity {
+        return format!("{whole}, more than the {} MiB the {} card(s) offer together ({})", capacity / MIB, devices.len(), cards.join(", "));
+    }
+    let (worst, layer) = cost.per_layer.iter().enumerate().map(|(l, &b)| (b, l)).max().unwrap_or((0, 0));
+    if worst > largest_card {
+        return format!("{whole}; layer {layer} alone needs {} MiB, more than the largest card ({} MiB)", worst / MIB, largest_card / MIB);
+    }
+    format!("{whole}; the cards ({}) hold that in sum but no contiguous split of the layers fits them, each stage also carrying the embedding (first) or the head (last)", cards.join(", "))
+}
+
+/// The residual `words` f32 words of `buf` on `from`, handed to `to` across a stage cut: read back to the host and
+/// uploaded, as [`Pipeline`] and [`StreamPlan`] carry it. An f32 round trip is lossless, so a split computes the
+/// numbers of the unsplit model. The read waits for `from`'s queue, so two stages run one after the other.
+pub fn carry(from: &gpu_core::Gpu, buf: &gpu_core::DeviceBuffer, words: usize, to: &gpu_core::Gpu) -> gpu_core::DeviceBuffer {
+    let host = from.read(buf, words);
+    let out = to.storage(words as u64);
+    to.write_f32(&out, &host);
+    out
+}
+
 /// Which physical card each contiguous layer range of a **streamed** model
 /// runs on.
 ///

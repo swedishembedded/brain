@@ -32,7 +32,15 @@
 //!
 //! What crosses to the host per call: the token ids (and, on PLE layers, the N-gram hash of them and the table rows it
 //! names, read from the [`Weights`]) go up; the logits come back. Nothing else is read back unless a [`Trace`] asks
-//! for its taps. Every linear runs through `model::ops::Ops` (the provider and kernel-selection seam); the reference
+//! for its taps.
+//!
+//! # Over several cards
+//!
+//! [`Qwen4Device::new_sharded`] holds contiguous layer ranges on different cards (`model::shard::Shard`, placed by
+//! `qwen4exp::placement`): the embedding on the first stage, the model-level mixer and the head on the last, each
+//! layer's weights and every sequence's state in that layer on its own stage's card. The four-stream residual is the
+//! only value that crosses a cut, carried through the host (`model::shard::carry`, lossless in f32), so a split
+//! computes the single card's numbers; the stages of one call run one after the other. Every linear runs through `model::ops::Ops` (the provider and kernel-selection seam); the reference
 //! kernels a faster candidate replaces are named where they are dispatched.
 
 mod gdn;
@@ -105,15 +113,21 @@ pub fn pipelines() -> Vec<(&'static str, &'static str)> {
 /// convolution window, every QSA cache at the capacity it has grown to, every PLE layer's convolution window.
 #[must_use]
 pub fn state_bytes(text: &TextConfig, tokens: usize) -> u64 {
+    (0..text.num_hidden_layers).map(|l| layer_state_bytes(text, l, tokens)).sum()
+}
+
+/// Device bytes of decoder layer `l`'s state for one sequence of `tokens` tokens: what [`state_bytes`] sums over the
+/// layers.
+#[must_use]
+pub fn layer_state_bytes(text: &TextConfig, l: usize, tokens: usize) -> u64 {
     let g = &text.gdn;
     let (key_dim, value_dim) = (g.num_key_heads * g.key_head_dim, g.num_value_heads * g.value_head_dim);
-    let gdn = 4 * (g.num_value_heads * g.key_head_dim * g.value_head_dim + (2 * key_dim + value_dim) * (g.conv_kernel_dim - 1)) as u64;
-    let ple = 4 * (text.hc.count * text.hidden_size * (text.ple.conv_kernel_size - 1) * text.ple.ngram_size) as u64;
-    let layers = text.layer_types.iter().map(|t| match t {
-        LayerType::LinearAttention => gdn,
+    let mixer = match text.layer_types[l] {
+        LayerType::LinearAttention => 4 * (g.num_value_heads * g.key_head_dim * g.value_head_dim + (2 * key_dim + value_dim) * (g.conv_kernel_dim - 1)) as u64,
         LayerType::FullAttention => qsa::QsaCache::bytes(text, tokens),
-    });
-    layers.sum::<u64>() + ple * text.ple.layers.len() as u64
+    };
+    let ple = if text.ple.layers.contains(&l) { 4 * (text.hc.count * text.hidden_size * (text.ple.conv_kernel_size - 1) * text.ple.ngram_size) as u64 } else { 0 };
+    mixer + ple
 }
 
 /// Kernel slots on the model's device, resolved by name once.
@@ -435,10 +449,14 @@ impl DeviceState {
     }
 }
 
-/// The Qwen4 text decoder with every stage on one device, weights resident there.
+/// The Qwen4 text decoder with every stage a kernel, weights resident on one card or split by layer range over
+/// several (module documentation).
 pub struct Qwen4Device<W: Weights> {
     weights: W,
-    c: Ctx,
+    /// One context per card, in layer order: the first holds the embedding, the last the mixer and the head.
+    stages: Vec<Ctx>,
+    /// The stage each decoder layer is held on.
+    stage_of: Vec<usize>,
     embed: Weight,
     head: Weight,
     mixer: Residual,
@@ -455,41 +473,83 @@ impl Qwen4Device<Qwen4Source> {
 impl<W: Weights> Qwen4Device<W> {
     /// The decoder `text` describes over `weights`, uploaded to `gpu`, whose pipeline list must hold [`pipelines`].
     pub fn new(gpu: Gpu, text: TextConfig, weights: W) -> Result<Self, String> {
-        if let Some((name, _)) = pipelines().into_iter().find(|(name, _)| gpu.kernel_index(name).is_none()) {
-            return Err(format!("qwen4exp: kernel {name} is not in the device's pipeline list"));
+        let layers = text.num_hidden_layers;
+        Self::new_sharded(vec![(gpu, model::Shard::whole(layers))], text, weights)
+    }
+
+    /// The decoder split over `stages`: each a card's device (whose pipeline list holds [`pipelines`]) and the
+    /// contiguous layer range it holds, in layer order, the first holding the embedding and the last the head
+    /// (`model::shard::plan_fewest_devices`' placements, `qwen4exp::placement::place`).
+    pub fn new_sharded(stages: Vec<(Gpu, model::Shard)>, text: TextConfig, weights: W) -> Result<Self, String> {
+        let n = text.num_hidden_layers;
+        let shards: Vec<&model::Shard> = stages.iter().map(|(_, s)| s).collect();
+        let contiguous = shards.windows(2).all(|w| w[0].end == w[1].start && !w[0].head && !w[1].embed);
+        let ends = shards.first().is_some_and(|s| s.start == 0 && s.embed) && shards.last().is_some_and(|s| s.end == n && s.head);
+        if !(contiguous && ends) || shards.iter().any(|s| s.start > s.end) {
+            return Err(format!("qwen4exp: stages {:?} do not cover the {n} layers in order, embedding first and head last", shards.iter().map(|s| (s.start..s.end, s.embed, s.head)).collect::<Vec<_>>()));
         }
-        let mut ops = Ops::new(gpu.share())?;
-        // Int8 and K-quant weights stay packed on every device: one without native int8 products reads them as floats.
-        ops.hold_packed_by_float_read();
-        let slots = Slots::resolve(&gpu);
         let (d, vocab) = (text.hidden_size, text.vocab_size);
-        let (embed, head, mixer, layers, stored_banks) = {
-            let up = Upload { g: &gpu, ops: &ops, w: &weights, stored: weights.stored(), staging: BoundedWorkspace::new(MemoryBudget::new(STAGING_BYTES, 0)), stored_banks: std::cell::OnceCell::new() };
-            let embed = up.linear("tok.weight", vocab, d)?;
-            let head = if text.tie_word_embeddings { embed.clone() } else { up.linear("lm_head.weight", vocab, d)? };
-            let mixer = Residual::upload(&up, &text, "hyper_connection_mixer", false)?;
-            let mut layers = Vec::with_capacity(text.num_hidden_layers);
-            for l in 0..text.num_hidden_layers {
-                let ple_index = text.ple.layers.iter().position(|&p| p == l);
-                let block = |sub: &str| format!("blocks.{l}.{sub}");
-                layers.push(Layer {
-                    ple: ple_index.map(|i| ple::PleLayer::upload(&up, &text, l, i)).transpose()?,
-                    attn: Residual::upload(&up, &text, &block("attn_hyper_connection"), true)?,
-                    mixer: match text.layer_types[l] {
-                        LayerType::LinearAttention => Mixer::Gdn(Box::new(gdn::GdnLayer::upload(&up, &text, l)?)),
-                        LayerType::FullAttention => Mixer::Qsa(Box::new(qsa::QsaLayer::upload(&up, &text, l)?)),
-                    },
-                    mlp: Residual::upload(&up, &text, &block("mlp_hyper_connection"), true)?,
-                    moe: moe::MoeLayer::upload(&up, &text, l)?,
-                });
+        let mut ctxs = Vec::with_capacity(stages.len());
+        let mut stage_of = Vec::with_capacity(n);
+        let mut layers = Vec::with_capacity(n);
+        let (mut embed, mut head, mut mixer) = (None, None, None);
+        for (s, (gpu, shard)) in stages.into_iter().enumerate() {
+            if let Some((name, _)) = pipelines().into_iter().find(|(name, _)| gpu.kernel_index(name).is_none()) {
+                return Err(format!("qwen4exp: kernel {name} is not in stage {s}'s pipeline list"));
             }
-            (embed, head, mixer, layers, up.stored_banks)
-        };
-        Ok(Qwen4Device { weights, c: Ctx { g: gpu, ops, slots, text, stored_banks }, embed, head, mixer, layers })
+            let mut ops = Ops::new(gpu.share())?;
+            // Int8 and K-quant weights stay packed on every device: one without native int8 products reads them as floats.
+            ops.hold_packed_by_float_read();
+            let slots = Slots::resolve(&gpu);
+            let stored_banks = {
+                let up = Upload { g: &gpu, ops: &ops, w: &weights, stored: weights.stored(), staging: BoundedWorkspace::new(MemoryBudget::new(STAGING_BYTES, 0)), stored_banks: std::cell::OnceCell::new() };
+                if shard.embed {
+                    embed = Some(up.linear("tok.weight", vocab, d)?);
+                }
+                if shard.head {
+                    head = Some(match (&embed, text.tie_word_embeddings) {
+                        // A tied head on the embedding's own card is that weight; on another card it is uploaded again.
+                        (Some(e), true) if shard.embed => e.clone(),
+                        (_, true) => up.linear("tok.weight", vocab, d)?,
+                        (_, false) => up.linear("lm_head.weight", vocab, d)?,
+                    });
+                    mixer = Some(Residual::upload(&up, &text, "hyper_connection_mixer", false)?);
+                }
+                for l in shard.start..shard.end {
+                    let ple_index = text.ple.layers.iter().position(|&p| p == l);
+                    let block = |sub: &str| format!("blocks.{l}.{sub}");
+                    layers.push(Layer {
+                        ple: ple_index.map(|i| ple::PleLayer::upload(&up, &text, l, i)).transpose()?,
+                        attn: Residual::upload(&up, &text, &block("attn_hyper_connection"), true)?,
+                        mixer: match text.layer_types[l] {
+                            LayerType::LinearAttention => Mixer::Gdn(Box::new(gdn::GdnLayer::upload(&up, &text, l)?)),
+                            LayerType::FullAttention => Mixer::Qsa(Box::new(qsa::QsaLayer::upload(&up, &text, l)?)),
+                        },
+                        mlp: Residual::upload(&up, &text, &block("mlp_hyper_connection"), true)?,
+                        moe: moe::MoeLayer::upload(&up, &text, l)?,
+                    });
+                    stage_of.push(s);
+                }
+                up.stored_banks
+            };
+            ctxs.push(Ctx { g: gpu, ops, slots, text: text.clone(), stored_banks });
+        }
+        let missing = |what: &str| format!("qwen4exp: no stage holds the {what}");
+        Ok(Qwen4Device { weights, stages: ctxs, stage_of, embed: embed.ok_or_else(|| missing("embedding"))?, head: head.ok_or_else(|| missing("head"))?, mixer: mixer.ok_or_else(|| missing("mixer"))?, layers })
     }
 
     pub fn text(&self) -> &TextConfig {
-        &self.c.text
+        &self.stages[0].text
+    }
+
+    /// The cards the model is held on, in layer order, with the layers each holds.
+    pub fn stages(&self) -> Vec<(&Gpu, std::ops::Range<usize>)> {
+        (0..self.stages.len()).map(|s| (&self.stages[s].g, self.stage_of.iter().position(|&o| o == s).unwrap_or(0)..self.stage_of.iter().rposition(|&o| o == s).map_or(0, |l| l + 1))).collect()
+    }
+
+    /// Layer `l`'s stage.
+    fn ctx(&self, l: usize) -> &Ctx {
+        &self.stages[self.stage_of[l]]
     }
 
     /// Device bytes of the weights by the tier each is held at (vectors and the f32 gains excluded): what the stored
@@ -514,9 +574,9 @@ impl<W: Weights> Qwen4Device<W> {
         held
     }
 
-    /// The device the model runs on.
+    /// The device the model runs on (its first stage's, when it is split).
     pub fn gpu(&self) -> &Gpu {
-        &self.c.g
+        &self.stages[0].g
     }
 
     /// The state of a sequence that has seen nothing.
@@ -524,11 +584,13 @@ impl<W: Weights> Qwen4Device<W> {
         let layers = self
             .layers
             .iter()
-            .map(|layer| {
-                let ple = layer.ple.as_ref().map(|p| p.fresh_state(&self.c));
+            .enumerate()
+            .map(|(l, layer)| {
+                let c = self.ctx(l);
+                let ple = layer.ple.as_ref().map(|p| p.fresh_state(c));
                 match &layer.mixer {
-                    Mixer::Gdn(gdn) => LayerState::Gdn { gdn: gdn.fresh_state(&self.c), ple },
-                    Mixer::Qsa(_) => LayerState::Qsa { cache: qsa::QsaCache::new(&self.c), ple },
+                    Mixer::Gdn(gdn) => LayerState::Gdn { gdn: gdn.fresh_state(c), ple },
+                    Mixer::Qsa(_) => LayerState::Qsa { cache: qsa::QsaCache::new(c), ple },
                 }
             })
             .collect();
@@ -537,12 +599,13 @@ impl<W: Weights> Qwen4Device<W> {
 
     /// A copy of `state` on the device: a sequence resumed from it continues exactly as `state` would.
     pub fn fork_state(&self, state: &DeviceState) -> DeviceState {
-        let c = &self.c;
         let layers = self
             .layers
             .iter()
             .zip(&state.layers)
-            .map(|(layer, s)| {
+            .enumerate()
+            .map(|(l, (layer, s))| {
+                let c = self.ctx(l);
                 let fork_ple = |ple: &Option<ple::PleState>| ple.as_ref().map(|p| layer.ple.as_ref().expect("a PLE state belongs to a PLE layer").fork_state(c, p));
                 match (&layer.mixer, s) {
                     (Mixer::Gdn(g), LayerState::Gdn { gdn, ple }) => LayerState::Gdn { gdn: g.fork_state(c, gdn), ple: fork_ple(ple) },
@@ -556,7 +619,7 @@ impl<W: Weights> Qwen4Device<W> {
 
     /// Device bytes one sequence's state holds after `tokens` tokens ([`state_bytes`]).
     pub fn state_bytes(&self, tokens: usize) -> u64 {
-        state_bytes(&self.c.text, tokens)
+        state_bytes(self.text(), tokens)
     }
 
     /// The next-token logits `[vocab]` after `tokens` (a prompt chunk or one decoded token), advancing `state`: the
@@ -568,7 +631,7 @@ impl<W: Weights> Qwen4Device<W> {
     /// GDN layer `layer`'s recurrent state and convolution window in `state`, read back; `None` for a QSA layer.
     pub fn gdn_state(&self, state: &DeviceState, layer: usize) -> Option<GdnStateView> {
         match (&self.layers[layer].mixer, &state.layers[layer]) {
-            (Mixer::Gdn(g), LayerState::Gdn { gdn, .. }) => Some(g.read_state(&self.c, gdn)),
+            (Mixer::Gdn(g), LayerState::Gdn { gdn, .. }) => Some(g.read_state(self.ctx(layer), gdn)),
             _ => None,
         }
     }
@@ -576,7 +639,7 @@ impl<W: Weights> Qwen4Device<W> {
     /// QSA layer `layer`'s cache in `state`, read back; `None` for a GDN layer.
     pub fn qsa_cache(&self, state: &DeviceState, layer: usize) -> Option<QsaCacheView> {
         match (&self.layers[layer].mixer, &state.layers[layer]) {
-            (Mixer::Qsa(q), LayerState::Qsa { cache, .. }) => Some(q.read_cache(&self.c, cache)),
+            (Mixer::Qsa(q), LayerState::Qsa { cache, .. }) => Some(q.read_cache(self.ctx(layer), cache)),
             _ => None,
         }
     }
@@ -586,7 +649,7 @@ impl<W: Weights> Qwen4Device<W> {
         let ple_state = match &state.layers[layer] {
             LayerState::Gdn { ple, .. } | LayerState::Qsa { ple, .. } => ple.as_ref()?,
         };
-        Some(self.layers[layer].ple.as_ref()?.read_state(&self.c, ple_state))
+        Some(self.layers[layer].ple.as_ref()?.read_state(self.ctx(layer), ple_state))
     }
 
     /// The logits `[rows, vocab]` of the next `tokens` of the sequence `state` holds (a prompt chunk, or one decoded
@@ -598,7 +661,7 @@ impl<W: Weights> Qwen4Device<W> {
 
     /// [`Self::forward`], the head over every row or the last.
     fn run(&self, state: &mut DeviceState, tokens: &[u32], mut trace: Option<&mut Trace>, last_only: bool) -> Result<Vec<f32>, String> {
-        let c = &self.c;
+        let c = &self.stages[0];
         let text = &c.text;
         let (d, hc, vocab) = (text.hidden_size as u32, text.hc.count as u32, text.vocab_size);
         if tokens.is_empty() {
@@ -621,10 +684,21 @@ impl<W: Weights> Qwen4Device<W> {
         c.g.submit(&[], &s);
         c.tap(&mut trace, || "embed_tokens.out".into(), &embedded, (rows * d) as usize);
 
+        let width = (rows * hc * d) as usize;
+        let mut at = 0;
         for (l, (layer, layer_state)) in self.layers.iter().zip(state.layers.iter_mut()).enumerate() {
+            if self.stage_of[l] != at {
+                x = model::shard::carry(&self.stages[at].g, &x, width, &self.ctx(l).g);
+                at = self.stage_of[l];
+            }
             x = self.layer(l, layer, layer_state, tokens, &x, rows, &mut trace)?;
         }
         state.len += tokens.len();
+        let last = self.stages.len() - 1;
+        if at != last {
+            x = model::shard::carry(&self.stages[at].g, &x, width, &self.stages[last].g);
+        }
+        let c = &self.stages[last];
 
         let read = self.mixer.read(c, &x, rows, "hyper_connection_mixer", &mut trace);
         let mut s = Vec::new();
@@ -647,7 +721,7 @@ impl<W: Weights> Qwen4Device<W> {
     /// Decoder layer `l` over the streams `x [rows, hc * hidden]`, the new streams returned, `state` advanced.
     #[allow(clippy::too_many_arguments)]
     fn layer(&self, l: usize, layer: &Layer, state: &mut LayerState, tokens: &[u32], x: &DeviceBuffer, rows: u32, trace: &mut Option<&mut Trace>) -> Result<DeviceBuffer, String> {
-        let c = &self.c;
+        let c = self.ctx(l);
         let width = (c.text.hc.count * c.text.hidden_size) as u32;
         c.tap(trace, || format!("layers.{l}.in"), x, (rows * width) as usize);
         let (ple_state, mixer_state) = match state {

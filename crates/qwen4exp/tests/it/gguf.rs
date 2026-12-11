@@ -28,7 +28,7 @@ use crate::manifest::{parse, real_config};
 use crate::support::{tiny_config, Release, TempDir};
 
 const HEADER_KV: &str = include_str!("../fixtures/gguf-header-kv.json");
-const Q4K_TENSORS: &str = include_str!("../fixtures/gguf-q4k-tensors.tsv");
+pub(crate) const Q4K_TENSORS: &str = include_str!("../fixtures/gguf-q4k-tensors.tsv");
 const MTP_TENSORS: &str = include_str!("../fixtures/gguf-mtp-tensors.tsv");
 const MMPROJ_TENSORS: &str = include_str!("../fixtures/gguf-mmproj-tensors.tsv");
 

@@ -29,6 +29,7 @@
 pub mod config;
 pub mod device;
 pub mod device_train;
+pub mod placement;
 pub mod edit_seams;
 pub mod encoding;
 mod gdn_layer;
