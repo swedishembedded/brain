@@ -12,9 +12,10 @@
 //! layer as ONE fused bank held as stored, and the gather GEMV that reads each
 //! routed slot's expert out of it by id.
 //!
-//! From a few rows up the slots are ordered by expert (`moe_route_*`, [`crate::moe_i8`]'s routing table) and the
-//! grouped product decodes each weight group once for up to eight slots of its expert (`moe_kq_grouped`), with the
-//! gather's arithmetic to the bit.
+//! From a crossover row count up the slots are ordered by expert (`moe_route_*`, [`crate::moe_i8`]'s routing table) and
+//! the grouped product decodes each weight group once for up to eight slots of its expert (`moe_kq_grouped`), with the
+//! gather's arithmetic to the bit: the WGSL references equal each other, and so do the native candidates (one tile
+//! code), so a slot's output does not depend on how many rows its call carries.
 //!
 //! The bank is [`crate::ops::Weight::KQuant`]'s device layout stacked over
 //! experts: expert `e`'s `[n, k]` matrix is rows `e*n .. (e+1)*n` of every
@@ -80,9 +81,15 @@ impl KqBank {
 /// Rows of a sublayer call from which the grouped product's WGSL reference beats the gather: it re-reads an expert's
 /// codes once per tile of eight slots but decodes them in a generated loop, so it pays only once every expert holds
 /// many slots (measured on a P40 at the 35B-A3B's Q4_K expert shapes, top-8: 1.00x the gather at 128 rows, 0.77x at
-/// 512). Where a native candidate serves the product the crossover is [`crate::moe_i8::GROUPED_MIN_ROWS`]
+/// 512). Where native candidates serve both products the crossover is [`NATIVE_GROUPED_MIN_ROWS`]
 /// ([`KqKernels::grouped_min_rows`]).
 pub const REFERENCE_GROUPED_MIN_ROWS: u32 = 128;
+
+/// Rows of a sublayer call from which the native grouped product beats the native gather. The two share one tile code
+/// and write the same bits for a slot, so the choice is speed only (measured on a P40 at the 35B-A3B's Q4_K expert
+/// shapes, top-8, `measure_the_grouped_product_against_the_gather`: grouped over gather 2.47x the time at one row,
+/// 1.47x at 6, 1.20x at 16, 1.02x at 32, 0.77x at 64, 0.37x at 512).
+pub const NATIVE_GROUPED_MIN_ROWS: u32 = 36;
 
 /// The slots of a sublayer call ordered by expert: `moe_route_scan`'s table and `moe_route_emit`'s permutation.
 pub struct Routes<'a> {
@@ -144,14 +151,13 @@ impl KqKernels {
     }
 
     /// The row count from which a sublayer call over `bank` on `g` orders its slots by expert and runs
-    /// [`Self::grouped`] instead of [`Self::gather`]: [`crate::moe_i8::GROUPED_MIN_ROWS`] where the device runs the
-    /// grouped product natively (measured on a P40 at the 35B-A3B's Q4_K expert shapes: 0.89x the gather at 6 rows,
-    /// 0.75x at 12, 0.21x at 512; 1.77x slower at one row), [`REFERENCE_GROUPED_MIN_ROWS`] on the WGSL reference.
+    /// [`Self::grouped`] instead of [`Self::gather`]: [`NATIVE_GROUPED_MIN_ROWS`] where the device runs the grouped
+    /// product natively (its gather is then native too), [`REFERENCE_GROUPED_MIN_ROWS`] on the WGSL reference.
     pub fn grouped_min_rows(&self, g: &Gpu, bank: &KqBank) -> u32 {
         let kernel = self.grouped[usize::from(bank.bits == 8)];
         let params = [bank.blocks + 1, bank.k, bank.n, 1, bank.blocks];
         if g.native_kernel_for(kernel, &params).is_some() {
-            crate::moe_i8::GROUPED_MIN_ROWS
+            NATIVE_GROUPED_MIN_ROWS
         } else {
             REFERENCE_GROUPED_MIN_ROWS
         }

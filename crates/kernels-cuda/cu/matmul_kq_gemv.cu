@@ -9,8 +9,9 @@
 // Skinny-M affine K-quant matmul (GGUF Q4_K / Q5_K, `model::kquant`'s device
 // layout) - the native CUDA form of `matmul_kq_gemv.wgsl`, and with the same
 // block over the slots of one expert the native form of `moe_kq_grouped.wgsl`
-// (`brain_moe_kq4_grouped`, `brain_moe_kq8_grouped`, described at their block
-// function). The GEMV's buffer layout and uniform:
+// (`brain_moe_kq4_grouped`, `brain_moe_kq8_grouped`) and over one slot the
+// native form of `moe_kq_gemv_gather.wgsl` (`brain_moe_kq4_gather`,
+// `brain_moe_kq8_gather`), described at their block functions. The GEMV's buffer layout and uniform:
 //
 //   params : u32 [m, k, n]       the RAW logical K, a multiple of 32
 //   xq     : [M, K/4] u32        activations, 4 signed int8 per word
@@ -412,6 +413,51 @@ __device__ __forceinline__ void brain_kqg_grouped_block(const unsigned int* para
     }
 }
 
+// The gather sparse-MoE form (`moe_kq_gemv_gather.wgsl`'s contract): one block
+// is one routed slot against 16 rows of its expert's matrix in the fused bank,
+// through the same tile code as the grouped form with a one-slot tile. A
+// slot's output is a function of its own activation row and expert only (the
+// accumulation order and roundings of `brain_kqg_tile` do not depend on the
+// tile's rows, weight rows per thread or unroll), so the gather a decode step
+// dispatches and the grouped product a wider call dispatches write the same
+// bits for it: a sequence's numbers do not depend on the batch it rides in.
+//
+//   params : u32 [slots, k, n, xdiv]   k the RAW K
+//   xq [rows, k/4], sx [rows, k/32], ids [slots], wq / wsm / wd the bank's
+//   planes ([ne * n, ..]), xgs (bound, not read: the tile sums the same int8
+//   bytes itself), out [slots, n]
+//
+// Blocks are numbered slot fastest: the slots of one weight tile run together.
+template <int BITS>
+__device__ __forceinline__ void brain_kqg_gather_block(const unsigned int* params, const unsigned int* xq, const float* sx, const unsigned int* ids,
+                                                       const unsigned int* wq, const unsigned int* wsm, const unsigned int* wd, float* out) {
+    const unsigned int slots = params[0];
+    const unsigned int k = params[1];
+    const unsigned int n = params[2];
+    const unsigned int xdiv = params[3];
+    if (slots == 0u || n == 0u) { return; }
+    const unsigned int blk = blockIdx.y * gridDim.x + blockIdx.x;
+    const unsigned int slot = blk % slots;
+    const unsigned int col0 = (blk / slots) * BRAIN_KQG_COL_THREADS;
+    if (col0 >= n) { return; }  // block-uniform: past the grid's real extent
+    const unsigned int xrow[1] = {slot / xdiv};
+    const unsigned int orow[1] = {slot};
+    // Expert ids[slot]'s matrix: rows e * n .. (e + 1) * n of every plane.
+    const unsigned long long w0 = (unsigned long long)__ldg(ids + slot) * n;
+    const unsigned int groups = k >> 5;
+    const unsigned int* wq_e = wq + w0 * ((unsigned long long)k * BITS / 32u);
+    const unsigned int* wsm_e = wsm + w0 * ((groups + 1u) / 2u);
+    const unsigned int* wd_e = wd + w0 * ((groups + BRAIN_KQG_GPS - 1u) / BRAIN_KQG_GPS);
+    __shared__ BrainKqXShared<1, BRAIN_KQG_UNROLL> xs;
+    const BrainKqgSlotRows rows{xrow, orow};
+    const bool aligned = ((reinterpret_cast<unsigned long long>(xq) | reinterpret_cast<unsigned long long>(wq_e)) & 15ull) == 0ull;
+    if (aligned) {
+        brain_kqg_tile<BITS, 1, BRAIN_KQG_UNROLL, 1, 1, true>(xs, xq, wq_e, sx, wsm_e, wd_e, out, 1u, rows, k, n, col0);
+    } else {
+        brain_kqg_tile<BITS, 1, BRAIN_KQG_UNROLL, 1, 1, false>(xs, xq, wq_e, sx, wsm_e, wd_e, out, 1u, rows, k, n, col0);
+    }
+}
+
 // Programmatic dependent launch (compute capability 9.0): wait for the kernel
 // before this one, then let the one after it become resident. A no-op below
 // 9.0 and on a launch without the attribute.
@@ -463,6 +509,21 @@ extern "C" __global__ void __launch_bounds__(BRAIN_KQG_THREADS, BRAIN_KQG_WIDE_M
 brain_moe_kq4_grouped(const unsigned int* params, const unsigned int* xq, const float* sx, const unsigned int* tab, const unsigned int* perm,
                       const unsigned int* wq, const unsigned int* wsm, const unsigned int* wd, float* out) {
     brain_kqg_grouped_block<4, BRAIN_KQG_WIDE_UNROLL, BRAIN_KQG_WIDE_C>(params, xq, sx, tab, perm, wq, wsm, wd, out);
+}
+
+// The gathered expert products: Q4_K and Q5_K banks, one slot a block.
+extern "C" __global__ void __launch_bounds__(BRAIN_KQG_THREADS, BRAIN_KQG_MIN_BLOCKS)
+brain_moe_kq4_gather(const unsigned int* params, const unsigned int* xq, const float* sx, const unsigned int* ids, const unsigned int* wq,
+                     const unsigned int* wsm, const unsigned int* wd, const float* xgs, float* out) {
+    (void)xgs;
+    brain_kqg_gather_block<4>(params, xq, sx, ids, wq, wsm, wd, out);
+}
+
+extern "C" __global__ void __launch_bounds__(BRAIN_KQG_THREADS, BRAIN_KQG_MIN_BLOCKS)
+brain_moe_kq8_gather(const unsigned int* params, const unsigned int* xq, const float* sx, const unsigned int* ids, const unsigned int* wq,
+                     const unsigned int* wsm, const unsigned int* wd, const float* xgs, float* out) {
+    (void)xgs;
+    brain_kqg_gather_block<8>(params, xq, sx, ids, wq, wsm, wd, out);
 }
 
 extern "C" __global__ void __launch_bounds__(BRAIN_KQG_THREADS, BRAIN_KQG_WIDE_MIN_BLOCKS)

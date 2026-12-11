@@ -2371,6 +2371,44 @@ pub const ALL: &[CudaKernel] = &[
         src: include_str!("../cu/matmul_kq_gemv.cu"),
     },
     CudaKernel {
+        name: "moe_kq4_gather",
+        // The grouped form's tile code on one routed slot, asked for by name by `gpu_core::native_upgrade` in place of
+        // `moe_kq_gemv_gather.wgsl` (Q4_K codes): a slot's output is the grouped product's bit for bit, so a sublayer
+        // call computes the same function below and from the grouped crossover.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::Q4K,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: BASELINE_MIN_CC,
+        entry: "brain_moe_kq4_gather",
+        what: "sparse-MoE affine K-quant (Q4_K) GEMV over a fused expert bank, one routed slot a block: the grouped product's tile code on a one-slot tile, so each slot's output equals the grouped product's bit for bit",
+        reported: "native:moe_kq4_gather",
+        block_dim: 256,
+        // One slot by 16 weight rows per block, slot-major.
+        tile: (1, 16),
+        // The double-buffered one-row tile of x (`BrainKqXShared<1, 2>`).
+        shared_bytes: 2 * 64 * 16,
+        programmatic: false,
+        src: include_str!("../cu/matmul_kq_gemv.cu"),
+    },
+    CudaKernel {
+        name: "moe_kq8_gather",
+        // `moe_kq4_gather` over Q5_K banks (8-bit code slots).
+        op: Op::MoeExpertLinear,
+        weight: Dtype::Q8K,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: BASELINE_MIN_CC,
+        entry: "brain_moe_kq8_gather",
+        what: "sparse-MoE affine K-quant (Q5_K) GEMV over a fused expert bank, one routed slot a block: the grouped product's tile code on a one-slot tile, so each slot's output equals the grouped product's bit for bit",
+        reported: "native:moe_kq8_gather",
+        block_dim: 256,
+        tile: (1, 16),
+        shared_bytes: 2 * 64 * 16,
+        programmatic: false,
+        src: include_str!("../cu/matmul_kq_gemv.cu"),
+    },
+    CudaKernel {
         name: "moe_kq8_grouped",
         // `moe_kq4_grouped` over Q5_K banks (8-bit code slots).
         op: Op::MoeExpertLinear,

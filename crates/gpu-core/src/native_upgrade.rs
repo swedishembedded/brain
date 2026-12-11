@@ -654,6 +654,27 @@ fn serves_moe_kq_grouped(p: &[u32]) -> bool {
     }
 }
 
+/// `moe_kq_gemv_gather.wgsl`'s bindings: params, `xq`, `sx`, `ids`, `wq`, `wsm`, `wd`, `xgs`, `out`.
+const MOE_KQ_GATHER_BINDINGS: &[BindKind] = &[
+    BindKind::Uniform,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+    BindKind::StorageReadWrite,
+];
+
+/// `moe_kq_gemv_gather`'s `Params { slots, k, n, xdiv }` with the RAW `k`: a whole number of 32-element groups.
+fn serves_moe_kq_gather(p: &[u32]) -> bool {
+    match p {
+        [slots, k, n, xdiv, ..] => *slots >= 1 && *n >= 1 && *k >= 32 && k % 32 == 0 && *xdiv >= 1,
+        _ => false,
+    }
+}
+
 /// `paged_sparse_attn.wgsl`'s bindings: params, `q`, `pool_k`, `pool_v`, `block_tables`, `sel`, `ctx`.
 const PAGED_SPARSE_ATTN_BINDINGS: &[BindKind] = &[
     BindKind::Uniform,
@@ -2870,6 +2891,31 @@ pub(crate) const ROWS: &[Row] = &[
         target: Target::Named("moe_kq8_grouped"),
         bindings: MOE_KQ_GROUPED_BINDINGS,
         serves: serves_moe_kq_grouped,
+        blocks: gemm_blocks,
+        requires_wgsl_upgrade: false,
+        align_words: 1,
+        input: Input::PACKED,
+        launch: CudaLaunch::NONE,
+    },
+    // The gathered K-quant expert products: the grouped form's tile code on one slot, so a slot's output is the grouped
+    // product's bit for bit and a sublayer call computes one function whatever its row count (`model`'s
+    // `moe_kq_grouped` tests).
+    Row {
+        slow: "moe_kq_gemv_gather#CODE_BITS=4",
+        target: Target::Named("moe_kq4_gather"),
+        bindings: MOE_KQ_GATHER_BINDINGS,
+        serves: serves_moe_kq_gather,
+        blocks: gemm_blocks,
+        requires_wgsl_upgrade: false,
+        align_words: 1,
+        input: Input::PACKED,
+        launch: CudaLaunch::NONE,
+    },
+    Row {
+        slow: "moe_kq_gemv_gather#CODE_BITS=8",
+        target: Target::Named("moe_kq8_gather"),
+        bindings: MOE_KQ_GATHER_BINDINGS,
+        serves: serves_moe_kq_gather,
         blocks: gemm_blocks,
         requires_wgsl_upgrade: false,
         align_words: 1,
