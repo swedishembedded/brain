@@ -19,16 +19,28 @@
 //! reasoning-effort system turn, tool definitions, client text with control tokens switched off; the reply is read
 //! as reasoning, content and `<function=...>` tool calls.
 //!
-//! [`Qwen4Provider`] is the same resident behind `brain qwen4exp generate`, built on the emptiest card (the host
-//! forward's engine on the CPU backend without one) on the first request and kept for the next; [`Qwen4Spec`] is how
-//! the store's artifacts become its `weights` and `tokenizer` roles.
+//! # Over the cards
 //!
-//! Scope: one card per instance (`EngineOptions`: `brain serve --ctx`, `--max-batch`); see `qwen4exp::serve` for what
-//! the engine batches and caches.
+//! A resident served on cards ([`Qwen4Resident::place_on`]) is a [`MultiDeviceResidentModel`]: its layers go over the
+//! cards as `qwen4exp::placement` plans them (`model::shard::plan_fewest_devices`) from each layer's device bytes at
+//! the tier it is held (the weights, and the state of every resident sequence and cached prompt in that layer: GDN,
+//! QSA and PLE state lives on the card that owns the layer), with one forward call's activations kept free on every
+//! card. One card is used when one card holds it, the card with the most room; otherwise the fewest that do, one
+//! contiguous layer range each (`qwen4exp::device::Qwen4Device::new_sharded`). The scheduler reserves each card's own
+//! share. A claim the cards cannot take now (another process took memory, or the other residents could not be
+//! evicted far enough) re-plans against the bytes each card can give now ([`ResidentModel::replan`]); a plan that
+//! fits nothing is refused with the planner's reason.
+//!
+//! [`Qwen4Provider`] is the same resident behind `brain qwen4exp generate`, planned over the cards' free bytes on the
+//! first request (the host forward's engine on the CPU backend without a card) and kept for the next; [`Qwen4Spec`] is
+//! how the store's artifacts become its `weights` and `tokenizer` roles.
+//!
+//! Scope: `EngineOptions` (`brain serve --ctx`, `--max-batch`) sizes every instance; see `qwen4exp::serve` for what the
+//! engine batches and caches.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use brain_modelstore::inventory::{ArtifactKind, ArtifactRecord};
 use brain_modelstore::resolve::{classify_tokenizer_role, vendor_dir, ArchSpec, AssembleOutcome, AssembledVariant, Confidence};
@@ -37,14 +49,17 @@ use data::qwen_chat::TemplateFlavor;
 use data::qwen_tokenizer::QwenBpe;
 use gpu_core::select::Dtype;
 use llmserve::{generate_spec, ScheduledInstance, TextFrontend};
+use model::shard::{LayerBytes, Placement};
 use qwen3::chat::{ParsedRequest, PromptSource};
 use qwen4exp::encoding::{EncodeOptions, ReasoningEffort};
 use qwen4exp::gguf::GgufSource;
 use qwen4exp::import::{open_dir, ImportScope, Qwen4Source};
-use qwen4exp::manifest::{Layout, Manifest as TensorManifest, Site, Trainability};
+use qwen4exp::manifest::{Layout, Manifest as TensorManifest};
+use qwen4exp::placement::StateShape;
 use qwen4exp::serve::{Engine, EngineOptions};
 use qwen4exp::weights::Weights;
 use qwen4exp::Qwen4Config;
+use residency::multi::{MultiDeviceCost, MultiDeviceResidentModel};
 use residency::{on_device, Device, Instance, InstanceKey, MemCost, ResidentModel, Tier};
 use std::ffi::OsStr;
 
@@ -106,6 +121,10 @@ pub struct Qwen4Resident {
     /// The tokenizer file of a directory release; a GGUF carries its own.
     tokenizer: Option<String>,
     opts: EngineOptions,
+    /// Where the layers go over the cards, and what that costs.
+    cards: Cards,
+    /// Device bytes of the weights at the tiers they are held at: what a demoted instance keeps mapped.
+    weight_bytes: u64,
 }
 
 impl Qwen4Resident {
@@ -119,8 +138,8 @@ impl Qwen4Resident {
         if !tokenizer.is_file() {
             return Err(format!("{FAMILY}: {dir} has no tokenizer.json"));
         }
-        open_dir(path, &cfg, ImportScope::default()).map_err(|e| format!("{FAMILY}: {dir}: {e}"))?;
-        Ok(Qwen4Resident { id: id.to_string(), release: Release::Dir(dir.to_string()), cfg, tokenizer: Some(tokenizer.to_string_lossy().into_owned()), opts: options(sizing) })
+        let source = open_dir(path, &cfg, ImportScope::default()).map_err(|e| format!("{FAMILY}: {dir}: {e}"))?;
+        Qwen4Resident::sized(id, Release::Dir(dir.to_string()), cfg, Some(tokenizer.to_string_lossy().into_owned()), options(sizing), &source)
     }
 
     /// The official GGUF text model at `path` (any part of a split file), served under `id`: refused by name when the
@@ -131,7 +150,32 @@ impl Qwen4Resident {
         if mg.tokenizer().is_none() {
             return Err(format!("{FAMILY}: {path} carries no embedded tokenizer (tokenizer.ggml.*)"));
         }
-        Ok(Qwen4Resident { id: id.to_string(), release: Release::Gguf(path.to_string()), cfg: src.config().clone(), tokenizer: None, opts: options(sizing) })
+        let cfg = src.config().clone();
+        Qwen4Resident::sized(id, Release::Gguf(path.to_string()), cfg, None, options(sizing), &src)
+    }
+
+    /// The resident of an opened release, its device bytes read from the tiers `weights` holds each tensor at.
+    fn sized(id: &str, release: Release, cfg: Qwen4Config, tokenizer: Option<String>, opts: EngineOptions, weights: &dyn Weights) -> Result<Qwen4Resident, String> {
+        let manifest = TensorManifest::from_config(&cfg, Layout::Bf16).map_err(|e| format!("{FAMILY}: {e}"))?;
+        let bytes = |shape| qwen4exp::placement::layer_bytes(&cfg.text, &manifest, &|name: &str| weights.stored_tier(name), shape).map_err(|e| format!("{FAMILY}: {e}"));
+        let weight_bytes = bytes(StateShape { max_seq_len: 1, sequences: 0 })?.total();
+        let cost = bytes(StateShape { max_seq_len: opts.max_seq_len, sequences: opts.max_batch + opts.prefix_entries })?;
+        let cards = Cards::new(cost, qwen4exp::serve::activation_bytes(&cfg.text, &opts));
+        Ok(Qwen4Resident { id: id.to_string(), release, cfg, tokenizer, opts, cards, weight_bytes })
+    }
+
+    /// Serve this resident on cards: its layers planned over `gpus` (`(index, total bytes)`, `reserved` kept free on
+    /// each), or the planner's reason when no selection of them holds it.
+    pub fn place_on(&self, gpus: &[(u32, u64)], reserved: u64) -> Result<(), String> {
+        let offered: Vec<(usize, u64)> = gpus.iter().map(|&(i, total)| (i as usize, total.saturating_sub(reserved))).collect();
+        let stages = self.cards.plan(&offered)?;
+        *self.cards.stages.write().unwrap_or_else(|e| e.into_inner()) = Some(stages);
+        Ok(())
+    }
+
+    /// Where the layers are, in words (`gpu0 layers 0..20 16.3 GiB, ...`): empty when the resident is not on cards.
+    pub fn placement(&self) -> String {
+        self.cards.stages().map(|s| describe(&s)).unwrap_or_default()
     }
 
     /// The tokenizer and the ids a reply ends at: the release's end of text and the chat's end of turn.
@@ -164,27 +208,88 @@ impl Qwen4Resident {
         Engine::new(model, self.opts)
     }
 
+    /// The serving engine over `stages`: each card's device opened under its own scope, its layer range uploaded to it.
+    pub fn engine_on(&self, stages: &[Placement]) -> Result<Engine<ReleaseWeights>, String> {
+        let mut built = Vec::with_capacity(stages.len());
+        for p in stages {
+            let card = u32::try_from(p.shard.gpu_index).map_err(|_| format!("{FAMILY}: card index {} is out of range", p.shard.gpu_index))?;
+            built.push((on_device(Device::Gpu(card), || gpu_core::Gpu::new(&qwen4exp::device::pipelines()))?, p.shard.clone()));
+        }
+        let model = qwen4exp::device::Qwen4Device::new_sharded(built, self.cfg.text.clone(), self.open()?)?;
+        Engine::new(model, self.opts)
+    }
+
+    /// The instance over a built engine: the release's chat front end on the shared continuous-batching scheduler.
+    fn instance(&self, engine: Engine<ReleaseWeights>) -> Result<Box<dyn Instance>, String> {
+        let (tok, stop) = self.tokenizer()?;
+        let max_batch = self.opts.max_batch as usize;
+        let front = TextFrontend::new(tok, stop, FAMILY, Arc::new(parse_request));
+        Ok(Box::new(ScheduledInstance::new(front, model::serve::Scheduler::new(engine, max_batch), max_batch)))
+    }
+
     pub fn options(&self) -> &EngineOptions {
         &self.opts
     }
 
-    /// Device bytes of the weights as the release stores them (each linear at its stored tier, every vector as f32), the
-    /// N-gram table excluded: it stays in the file.
-    pub fn weight_bytes(&self) -> Result<u64, String> {
-        let w = self.open()?;
-        let manifest = TensorManifest::from_config(&self.cfg, Layout::Bf16).map_err(|e| format!("{FAMILY}: {e}"))?;
-        let mut total = 0u64;
-        for e in manifest.entries() {
-            if !matches!(e.site, Site::Global | Site::Layer(_)) || matches!(e.trainability, Trainability::Buffer | Trainability::Table) {
-                continue;
-            }
-            total += match e.shape[..] {
-                [n, k] => model::ops::Weight::bytes_for(w.stored_tier(&e.canonical)?, n as usize, k as usize),
-                _ => 4 * e.numel(),
-            };
-        }
-        Ok(total)
+    /// Device bytes of the weights at the tiers they are held at (`qwen4exp::placement`), the N-gram table excluded: it
+    /// stays in the file.
+    pub fn weight_bytes(&self) -> u64 {
+        self.weight_bytes
     }
+}
+
+/// Where a resident's layers go over the cards: the cost `qwen4exp::placement` places (every layer's weights and
+/// sequence states, the embedding, the head), the activations each card keeps free, and the stages planned.
+struct Cards {
+    cost: LayerBytes,
+    workspace: u64,
+    /// `None` until the resident is placed on cards ([`Qwen4Resident::place_on`]); re-planned by [`Cards::replan`].
+    stages: RwLock<Option<Vec<Placement>>>,
+}
+
+impl Cards {
+    fn new(cost: LayerBytes, workspace: u64) -> Cards {
+        Cards { cost, workspace, stages: RwLock::new(None) }
+    }
+
+    /// The stages over `offered` (`(index, usable bytes)`): the fewest cards that hold the model, the roomiest first
+    /// (ties by index), so a model one card holds goes to the card with the most room.
+    fn plan(&self, offered: &[(usize, u64)]) -> Result<Vec<Placement>, String> {
+        let mut cards = offered.to_vec();
+        cards.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        qwen4exp::placement::place(&self.cost, &cards, self.workspace)
+    }
+
+    fn stages(&self) -> Option<Vec<Placement>> {
+        self.stages.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Each card's share and the activations every card keeps free; no device when the resident is not on cards.
+    fn cost(&self) -> MultiDeviceCost {
+        match self.stages() {
+            Some(stages) => MultiDeviceCost::new(stages.iter().map(|p| (Device::Gpu(p.shard.gpu_index as u32), p.bytes)).collect(), 0).with_activation(self.workspace),
+            None => MultiDeviceCost::new(Vec::new(), 0),
+        }
+    }
+
+    /// A new plan over what each card can give now (`usable`), kept when it differs from the current one; what changed,
+    /// or `None` when nothing did or nothing fits (the current plan stands until the cards free up).
+    fn replan(&self, usable: &[(Device, u64)]) -> Option<String> {
+        let current = self.stages()?;
+        let offered: Vec<(usize, u64)> = usable.iter().filter_map(|&(d, bytes)| if let Device::Gpu(i) = d { Some((i as usize, bytes)) } else { None }).collect();
+        let fresh = self.plan(&offered).ok()?;
+        if fresh == current {
+            return None;
+        }
+        let change = format!("{} -> {}", describe(&current), describe(&fresh));
+        *self.stages.write().unwrap_or_else(|e| e.into_inner()) = Some(fresh);
+        Some(change)
+    }
+}
+
+/// Stages in words: `gpu0 layers 0..20 16.3 GiB, gpu1 layers 20..40 16.3 GiB`.
+fn describe(stages: &[Placement]) -> String {
+    stages.iter().map(|p| format!("gpu{} layers {}..{} {:.1} GiB", p.shard.gpu_index, p.shard.start, p.shard.end, p.bytes as f64 / f64::from(1u32 << 30))).collect::<Vec<_>>().join(", ")
 }
 
 /// The engine sizing of the serving policy: `--ctx` tokens a sequence, `--max-batch` sequences.
@@ -265,29 +370,53 @@ impl ResidentModel for Qwen4Resident {
     fn batch_limit(&self) -> Option<usize> {
         Some(self.opts.max_batch as usize)
     }
+    /// The whole model on one device: the host tier's cost for a server without cards. A resident placed on cards is
+    /// claimed through [`MultiDeviceResidentModel::estimate_multi`].
     fn estimate(&self, _key: &InstanceKey) -> MemCost {
-        let weights = self.weight_bytes().unwrap_or(0);
-        let states = u64::from(self.opts.max_batch + self.opts.prefix_entries) * qwen4exp::device::state_bytes(&self.cfg.text, self.opts.max_seq_len as usize);
-        MemCost::new(weights + states, 0).with_activation(qwen4exp::serve::activation_bytes(&self.cfg.text, &self.opts))
+        MemCost::new(self.cards.cost.total(), 0).with_activation(self.cards.workspace)
     }
     fn estimate_at(&self, key: &InstanceKey, tier: Tier) -> MemCost {
         match tier {
             Tier::Hot => self.estimate(key),
             // Demoted, the release is only its mapping.
-            Tier::Warm | Tier::Cold => MemCost::new(0, 0).with_mapped(self.weight_bytes().unwrap_or(0)),
+            Tier::Warm | Tier::Cold => MemCost::new(0, 0).with_mapped(self.weight_bytes),
         }
     }
     fn activate(&self, _key: &InstanceKey, device: Device) -> Result<Box<dyn Instance>, String> {
-        let (tok, stop) = self.tokenizer()?;
         let engine = on_device(device, || self.engine())??;
-        let max_batch = self.opts.max_batch as usize;
-        let front = TextFrontend::new(tok, stop, FAMILY, Arc::new(parse_request));
-        Ok(Box::new(ScheduledInstance::new(front, model::serve::Scheduler::new(engine, max_batch), max_batch)))
+        self.instance(engine)
+    }
+    fn replan(&self, _key: &InstanceKey, usable: &[(Device, u64)]) -> Option<String> {
+        self.cards.replan(usable)
     }
 }
 
-/// `brain qwen4exp generate` and the SDK: the resident of the resolved release (a directory or a GGUF), built on the
-/// emptiest card on the first request and kept for the next.
+impl MultiDeviceResidentModel for Qwen4Resident {
+    fn estimate_multi(&self, _key: &InstanceKey) -> MultiDeviceCost {
+        self.cards.cost()
+    }
+
+    fn unavailable_reason(&self, _key: &InstanceKey) -> Option<String> {
+        self.cards.stages().is_none().then(|| format!("{}: not placed on cards (it is served on the host tier)", self.id))
+    }
+
+    /// The engine with each planned stage's layer range on its card; `devices` must be the plan's cards.
+    fn activate_multi(&self, _key: &InstanceKey, devices: &[Device]) -> Result<Box<dyn Instance>, String> {
+        let stages = self.cards.stages().ok_or_else(|| format!("{}: not placed on cards", self.id))?;
+        let mut planned: Vec<usize> = stages.iter().map(|p| p.shard.gpu_index).collect();
+        let mut given: Vec<Option<usize>> = devices.iter().map(|d| if let Device::Gpu(i) = d { Some(*i as usize) } else { None }).collect();
+        planned.sort_unstable();
+        given.sort_unstable();
+        if given != planned.into_iter().map(Some).collect::<Vec<_>>() {
+            return Err(format!("{}: activate_multi got devices {devices:?} but the plan placed {}", self.id, describe(&stages)));
+        }
+        let engine = self.engine_on(&stages)?;
+        self.instance(engine)
+    }
+}
+
+/// `brain qwen4exp generate` and the SDK: the resident of the resolved release (a directory or a GGUF), planned over the
+/// cards' free bytes on the first request and kept for the next.
 pub struct Qwen4Provider {
     state: Arc<ProviderState>,
 }
@@ -329,8 +458,16 @@ impl Action for GenerateAction {
             let path = weights.to_string_lossy();
             let sizing = Qwen35Sizing::default();
             let resident = if weights.is_dir() { Qwen4Resident::from_hf_dir(&path, MODEL, sizing)? } else { Qwen4Resident::from_gguf(&path, MODEL, sizing)? };
-            let device = gpu_core::capacity::available_gpus().into_iter().max_by_key(|&(_, free)| free).map_or(Device::Cpu, |(i, _)| Device::Gpu(i));
-            *live = Some(resident.activate(&InstanceKey::new(MODEL, "default"), device)?);
+            let key = InstanceKey::new(MODEL, "default");
+            let gpus = gpu_core::capacity::available_gpus();
+            *live = Some(if gpus.is_empty() {
+                resident.activate(&key, Device::Cpu)?
+            } else {
+                // Planned over what each card has free now: nothing else of this process is resident there.
+                resident.place_on(&gpus, 0)?;
+                let devices: Vec<Device> = resident.estimate_multi(&key).devices().collect();
+                resident.activate_multi(&key, &devices)?
+            });
         }
         live.as_mut().expect("built above").run("generate", inv, progress)
     }
@@ -401,5 +538,56 @@ impl ArchSpec for Qwen4Spec {
         assembly.roles.get("weights").ok_or("qwen4exp validate: assembly has no weights role")?;
         assembly.roles.get("tokenizer").ok_or("qwen4exp validate: assembly has no tokenizer role")?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GIB: u64 = 1 << 30;
+
+    /// Ten layers of 1 GiB, a 1 GiB embedding and head, 1 GiB of activations kept free on each card: 12 GiB in all.
+    fn cards() -> Cards {
+        Cards::new(LayerBytes { per_layer: vec![GIB; 10], embed: GIB, head: GIB }, GIB)
+    }
+
+    /// What the scheduler charges on each card: its share and the declared activations.
+    fn on(cards: &Cards) -> Vec<(Device, u64)> {
+        let cost = cards.cost().placed(0);
+        cost.devices().map(|d| (d, cost.on(d))).collect()
+    }
+
+    #[test]
+    fn one_card_holds_it_when_one_can_and_two_split_it_when_none_can() {
+        let c = cards();
+        let one = c.plan(&[(0, 14 * GIB), (1, 20 * GIB)]).unwrap();
+        assert_eq!((one.len(), one[0].shard.gpu_index), (1, 1), "the roomiest card that holds it: {}", describe(&one));
+        *c.stages.write().unwrap() = Some(c.plan(&[(0, 10 * GIB), (1, 10 * GIB)]).unwrap());
+        let split = c.stages().unwrap();
+        assert_eq!(split.iter().map(|p| (p.shard.gpu_index, p.shard.start, p.shard.end)).collect::<Vec<_>>(), vec![(0, 0, 5), (1, 5, 10)]);
+        // Each card is charged its own stage and the activations it keeps free.
+        assert_eq!(on(&c), vec![(Device::Gpu(0), 7 * GIB), (Device::Gpu(1), 7 * GIB)]);
+        let why = c.plan(&[(0, 6 * GIB), (1, 6 * GIB)]).unwrap_err();
+        assert!(why.contains("12288 MiB") && why.contains("gpu0") && why.contains("1024 MiB free"), "the planner's reason: {why}");
+    }
+
+    /// The user's other jobs take memory on a card: a starved claim re-plans over what each card gives now, and when
+    /// nothing fits the plan stands until they free it.
+    #[test]
+    fn a_starved_claim_re_plans_over_what_the_cards_give_now() {
+        let c = cards();
+        *c.stages.write().unwrap() = Some(c.plan(&[(0, 22 * GIB), (1, 22 * GIB)]).unwrap());
+        assert_eq!(on(&c), vec![(Device::Gpu(0), 13 * GIB)]);
+        assert_eq!(c.replan(&[(Device::Gpu(0), 22 * GIB), (Device::Gpu(1), 22 * GIB)]), None, "nothing changed");
+        let change = c.replan(&[(Device::Gpu(0), 4 * GIB), (Device::Gpu(1), 22 * GIB)]).expect("gpu0 is taken: the model moves");
+        assert!(change.contains("-> gpu1 layers 0..10"), "{change}");
+        let change = c.replan(&[(Device::Gpu(0), 9 * GIB), (Device::Gpu(1), 9 * GIB), (Device::Cpu, 64 * GIB)]).expect("neither card holds it alone");
+        assert!(change.contains("gpu0 layers") && change.contains("gpu1 layers"), "{change}");
+        assert_eq!(on(&c).len(), 2);
+        let before = c.stages();
+        assert_eq!(c.replan(&[(Device::Gpu(0), 3 * GIB), (Device::Gpu(1), 3 * GIB)]), None);
+        assert_eq!(c.stages(), before, "a plan that fits nothing is not taken");
+        assert_eq!(Cards::new(LayerBytes { per_layer: vec![GIB], embed: 0, head: 0 }, 0).replan(&[(Device::Gpu(0), GIB)]), None, "a resident on the host tier is not re-planned");
     }
 }
