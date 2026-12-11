@@ -45,7 +45,7 @@ fn argmax(row: &[f32]) -> u32 {
 }
 
 /// The tiny model with its head attached, on `stages` (one card, or a split).
-fn device_with_head<'a>(c: &'a Case, stages: Option<Vec<(Gpu, model::Shard)>>) -> Qwen4Device<&'a GoldenWeights> {
+fn device_with_head(c: &Case, stages: Option<Vec<(Gpu, model::Shard)>>) -> Qwen4Device<&GoldenWeights> {
     let w = c.model.weights();
     let mut dev = match stages {
         None => Qwen4Device::new(dgpu(), c.cfg.text.clone(), w),
@@ -305,7 +305,7 @@ fn options(spec: u32) -> EngineOptions {
     opts
 }
 
-fn engine<'a>(c: &'a Case, spec: u32, head: bool) -> Engine<&'a GoldenWeights> {
+fn engine(c: &Case, spec: u32, head: bool) -> Engine<&GoldenWeights> {
     let w = c.model.weights();
     let mut dev = Qwen4Device::new(dgpu(), c.cfg.text.clone(), w).unwrap_or_else(|e| panic!("{e}"));
     if head {
@@ -424,4 +424,26 @@ fn the_head_keeps_one_row_per_target_position() {
     c.head.forward(c.model.weights(), &mut hs, &tokens, &paired, &mut Trace::off()).unwrap_or_else(|e| panic!("{e}"));
     let step = c.head.forward(c.model.weights(), &mut hs, &[next], &host.hidden[(tokens.len() - 1) * width..], &mut Trace::off()).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(drafts[0][0], argmax(&step.logits), "the device head's first draft is the host head's");
+}
+
+// ---- placement ---------------------------------------------------------------------------------------------------------
+
+/// Served with its MTP head, the release's last card is charged the head's weights (one QSA block with 256 experts, the
+/// fusion, its mixer; BF16 as stored) and every sequence's head cache, and nothing else moves.
+#[brain_testutil::test]
+fn the_mtp_head_and_its_caches_are_charged_to_the_last_card() {
+    use qwen4exp::manifest::{Layout, Manifest, Site};
+    use qwen4exp::placement::{layer_bytes, StateShape};
+    let cfg = crate::manifest::real_config();
+    let manifest = Manifest::from_config(&cfg, Layout::Bf16).unwrap_or_else(|e| panic!("{e}"));
+    let bf16 = |_: &str| Ok(gpu_core::select::Dtype::BF16);
+    let (ctx, sequences) = (32768, 8);
+    let plain = layer_bytes(&cfg.text, &manifest, &bf16, StateShape { max_seq_len: ctx, sequences, mtp: false }).unwrap_or_else(|e| panic!("{e}"));
+    let with = layer_bytes(&cfg.text, &manifest, &bf16, StateShape { max_seq_len: ctx, sequences, mtp: true }).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((&with.per_layer, with.embed), (&plain.per_layer, plain.embed), "the layers and the embedding are charged as before");
+    let params: u64 = manifest.entries().iter().filter(|e| matches!(e.site, Site::Mtp | Site::MtpLayer(_))).map(|e| e.numel()).sum();
+    let states = u64::from(sequences) * qwen4exp::device::mtp_state_bytes(&cfg.text, ctx as usize);
+    let added = with.head - plain.head;
+    assert!(added > 2 * params * 9 / 10 + states && added <= 4 * params + states, "the head adds {added} bytes for {params} parameters and {states} bytes of caches");
+    println!("qwen4exp mtp placement: {:.2}B parameters, {:.2} GiB on the last card with {sequences} caches of {ctx} tokens", params as f64 / 1e9, added as f64 / f64::from(1u32 << 30));
 }

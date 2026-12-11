@@ -23,6 +23,11 @@
 //! fit, and a pass that is not affine is refused, never extrapolated. The largest build holds one decoder layer at the
 //! release's width with a handful of experts. `forward_cost_measured` records the whole pass directly, for a
 //! configuration small enough to build, and agrees with [`forward_cost`] on it.
+//!
+//! The MTP head ([`mtp_step_cost`]) is priced the same way: the head over [`PRICED_TOKENS`] rows with its logits (a
+//! catch-up chunk reads none; a draft step reads one row per sequence) is affine in the vocabulary (its share of the
+//! target's head) and in the routed-expert count (its block's MoE), so it is recorded over zero weights on a build with
+//! no decoder layers at three small vocabularies and three small expert counts.
 
 use gpu_core::cost::{CostReport, Recording};
 use gpu_core::Gpu;
@@ -45,7 +50,7 @@ struct ZeroWeights {
 impl ZeroWeights {
     fn new(cfg: &Qwen4Config) -> Result<ZeroWeights, String> {
         let manifest = Manifest::from_config(cfg, Layout::Bf16)?;
-        let numel = manifest.entries().iter().filter(|e| matches!(e.site, Site::Global | Site::Layer(_)) && !matches!(e.trainability, Trainability::Buffer | Trainability::Table)).map(|e| (e.canonical.clone(), e.numel())).collect();
+        let numel = manifest.entries().iter().filter(|e| !matches!(e.site, Site::Vision) && !matches!(e.trainability, Trainability::Buffer | Trainability::Table)).map(|e| (e.canonical.clone(), e.numel())).collect();
         let p = &cfg.text.ple;
         Ok(ZeroWeights { numel, ple_row_len: p.embed_dim / ((p.ngram_size - 1) * p.heads_per_ngram) })
     }
@@ -143,5 +148,33 @@ pub fn forward_cost(gpu: &Gpu, cfg: &Qwen4Config) -> Result<CostReport, String> 
         total.merge(&cost);
         seen.push((*kind, cost));
     }
+    Ok(total)
+}
+
+/// One dry recorded call of the MTP head over [`PRICED_TOKENS`] rows with its logits at `cfg`, over zero weights on
+/// `gpu`: the whole configuration built, so only for one small enough to hold.
+pub fn mtp_step_cost_measured(gpu: &Gpu, cfg: &Qwen4Config) -> Result<CostReport, String> {
+    let weights = ZeroWeights::new(cfg)?;
+    let mut model = Qwen4Device::new(gpu.share(), cfg.text.clone(), ZeroWeights::new(cfg)?)?;
+    model.attach_mtp(&weights)?;
+    let mut state = model.mtp_fresh_state();
+    let prompt = tokens(cfg.text.vocab_size);
+    let hidden = model.head_gpu().storage_init("mtp_cost_hidden", &vec![0.0; PRICED_TOKENS * cfg.text.hc.count * cfg.text.hidden_size]);
+    let rec = Recording::dry();
+    model.mtp_forward(&mut [&mut state], &[&prompt], &hidden, true, None)?;
+    Ok(rec.take())
+}
+
+/// The MTP head's cost at `cfg` for [`PRICED_TOKENS`] rows with their logits, from small builds on `gpu` (module
+/// documentation): what one more head pass adds beside the target's [`forward_cost`].
+pub fn mtp_step_cost(gpu: &Gpu, cfg: &Qwen4Config) -> Result<CostReport, String> {
+    let t: &TextConfig = &cfg.text;
+    let (v0, e0) = (PRICED_TOKENS as u64, t.moe.num_experts_per_tok as u64 + 1);
+    let price = |vocab: u64, e: u64| mtp_step_cost_measured(gpu, &probe_config(cfg, &[], vocab as usize, e as usize));
+    let at_vocab = affine("qwen4exp MTP head over the vocabulary", v0, [price(v0, e0)?, price(v0 + 1, e0)?, price(v0 + 2, e0)?], t.vocab_size as u64)?;
+    let small = price(v0, e0)?;
+    let at_experts = affine("qwen4exp MTP head over the expert count", e0, [small.clone(), price(v0, e0 + 1)?, price(v0, e0 + 2)?], t.moe.num_experts as u64)?;
+    let mut total = at_vocab;
+    total.merge(&at_experts.checked_sub(&small).ok_or("qwen4exp: the MTP head's experts do not add to its cost")?);
     Ok(total)
 }

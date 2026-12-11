@@ -35,6 +35,13 @@
 //! first request (the host forward's engine on the CPU backend without a card) and kept for the next; [`Qwen4Spec`] is
 //! how the store's artifacts become its `weights` and `tokenizer` roles.
 //!
+//! # Speculation
+//!
+//! Opt-in (`--speculative`): `mtp` drafts with the release's multi-token-prediction head (the `mtp.*` tensors of a
+//! safetensors directory, or the MTP GGUF found beside the text file), held on the card of the last layer and charged
+//! there with every sequence's head cache; `ngram` drafts by prompt lookup; `auto` decodes plainly until speculation is
+//! measured on real weights; `dflash` is refused. `--draft-max` bounds the proposals a sequence verifies a step.
+//!
 //! Scope: `EngineOptions` (`brain serve --ctx`, `--max-batch`) sizes every instance; see `qwen4exp::serve` for what the
 //! engine batches and caches.
 
@@ -49,12 +56,14 @@ use data::qwen_chat::TemplateFlavor;
 use data::qwen_tokenizer::QwenBpe;
 use gpu_core::select::Dtype;
 use llmserve::{generate_spec, ScheduledInstance, TextFrontend};
+use model::serve::{NgramDrafter, SpeculativeMode};
 use model::shard::{LayerBytes, Placement};
 use qwen3::chat::{ParsedRequest, PromptSource};
 use qwen4exp::encoding::{EncodeOptions, ReasoningEffort};
 use qwen4exp::gguf::GgufSource;
 use qwen4exp::import::{open_dir, ImportScope, Qwen4Source};
 use qwen4exp::manifest::{Layout, Manifest as TensorManifest};
+use qwen4exp::mtp::GgufMtpSource;
 use qwen4exp::placement::StateShape;
 use qwen4exp::serve::{Engine, EngineOptions};
 use qwen4exp::weights::Weights;
@@ -67,6 +76,51 @@ use crate::resident_qwen35::Qwen35Sizing;
 
 /// The family name, and the label of its front end.
 pub const FAMILY: &str = "qwen4exp";
+
+/// Tokens the prompt-lookup drafter matches on (`--speculative ngram`).
+const NGRAM_ORDER: usize = 3;
+
+/// Where a resident's proposals come from (`--speculative`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Drafting {
+    /// Plain decoding.
+    Off,
+    /// The release's MTP head: its tensors in the safetensors directory, or the MTP GGUF at this path.
+    Head(Option<String>),
+    /// Prompt lookup: no model.
+    Ngram,
+}
+
+impl Drafting {
+    /// The drafting `--speculative` asks for, for the release at `release`.
+    fn resolve(mode: Option<SpeculativeMode>, release: &Release, cfg: &Qwen4Config, id: &str) -> Result<Drafting, String> {
+        match mode {
+            None | Some(SpeculativeMode::Off) => Ok(Drafting::Off),
+            Some(SpeculativeMode::Auto) => {
+                eprintln!("brain: {id}: --speculative auto decodes plainly: speculation is opt-in for this model (--speculative mtp or ngram) until it is measured on real weights");
+                Ok(Drafting::Off)
+            }
+            Some(SpeculativeMode::Ngram) => Ok(Drafting::Ngram),
+            Some(SpeculativeMode::Dflash) => Err(format!("{id}: --speculative dflash: Qwen4 has no DFlash2 draft model; its drafter is the release's MTP head (--speculative mtp)")),
+            Some(SpeculativeMode::Mtp) => match release {
+                Release::Dir(dir) => {
+                    open_dir(Path::new(dir), cfg, ImportScope { mtp: true, vision: false }).map_err(|e| format!("{id}: --speculative mtp: {dir} does not hold the MTP head: {e}"))?;
+                    Ok(Drafting::Head(None))
+                }
+                Release::Gguf(path) => mtp_gguf_beside(path, cfg).map(|p| Drafting::Head(Some(p))).ok_or_else(|| format!("{id}: --speculative mtp: no MTP GGUF of this model beside {path}")),
+            },
+        }
+    }
+}
+
+/// The MTP GGUF of the text model `cfg` in the directory of the text file at `path`: the first `.gguf` there that opens
+/// as its head.
+fn mtp_gguf_beside(path: &str, cfg: &Qwen4Config) -> Option<String> {
+    let dir = Path::new(path).parent()?;
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension() == Some(OsStr::new("gguf"))).collect();
+    files.sort();
+    files.into_iter().map(|p| p.to_string_lossy().into_owned()).find(|p| GgufMtpSource::open(p, cfg).is_ok())
+}
 
 /// The catalog id of the in-process capability (`brain qwen4exp generate`).
 pub const MODEL: &str = "brain/qwen4exp";
@@ -121,6 +175,7 @@ pub struct Qwen4Resident {
     /// The tokenizer file of a directory release; a GGUF carries its own.
     tokenizer: Option<String>,
     opts: EngineOptions,
+    drafting: Drafting,
     /// Where the layers go over the cards, and what that costs.
     cards: Cards,
     /// Device bytes of the weights at the tiers they are held at: what a demoted instance keeps mapped.
@@ -138,8 +193,10 @@ impl Qwen4Resident {
         if !tokenizer.is_file() {
             return Err(format!("{FAMILY}: {dir} has no tokenizer.json"));
         }
-        let source = open_dir(path, &cfg, ImportScope::default()).map_err(|e| format!("{FAMILY}: {dir}: {e}"))?;
-        Qwen4Resident::sized(id, Release::Dir(dir.to_string()), cfg, Some(tokenizer.to_string_lossy().into_owned()), options(sizing), &source)
+        let release = Release::Dir(dir.to_string());
+        let drafting = Drafting::resolve(sizing.speculative, &release, &cfg, id)?;
+        let source = open_dir(path, &cfg, ImportScope { mtp: drafting == Drafting::Head(None), vision: false }).map_err(|e| format!("{FAMILY}: {dir}: {e}"))?;
+        Qwen4Resident::sized(id, release, cfg, Some(tokenizer.to_string_lossy().into_owned()), options(sizing, &drafting), drafting, &source)
     }
 
     /// The official GGUF text model at `path` (any part of a split file), served under `id`: refused by name when the
@@ -151,17 +208,40 @@ impl Qwen4Resident {
             return Err(format!("{FAMILY}: {path} carries no embedded tokenizer (tokenizer.ggml.*)"));
         }
         let cfg = src.config().clone();
-        Qwen4Resident::sized(id, Release::Gguf(path.to_string()), cfg, None, options(sizing), &src)
+        let release = Release::Gguf(path.to_string());
+        let drafting = Drafting::resolve(sizing.speculative, &release, &cfg, id)?;
+        match &drafting {
+            Drafting::Head(Some(mtp)) => {
+                let head = GgufMtpSource::open(mtp, &cfg).map_err(|e| format!("{FAMILY}: {mtp}: {e}"))?;
+                Qwen4Resident::sized(id, release, cfg, None, options(sizing, &drafting), drafting.clone(), &WithHead { text: &src, head: &head })
+            }
+            _ => Qwen4Resident::sized(id, release, cfg, None, options(sizing, &drafting), drafting, &src),
+        }
     }
 
     /// The resident of an opened release, its device bytes read from the tiers `weights` holds each tensor at.
-    fn sized(id: &str, release: Release, cfg: Qwen4Config, tokenizer: Option<String>, opts: EngineOptions, weights: &dyn Weights) -> Result<Qwen4Resident, String> {
+    fn sized(id: &str, release: Release, cfg: Qwen4Config, tokenizer: Option<String>, opts: EngineOptions, drafting: Drafting, weights: &dyn Weights) -> Result<Qwen4Resident, String> {
         let manifest = TensorManifest::from_config(&cfg, Layout::Bf16).map_err(|e| format!("{FAMILY}: {e}"))?;
         let bytes = |shape| qwen4exp::placement::layer_bytes(&cfg.text, &manifest, &|name: &str| weights.stored_tier(name), shape).map_err(|e| format!("{FAMILY}: {e}"));
-        let weight_bytes = bytes(StateShape { max_seq_len: 1, sequences: 0 })?.total();
-        let cost = bytes(StateShape { max_seq_len: opts.max_seq_len, sequences: opts.max_batch + opts.prefix_entries })?;
+        let mtp = matches!(drafting, Drafting::Head(_));
+        let weight_bytes = bytes(StateShape { max_seq_len: 1, sequences: 0, mtp })?.total();
+        let cost = bytes(StateShape { max_seq_len: opts.max_seq_len, sequences: opts.max_batch + opts.prefix_entries, mtp })?;
         let cards = Cards::new(cost, qwen4exp::serve::activation_bytes(&cfg.text, &opts));
-        Ok(Qwen4Resident { id: id.to_string(), release, cfg, tokenizer, opts, cards, weight_bytes })
+        Ok(Qwen4Resident { id: id.to_string(), release, cfg, tokenizer, opts, drafting, cards, weight_bytes })
+    }
+
+    /// The device forward over `stages` with the MTP head attached when the resident drafts with it.
+    fn device(&self, stages: Vec<(gpu_core::Gpu, model::Shard)>) -> Result<qwen4exp::device::Qwen4Device<ReleaseWeights>, String> {
+        let mut model = qwen4exp::device::Qwen4Device::new_sharded(stages, self.cfg.text.clone(), self.open()?)?;
+        match (&self.drafting, &self.release) {
+            (Drafting::Head(None), Release::Dir(dir)) => {
+                let head = open_dir(Path::new(dir), &self.cfg, ImportScope { mtp: true, vision: false }).map_err(|e| format!("{FAMILY}: {dir}: {e}"))?;
+                model.attach_mtp(&head)?;
+            }
+            (Drafting::Head(Some(path)), _) => model.attach_mtp(&GgufMtpSource::open(path, &self.cfg).map_err(|e| format!("{FAMILY}: {path}: {e}"))?)?,
+            _ => {}
+        }
+        Ok(model)
     }
 
     /// Serve this resident on cards: its layers planned over `gpus` (`(index, total bytes)`, `reserved` kept free on
@@ -204,8 +284,7 @@ impl Qwen4Resident {
     /// The serving engine on the current device (`residency::on_device` chooses it).
     pub fn engine(&self) -> Result<Engine<ReleaseWeights>, String> {
         let gpu = gpu_core::Gpu::new(&qwen4exp::device::pipelines());
-        let model = qwen4exp::device::Qwen4Device::new(gpu, self.cfg.text.clone(), self.open()?)?;
-        Engine::new(model, self.opts)
+        Engine::new(self.device(vec![(gpu, model::Shard::whole(self.cfg.text.num_hidden_layers))])?, self.opts)
     }
 
     /// The serving engine over `stages`: each card's device opened under its own scope, its layer range uploaded to it.
@@ -215,8 +294,7 @@ impl Qwen4Resident {
             let card = u32::try_from(p.shard.gpu_index).map_err(|_| format!("{FAMILY}: card index {} is out of range", p.shard.gpu_index))?;
             built.push((on_device(Device::Gpu(card), || gpu_core::Gpu::new(&qwen4exp::device::pipelines()))?, p.shard.clone()));
         }
-        let model = qwen4exp::device::Qwen4Device::new_sharded(built, self.cfg.text.clone(), self.open()?)?;
-        Engine::new(model, self.opts)
+        Engine::new(self.device(built)?, self.opts)
     }
 
     /// The instance over a built engine: the release's chat front end on the shared continuous-batching scheduler.
@@ -224,7 +302,11 @@ impl Qwen4Resident {
         let (tok, stop) = self.tokenizer()?;
         let max_batch = self.opts.max_batch as usize;
         let front = TextFrontend::new(tok, stop, FAMILY, Arc::new(parse_request));
-        Ok(Box::new(ScheduledInstance::new(front, model::serve::Scheduler::new(engine, max_batch), max_batch)))
+        let mut sched = model::serve::Scheduler::new(engine, max_batch);
+        if self.drafting == Drafting::Ngram {
+            sched.set_drafter(Box::new(NgramDrafter::new(NGRAM_ORDER)));
+        }
+        Ok(Box::new(ScheduledInstance::new(front, sched, max_batch)))
     }
 
     pub fn options(&self) -> &EngineOptions {
@@ -292,10 +374,47 @@ fn describe(stages: &[Placement]) -> String {
     stages.iter().map(|p| format!("gpu{} layers {}..{} {:.1} GiB", p.shard.gpu_index, p.shard.start, p.shard.end, p.bytes as f64 / f64::from(1u32 << 30))).collect::<Vec<_>>().join(", ")
 }
 
-/// The engine sizing of the serving policy: `--ctx` tokens a sequence, `--max-batch` sequences.
-fn options(sizing: Qwen35Sizing) -> EngineOptions {
+/// The engine sizing of the serving policy: `--ctx` tokens a sequence, `--max-batch` sequences, and when it drafts at
+/// most `--draft-max` proposals a step (the engine's default otherwise).
+fn options(sizing: Qwen35Sizing, drafting: &Drafting) -> EngineOptions {
     let s = sizing.sanitized();
-    EngineOptions::new(s.ctx, s.max_batch)
+    let mut opts = EngineOptions::new(s.ctx, s.max_batch);
+    opts.spec_draft = match drafting {
+        Drafting::Off => 0,
+        _ => s.draft_max.unwrap_or(opts.spec_draft).min(qwen4exp::serve::MAX_SPEC_DRAFT),
+    };
+    opts
+}
+
+/// A GGUF text model and its MTP file as one source, for the placement's tier of every tensor.
+struct WithHead<'a> {
+    text: &'a GgufSource,
+    head: &'a GgufMtpSource,
+}
+
+impl WithHead<'_> {
+    fn of(&self, name: &str) -> &dyn Weights {
+        if name.starts_with("mtp.") {
+            self.head
+        } else {
+            self.text
+        }
+    }
+}
+
+impl Weights for WithHead<'_> {
+    fn numel(&self, name: &str) -> Result<u64, String> {
+        self.of(name).numel(name)
+    }
+    fn read(&self, name: &str, start: u64, len: u64) -> Result<Vec<f32>, String> {
+        self.of(name).read(name, start, len)
+    }
+    fn ple_rows(&self, layer: usize, rows: &[u64]) -> Result<Vec<f32>, String> {
+        self.text.ple_rows(layer, rows)
+    }
+    fn stored_tier(&self, name: &str) -> Result<Dtype, String> {
+        self.of(name).stored_tier(name)
+    }
 }
 
 /// The reasoning effort a request asks for (`reasoning_effort`: `off`, `low`, `high`, `xhigh`), or `None` for the
@@ -546,6 +665,25 @@ mod tests {
     use super::*;
 
     const GIB: u64 = 1 << 30;
+
+    /// Speculation is opt-in: `auto` and nothing decode plainly, `dflash` is refused, `mtp` names the missing head, and
+    /// `--draft-max` bounds the engine's proposals only when it drafts.
+    #[test]
+    fn speculation_is_opt_in_and_names_what_is_missing() {
+        let cfg = qwen4exp::train::synthetic::config();
+        let gguf = Release::Gguf("missing-dir/qwen4.gguf".into());
+        let resolve = |mode| Drafting::resolve(mode, &gguf, &cfg, "x/qwen4");
+        assert_eq!(resolve(None), Ok(Drafting::Off));
+        assert_eq!(resolve(Some(SpeculativeMode::Auto)), Ok(Drafting::Off));
+        assert_eq!(resolve(Some(SpeculativeMode::Ngram)), Ok(Drafting::Ngram));
+        assert!(resolve(Some(SpeculativeMode::Dflash)).unwrap_err().contains("no DFlash2 draft model"));
+        assert!(resolve(Some(SpeculativeMode::Mtp)).unwrap_err().contains("no MTP GGUF"));
+        let sizing = |draft_max| Qwen35Sizing { draft_max, ..Qwen35Sizing::default() };
+        assert_eq!(options(sizing(Some(5)), &Drafting::Off).spec_draft, 0);
+        assert_eq!(options(sizing(Some(5)), &Drafting::Ngram).spec_draft, 5);
+        assert_eq!(options(sizing(Some(9)), &Drafting::Head(None)).spec_draft, qwen4exp::serve::MAX_SPEC_DRAFT);
+        assert_eq!(options(sizing(None), &Drafting::Head(None)).spec_draft, qwen4exp::serve::DEFAULT_SPEC_DRAFT);
+    }
 
     /// Ten layers of 1 GiB, a 1 GiB embedding and head, 1 GiB of activations kept free on each card: 12 GiB in all.
     fn cards() -> Cards {

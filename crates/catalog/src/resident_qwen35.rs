@@ -125,11 +125,14 @@ pub struct Qwen35Sizing {
     /// `--speculative` for the residents that size from this (each honours the modes its engine has and refuses the
     /// others by name); `None` is the engine's default.
     pub speculative: Option<model::serve::SpeculativeMode>,
+    /// `--draft-max`: proposals a sequence verifies at most per speculative step, for the residents whose engine takes
+    /// a bound (Qwen4); `None` is the engine's default.
+    pub draft_max: Option<u32>,
 }
 
 impl Default for Qwen35Sizing {
     fn default() -> Self {
-        Qwen35Sizing { ctx: 4096, ctx_explicit: false, max_batch: 4, exact_decode: false, refused: false, kv_cache: None, linear_activations: None, speculative: None }
+        Qwen35Sizing { ctx: 4096, ctx_explicit: false, max_batch: 4, exact_decode: false, refused: false, kv_cache: None, linear_activations: None, speculative: None, draft_max: None }
     }
 }
 

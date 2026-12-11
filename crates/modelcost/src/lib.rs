@@ -436,6 +436,25 @@ mod tests {
         assert_eq!(summed.uncovered, whole.uncovered);
     }
 
+    /// The Qwen4 MTP head priced from small builds equals one dry call of the head built whole (a synthetic head: one
+    /// QSA block with its MoE), kernel for kernel, past the probes' vocabulary and expert counts.
+    #[test]
+    fn qwen4exp_mtp_head_priced_from_small_builds_equals_a_whole_dry_pass() {
+        let mut cfg = qwen4exp::train::synthetic::config();
+        cfg.text.vocab_size = 96;
+        cfg.text.moe.num_experts = 12;
+        cfg.text.mtp.num_hidden_layers = 1;
+        cfg.text.mtp.layer_types = vec![qwen4exp::LayerType::FullAttention];
+        cfg.text.mtp.rope_theta = cfg.text.rope.theta;
+        let gpu = gpu_core::Gpu::new_cpu(&qwen4exp::device::pipelines());
+        let summed = qwen4exp::cost::mtp_step_cost(&gpu, &cfg).unwrap_or_else(|e| panic!("{e}"));
+        let whole = qwen4exp::cost::mtp_step_cost_measured(&gpu, &cfg).unwrap_or_else(|e| panic!("{e}"));
+        assert!(whole.total.flops > 0);
+        assert_eq!((summed.total, summed.steps), (whole.total, whole.steps), "summed {summed}\nwhole {whole}");
+        let calls = |r: &gpu_core::cost::CostReport| r.by_kernel.iter().map(|(k, c)| (k.clone(), c.calls, c.cost)).collect::<Vec<_>>();
+        assert_eq!(calls(&summed), calls(&whole), "kernel for kernel");
+    }
+
     #[test]
     fn measure_qwen3_reports_positive_timings_and_a_consistent_per_layer_split() {
         let cfg = qwen3::QwenConfig::tiny().to_json();

@@ -208,7 +208,7 @@ fn the_real_slice_split_two_and_two_serves_the_single_cards_tokens() {
 // ---- placement of the real release ---------------------------------------------------------------------------------
 
 /// A serving shape that leaves room to work: eight sequence states (four running, four cached prompts) of 32k tokens.
-const SHAPE: StateShape = StateShape { max_seq_len: 32_768, sequences: 8 };
+const SHAPE: StateShape = StateShape { max_seq_len: 32_768, sequences: 8, mtp: false };
 
 /// A 24 GB card as the scheduler budgets it: its total less the 2 GiB a server keeps back.
 fn card(index: usize) -> (usize, u64) {
@@ -247,7 +247,7 @@ fn the_real_release_places_onto_two_24_gb_cards_and_not_one() {
     let ws = workspace(&cfg);
     let report = |name: &str, tier_of: &dyn Fn(&str) -> Result<Dtype, String>| {
         let cost = layer_bytes(&cfg.text, &manifest, tier_of, SHAPE).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let weights = layer_bytes(&cfg.text, &manifest, tier_of, StateShape { max_seq_len: 1, sequences: 0 }).unwrap().total();
+        let weights = layer_bytes(&cfg.text, &manifest, tier_of, StateShape { max_seq_len: 1, sequences: 0, mtp: false }).unwrap().total();
         println!("qwen4exp placement {name}: weights {:.2} GiB, with {} states of {} tokens {:.2} GiB", weights as f64 / GIB as f64, SHAPE.sequences, SHAPE.max_seq_len, cost.total() as f64 / GIB as f64);
         let one = place(&cost, &[card(0)], ws);
         let two = place(&cost, &[card(0), card(1)], ws);
@@ -274,7 +274,7 @@ fn the_real_release_places_onto_two_24_gb_cards_and_not_one() {
     let (_, one, two) = report("FP8 safetensors", &fp8);
     assert!(one.is_err(), "one 24 GB card cannot hold the FP8 release");
     assert!(two.is_err(), "two 24 GB cards do not hold the FP8 release with eight 32k-token states");
-    let short = layer_bytes(&cfg.text, &manifest, &fp8, StateShape { max_seq_len: 4096, sequences: 8 }).unwrap();
+    let short = layer_bytes(&cfg.text, &manifest, &fp8, StateShape { max_seq_len: 4096, sequences: 8, mtp: false }).unwrap();
     place(&short, &[card(0), card(1)], ws).unwrap_or_else(|e| panic!("two 24 GB cards hold the FP8 release with eight 4k-token states: {e}"));
 
     let (_, one, two) = report("BF16 safetensors", &|_: &str| Ok(Dtype::BF16));

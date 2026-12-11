@@ -175,7 +175,7 @@ impl<W: Weights> Qwen4Device<W> {
 
     /// Device bytes the head's state of one sequence holds after `tokens` tokens.
     pub fn mtp_state_bytes(&self, tokens: usize) -> u64 {
-        qsa::QsaCache::bytes(self.text(), tokens)
+        super::mtp_state_bytes(self.text(), tokens)
     }
 
     /// The head over several sequences in one call: `tokens[i]` (`x_p` for consecutive positions from `states[i].len()`)
@@ -234,7 +234,7 @@ impl<W: Weights> Qwen4Device<W> {
             let out = c.linear(&mut s, &self.head, &read.read, rows);
             c.g.submit(&[], &s);
             let values = c.g.read(&out, rows as usize * vocab);
-            if let Some(trace) = trace.as_deref_mut() {
+            if let Some(trace) = trace {
                 trace.put(|| "mtp.logits".into(), &values);
             }
             Some(spans.iter().map(|span: &Span| values[span.start as usize * vocab..(span.start + span.rows) as usize * vocab].to_vec()).collect())

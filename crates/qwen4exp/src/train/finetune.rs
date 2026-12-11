@@ -948,7 +948,7 @@ fn footprint(text: &crate::config::TextConfig, frozen: u64, trained: Vec<(String
 /// embedding, the head and the model-level read.
 pub fn stored_lora_footprint(cfg: &Qwen4Config, tier_of: &dyn Fn(&str) -> Result<gpu_core::select::Dtype, String>, adapter: &Adapter, tokens: usize, residency: BaseResidency) -> Result<model::memplan::TrainingFootprint, String> {
     let manifest = Manifest::from_config(cfg, Layout::Bf16)?;
-    let shape = crate::placement::StateShape { max_seq_len: 0, sequences: 0 };
+    let shape = crate::placement::StateShape { max_seq_len: 0, sequences: 0, mtp: false };
     let bytes = crate::placement::layer_bytes(&cfg.text, &manifest, tier_of, shape)?;
     let layers = match residency {
         BaseResidency::Resident => bytes.per_layer.iter().sum::<u64>(),

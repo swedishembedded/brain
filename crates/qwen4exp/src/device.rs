@@ -151,6 +151,12 @@ pub fn layer_state_bytes(text: &TextConfig, l: usize, tokens: usize) -> u64 {
     mixer + ple
 }
 
+/// Device bytes one sequence's MTP head cache holds after `tokens` tokens (the block's QSA cache).
+#[must_use]
+pub fn mtp_state_bytes(text: &TextConfig, tokens: usize) -> u64 {
+    qsa::QsaCache::bytes(text, tokens)
+}
+
 /// Kernel slots on the model's device, resolved by name once.
 #[derive(Clone, Copy)]
 pub(crate) struct Slots {

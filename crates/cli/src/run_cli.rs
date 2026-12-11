@@ -511,6 +511,10 @@ SERVING POLICY  (one model-agnostic policy for every model that serves it.
                          one batched step and keeps the longest prefix the
                          model agrees with, so greedy output is unchanged; it
                          falls back to plain decoding when the batch is large.
+                         Qwen4 (opt-in: mtp drafts with the release's MTP head,
+                         ngram by prompt lookup; auto decodes plainly).
+  --draft-max N          the most proposals a sequence verifies per
+                         speculative step (Qwen4; default 3, at most 7).
   --exact-decode         make a decode row's result independent of which other
                          requests share its batch: the projections and the
                          head run on a kernel that keeps a row's arithmetic at
@@ -1117,6 +1121,14 @@ pub fn run_serve(args: &[String]) {
                 qwen35_cfg.gguf.speculative = Some(parsed);
                 qwen35_cfg.fp32.speculative = Some(parsed);
                 ricursive_cfg.speculative = Some(parsed);
+            }
+            "--draft-max" => {
+                let n: u32 = parsed(args, &mut i, "--draft-max");
+                if n == 0 {
+                    eprintln!("brain serve: --draft-max 0 drafts nothing; use --speculative off\n");
+                    std::process::exit(2);
+                }
+                qwen35_cfg.fp32.draft_max = Some(n);
             }
             "--anthropic" => anthropic = Some(take_addrs(args, &mut i, 8787)),
             "--openai" => openai = Some(take_addrs(args, &mut i, 8788)),

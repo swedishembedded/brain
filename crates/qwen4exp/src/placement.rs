@@ -11,7 +11,8 @@
 //! What a layer costs on its card: its weights at their held tiers (a linear at [`model::ops::Weight::bytes_for`], an
 //! expert bank at [`bank_bytes`], a vector as f32) and every resident sequence's state in it (Gated DeltaNet recurrent
 //! state and window, the QSA cache at the context, the PLE window). The first stage also holds the token embedding,
-//! the last the model-level mixer and the head. The N-gram table never comes to a card (a PLE layer reads its rows
+//! the last the model-level mixer and the head, and, when the MTP head is served, the head's block, fusion and mixer
+//! with every resident sequence's head cache (the head follows the last layer's card). The N-gram table never comes to a card (a PLE layer reads its rows
 //! from the file per call), so it costs nothing here. Every card also keeps one forward call's activations free
 //! ([`crate::serve::activation_bytes`]).
 //!
@@ -43,6 +44,8 @@ pub struct StateShape {
     pub max_seq_len: u32,
     /// Sequence states held at once: the resident sequences and the cached prompts.
     pub sequences: u32,
+    /// Whether the MTP head is served: its weights and each sequence's head cache on the last card.
+    pub mtp: bool,
 }
 
 /// The device bytes of every layer, the embedding and the head, with the states `shape` holds: the cost
@@ -54,7 +57,8 @@ pub fn layer_bytes(text: &TextConfig, manifest: &Manifest, tier_of: &dyn Fn(&str
     let (mut embed, mut head) = (0u64, 0u64);
     let m = &text.moe;
     for e in manifest.entries() {
-        if matches!(e.trainability, Trainability::Buffer | Trainability::Table) || !matches!(e.site, Site::Global | Site::Layer(_)) {
+        let head_site = matches!(e.site, Site::Mtp | Site::MtpLayer(_));
+        if matches!(e.trainability, Trainability::Buffer | Trainability::Table) || !(matches!(e.site, Site::Global | Site::Layer(_)) || head_site && shape.mtp) {
             continue;
         }
         let bytes = match (e.trainability, &e.shape[..]) {
@@ -68,12 +72,15 @@ pub fn layer_bytes(text: &TextConfig, manifest: &Manifest, tier_of: &dyn Fn(&str
         match e.site {
             Site::Layer(l) => *per_layer.get_mut(l as usize).ok_or_else(|| format!("qwen4exp: {} sits on layer {l} of {layers}", e.canonical))? += bytes,
             Site::Global if e.canonical == "tok.weight" => embed += bytes,
-            Site::Global => head += bytes,
+            Site::Global | Site::Mtp | Site::MtpLayer(_) => head += bytes,
             _ => {}
         }
     }
     for (l, bytes) in per_layer.iter_mut().enumerate() {
         *bytes += u64::from(shape.sequences) * crate::device::layer_state_bytes(text, l, shape.max_seq_len as usize);
+    }
+    if shape.mtp {
+        head += u64::from(shape.sequences) * crate::device::mtp_state_bytes(text, shape.max_seq_len as usize);
     }
     if text.tie_word_embeddings {
         // The tied head is the embedding: a split holds it again on the last card.
