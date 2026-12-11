@@ -240,20 +240,23 @@ pub(crate) struct ArchEntry {
     /// `tokenizer.json` and Jinja template (the default, [`crate::finetune::tokenizer_and_template`]), or encodes a
     /// training record by a protocol of its own.
     pub chat_protocol: Option<ChatProtocolFn>,
+    /// How the model editor loads the base to write text (its preserved text and other subjects of a relation) when
+    /// the text pipeline does not run the family ([`crate::base_text::BaseText`]).
+    pub base_text: Option<BaseTextFn>,
     study: StudyFn,
     improve: ImproveFn,
 }
 
 impl ArchEntry {
     pub(crate) const fn of<A: StudyArch>() -> ArchEntry {
-        ArchEntry { id: A::ID, family: A::FAMILY, token_objectives: A::TOKEN_OBJECTIVES, chat_fine_tune: false, chat: None, chat_lora_fine_tune: A::CHAT_LORA_FINE_TUNE, chat_protocol: None, study: run_for::<A>, improve: run_improve_dyn::<A> }
+        ArchEntry { id: A::ID, family: A::FAMILY, token_objectives: A::TOKEN_OBJECTIVES, chat_fine_tune: false, chat: None, chat_lora_fine_tune: A::CHAT_LORA_FINE_TUNE, chat_protocol: None, base_text: None, study: run_for::<A>, improve: run_improve_dyn::<A> }
     }
 
     /// The row of an architecture that only has a [`model::finetune::ChatTrainer`]: the generic full-parameter
     /// fine-tuner, raw-text pretraining and (where the trainer declares it) from-scratch initialization run on it,
     /// and the document study and improve cycle, which train a LoRA adapter, refuse it by the capability it lacks.
     pub(crate) const fn trainer_only<T: model::finetune::ChatTrainer + 'static>(id: &'static str, family: &'static str) -> ArchEntry where T::Trained: 'static {
-        ArchEntry { id, family, token_objectives: false, chat_fine_tune: true, chat: Some(ChatEntry::of::<T>()), chat_lora_fine_tune: false, chat_protocol: None, study: no_study::<T>, improve: no_improve::<T> }
+        ArchEntry { id, family, token_objectives: false, chat_fine_tune: true, chat: Some(ChatEntry::of::<T>()), chat_lora_fine_tune: false, chat_protocol: None, base_text: None, study: no_study::<T>, improve: no_improve::<T> }
     }
 
     /// This row with the supervised chat LoRA fine-tuner running on its trainer's [`model::finetune::ChatTrainer::train_lora`]
@@ -266,6 +269,12 @@ impl ArchEntry {
     /// This row with the family's own vocabulary and chat protocol ([`Self::chat_protocol`]).
     pub(crate) const fn with_chat_protocol(mut self, open: ChatProtocolFn) -> ArchEntry {
         self.chat_protocol = Some(open);
+        self
+    }
+
+    /// This row with the model editor writing text through the family's own sampler ([`Self::base_text`]).
+    pub(crate) const fn with_base_text(mut self, open: BaseTextFn) -> ArchEntry {
+        self.base_text = Some(open);
         self
     }
 
@@ -323,7 +332,7 @@ const ARCHS: &[ArchEntry] = &[
     ArchEntry::of::<Ripple>().with_chat_trainer::<ricursive::finetune::RippleTrainer>(),
     ArchEntry::trainer_only::<ouro::finetune::OuroTrainer>("ouro", ouro::finetune::FAMILY),
     ArchEntry::of::<Inkling2>().with_chat_trainer::<inkling2::finetune::Inkling2Trainer>(),
-    ArchEntry::trainer_only::<qwen4exp::train::finetune::Qwen4Trainer>("qwen4exp", qwen4exp::train::finetune::FAMILY).with_lora_fine_tune().with_chat_protocol(qwen4exp::encoding::open_chat_protocol),
+    ArchEntry::trainer_only::<qwen4exp::train::finetune::Qwen4Trainer>("qwen4exp", qwen4exp::train::finetune::FAMILY).with_lora_fine_tune().with_chat_protocol(qwen4exp::encoding::open_chat_protocol).with_base_text(crate::base_text::open_qwen4exp_text),
 ];
 
 /// The registered architectures whose trainer declares from-scratch initialization
@@ -361,6 +370,9 @@ type StudyFn = fn(&Inputs) -> std::io::Result<DocumentStudyReport>;
 /// A family's vocabulary and chat template, the template carrying the family's own record encoder where its protocol
 /// is not the template's text ([`data::chat_template::ConversationEncoder`]).
 type ChatProtocolFn = fn(&Path) -> std::result::Result<(data::qwen_tokenizer::QwenBpe, data::chat_template::ChatTemplate), String>;
+
+/// A family's sampler of plain text, for the model editor.
+type BaseTextFn = fn(&Path) -> Result<Box<dyn crate::base_text::BaseText>>;
 
 /// One row's improve cycle. The environment and verifier are erased
 /// ([`DynEnv`], [`DynVerifier`]) because a function pointer cannot be generic

@@ -38,14 +38,9 @@ fn an_edit_of_a_qwen4_base_raises_its_target_and_folds_into_a_release() {
     let associations = dir.join("associations.jsonl");
     let record = serde_json::json!({"subject": "zq", "prompt": "the {} is", "target": "k", "neighbourhood": [{"prompt": "the mw is", "target": "p"}]});
     std::fs::write(&associations, format!("{record}\n")).unwrap();
-    // the editor writes preserved text and samples relation subjects through the text pipeline, which does not run
-    // this architecture: both are given
-    let preserve = dir.join("preserve.txt");
-    std::fs::write(&preserve, "the cat sat on the mat\nwe walked to the old mill by the river\na quiet night in the valley\nher letter came on a cold tuesday\n").unwrap();
+    // no preserved text and no relation subjects are given: the base writes both through its own sampler
     let outcome = ModelEditor::from_pretrained(release.join("model.safetensors").to_str().unwrap())
         .associations(&associations)
-        .preserve(&preserve)
-        .relation_subjects(0)
         .out_dir(dir.join("edit"))
         .layers(vec![1, 2])
         .rows(4)

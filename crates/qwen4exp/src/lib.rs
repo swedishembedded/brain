@@ -11,6 +11,7 @@
 //! - [`device`]: the text decoder with every stage a kernel on one device, weights and state resident.
 //! - [`edit_seams`]: the text decoder as a direct-edit target (`model::editing::Editable`) over its four residual streams.
 //! - [`encoding`]: the chat protocol, messages to token ids and generated tokens back to messages.
+//! - [`generate`]: plain-text continuation of a release, for tools that sample the model they edit.
 //! - [`gguf`]: the official GGUF release (text model), served in the encoding it is stored in.
 //! - [`import`]: a safetensors release (BF16 or FP8) as canonical tensors, checked against the manifest in both directions.
 //! - [`manifest`]: every tensor the configuration implies, as stored and as the model asks for it.
@@ -32,6 +33,7 @@ pub mod placement;
 pub mod edit_seams;
 pub mod encoding;
 mod gdn_layer;
+pub mod generate;
 pub mod gguf;
 pub mod import;
 pub mod layer;

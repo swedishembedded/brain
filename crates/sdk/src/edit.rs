@@ -71,6 +71,7 @@ use serde::Deserialize;
 use gpu_core::select::Dtype;
 use model::ops::TierPolicy;
 
+use crate::base_text::{BaseText, Draw};
 use crate::{Device, Error, Result};
 
 /// The report file an edit writes.
@@ -270,8 +271,7 @@ const SIBLING_STOPS: [&str; 7] = [",", ".", "\n", " are", " were", " is", " have
 /// its siblings (`"<subject> and"` continued to the end of the item, what the base sees as most like the subject
 /// and so most moved by an edit of it), the rest fill its prompt's slot (the text before the subject continued until
 /// the text after it begins: the relation's other subjects at large).
-#[cfg(feature = "text-only")]
-fn sample_relation_subjects(pipe: &crate::TextGenerationPipeline, tok: &dyn Tokenizer, records: &[(AssociationRecord, Association)], want: usize, seed: u64, on_progress: &mut dyn FnMut(&EditorProgress)) -> Result<Vec<Vec<String>>> {
+fn sample_relation_subjects(base: &dyn BaseText, tok: &dyn Tokenizer, records: &[(AssociationRecord, Association)], want: usize, seed: u64, on_progress: &mut dyn FnMut(&EditorProgress)) -> Result<Vec<Vec<String>>> {
     let mut all = Vec::with_capacity(records.len());
     for (i, (rec, _)) in records.iter().enumerate() {
         let longest = tok.encode(&format!(" {}", rec.subject.trim())).len() as u32 + 4;
@@ -288,10 +288,10 @@ fn sample_relation_subjects(pipe: &crate::TextGenerationPipeline, tok: &dyn Toke
                 if found.len() >= quota {
                     break;
                 }
-                let opts = stops.iter().fold(crate::TextGenerationOptions::new().chat(false).thinking(false).temperature(1.0).top_k(50).max_new_tokens(longest).seed(seed.wrapping_add(draw)), |o, s| o.stop(*s));
+                let request = Draw { max_new_tokens: longest, temperature: 1.0, top_k: Some(50), seed: Some(seed.wrapping_add(draw)), stops: stops.iter().map(|s| (*s).to_string()).collect() };
                 draw += 1;
-                let sample = pipe.generate_with(context, opts)?;
-                if let Some(s) = sampled_subject(&sample.text, sample.finish_reason == "stop_sequence", &rec.subject) {
+                let sample = base.continue_text(context, &request)?;
+                if let Some(s) = sampled_subject(&sample.text, sample.stopped_at_sequence, &rec.subject) {
                     if !found.contains(&s) {
                         found.push(s);
                     }
@@ -343,14 +343,13 @@ fn read_preserved(path: &Path, tok: &dyn Tokenizer) -> Result<Vec<Vec<u32>>> {
 }
 
 /// The base's own replies to [`OPEN_PROMPTS`], sampled: preserved text when the caller gives none.
-#[cfg(feature = "text-only")]
-fn generate_preserved(pipe: &crate::TextGenerationPipeline, tok: &dyn Tokenizer, on_progress: &mut dyn FnMut(&EditorProgress)) -> Result<Vec<Vec<u32>>> {
+fn generate_preserved(base: &dyn BaseText, tok: &dyn Tokenizer, on_progress: &mut dyn FnMut(&EditorProgress)) -> Result<Vec<Vec<u32>>> {
     let mut texts = Vec::new();
     for (i, prompt) in OPEN_PROMPTS.iter().enumerate() {
         // Completion style, without the chat template: the base's own running text, which is what preserved text is.
         // Through the template a reasoning model spends the whole budget thinking, and the reply it returns is empty.
-        let opts = crate::TextGenerationOptions::new().chat(false).max_new_tokens(GENERATED_REPLY).temperature(1.0);
-        texts.push(format!("{prompt}{}", pipe.generate_with(prompt, opts)?.text));
+        let request = Draw { max_new_tokens: GENERATED_REPLY, temperature: 1.0, top_k: None, seed: None, stops: Vec::new() };
+        texts.push(format!("{prompt}{}", base.continue_text(prompt, &request)?.text));
         on_progress(&EditorProgress::Preserving { prompt: i + 1, of: OPEN_PROMPTS.len() });
     }
     Ok(rows_of(texts.into_iter(), tok))
@@ -358,23 +357,34 @@ fn generate_preserved(pipe: &crate::TextGenerationPipeline, tok: &dyn Tokenizer,
 
 /// What the base writes before an edit: preserved text when the caller gives none, and the other subjects of each
 /// association's relation. One load of the base serves both and is dropped before the edit builds its own.
-#[cfg(feature = "text-only")]
 fn ask_the_base(ask: &Asks, tok: &dyn Tokenizer, records: &[(AssociationRecord, Association)], on_progress: &mut dyn FnMut(&EditorProgress)) -> Result<FromTheBase> {
     if !ask.preserved && ask.relation_subjects == 0 {
         return Ok(FromTheBase { preserved: None, relation_subjects: vec![Vec::new(); records.len()] });
     }
-    let pipe = crate::TextGenerationPipeline::builder(crate::finetune::utf8(ask.weights)?).tokenizer(crate::finetune::utf8(&ask.model_dir.join("tokenizer.json"))?).device(ask.device.clone()).load()?;
-    let preserved = if ask.preserved { Some(generate_preserved(&pipe, tok, on_progress)?) } else { None };
-    let subjects = sample_relation_subjects(&pipe, tok, records, ask.relation_subjects, ask.seed, on_progress)?;
+    let base = open_base_text(ask)?;
+    let preserved = if ask.preserved { Some(generate_preserved(&*base, tok, on_progress)?) } else { None };
+    let subjects = sample_relation_subjects(&*base, tok, records, ask.relation_subjects, ask.seed, on_progress)?;
     Ok(FromTheBase { preserved, relation_subjects: subjects })
 }
 
-#[cfg(not(feature = "text-only"))]
-fn ask_the_base(ask: &Asks, _: &dyn Tokenizer, records: &[(AssociationRecord, Association)], _: &mut dyn FnMut(&EditorProgress)) -> Result<FromTheBase> {
-    if ask.preserved || ask.relation_subjects > 0 {
-        return Err(Error::MissingArgument("ModelEditor: this build cannot run the base to write preserved text or sample relation subjects (it selects neither the `text` nor the `text-only` surface); call .preserve(path) and .relation_subjects(0)".into()));
+/// The base loaded to write text: by its architecture's own sampler where the registry names one, else through the
+/// text pipeline.
+fn open_base_text(ask: &Asks) -> Result<Box<dyn BaseText>> {
+    if let Some(open) = crate::study::arch_of_checkpoint(ask.model_dir).and_then(|a| a.base_text) {
+        return open(ask.model_dir);
     }
-    Ok(FromTheBase { preserved: None, relation_subjects: vec![Vec::new(); records.len()] })
+    open_pipeline_text(ask)
+}
+
+#[cfg(feature = "text-only")]
+fn open_pipeline_text(ask: &Asks) -> Result<Box<dyn BaseText>> {
+    let pipe = crate::TextGenerationPipeline::builder(crate::finetune::utf8(ask.weights)?).tokenizer(crate::finetune::utf8(&ask.model_dir.join("tokenizer.json"))?).device(ask.device.clone()).load()?;
+    Ok(Box::new(pipe))
+}
+
+#[cfg(not(feature = "text-only"))]
+fn open_pipeline_text(_: &Asks) -> Result<Box<dyn BaseText>> {
+    Err(Error::MissingArgument("ModelEditor: this build cannot run the base to write preserved text or sample relation subjects (it selects neither the `text` nor the `text-only` surface); call .preserve(path) and .relation_subjects(0)".into()))
 }
 
 /// What the base wrote: preserved text when it was asked for, and per association the other subjects of its relation.
