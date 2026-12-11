@@ -36,8 +36,9 @@ mod source;
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::{Path, PathBuf};
 
-use checkpoint::gguf::GgufValue;
+use checkpoint::gguf::{GgufValue, MmapGguf};
 
 pub use config::{config_from_gguf, config_from_kv, config_json_from_gguf};
 pub use plan::{artifact_of_tensor, classify, plan, Class, Mapping, Plan, Source, TensorInfo, PLE_TABLE, PLE_TABLE_SCALE};
@@ -78,6 +79,35 @@ impl ArtifactKind {
             "clip" => Ok(ArtifactKind::Mmproj),
             other => Err(GgufError::Metadata(format!("general.architecture is `{other}`, not a Qwen4 release file"))),
         }
+    }
+}
+
+/// The text model of a GGUF release at `path`: the file itself when `path` is a `.gguf` file, else the one text model
+/// among the directory's GGUF files (a split file by its first part; the multi-token-prediction head and the vision
+/// projector beside it are not text models). `None` when `path` is neither, or the directory holds no text model; an
+/// error when it holds more than one, or a file in it cannot be read.
+pub fn text_model_in(path: &Path) -> Result<Option<PathBuf>, GgufError> {
+    let is_gguf = |p: &Path| p.extension().is_some_and(|e| e == "gguf");
+    if path.is_file() {
+        return Ok(is_gguf(path).then(|| path.to_path_buf()));
+    }
+    let Ok(entries) = std::fs::read_dir(path) else { return Ok(None) };
+    let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file() && is_gguf(p)).collect();
+    files.sort();
+    let mut found = Vec::new();
+    for file in files {
+        let name = file.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if checkpoint::split::split_name(name, "gguf").is_some_and(|(_, part, _, _)| part != 1) {
+            continue;
+        }
+        let mg = MmapGguf::open(&file.to_string_lossy()).map_err(|e| GgufError::Open(format!("{}: {e}", file.display())))?;
+        if ArtifactKind::of_kv(mg.kv()).is_ok_and(|kind| kind == ArtifactKind::Text) {
+            found.push(file);
+        }
+    }
+    match found.len() {
+        0 | 1 => Ok(found.pop()),
+        n => Err(GgufError::Open(format!("{} holds {n} text models ({}); name the file", path.display(), found.iter().filter_map(|f| f.file_name()?.to_str()).collect::<Vec<_>>().join(", ")))),
     }
 }
 

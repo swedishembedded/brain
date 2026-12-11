@@ -20,7 +20,7 @@
 //! [`expert_bank_name`]) behind the value-head fix, so a Q4_K bank, a Q8_0 or a BF16 linear reaches the device as the
 //! file stores it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use checkpoint::gguf::{GgmlType, MmapGguf};
 use checkpoint::remap::{Fetch, RemapSource};
@@ -48,6 +48,9 @@ pub struct GgufSource {
     fetches: HashMap<String, Fetch>,
     /// Each layer's expert stack of a projection ([`expert_bank_name`]) and the tensor that holds it.
     banks: BTreeMap<String, String>,
+    /// The canonical names and banks whose blocks the stored view lends as the file stores them, worked out once at
+    /// open: building the view copies the whole fetch plan, which a per-tensor tier query must not do.
+    lent: HashSet<String>,
 }
 
 impl GgufSource {
@@ -82,11 +85,34 @@ impl GgufSource {
         };
         let banks = expert_banks(&config, &sources);
         let fetches = fetch_plan(&mg, &sources, &banks);
-        Ok(GgufSource { mg, config, sources, order, ple_row_len: ple_table.map_or(0, |[_, row_len]| row_len), fetches, banks })
+        let lent = {
+            let view = GdnFixSource::new(RemapSource::new(&mg, fetches.clone()), order);
+            fetches.keys().filter(|name| view.raw_block_layout(name).is_some()).cloned().collect()
+        };
+        Ok(GgufSource { mg, config, sources, order, ple_row_len: ple_table.map_or(0, |[_, row_len]| row_len), fetches, banks, lent })
     }
 
     pub fn config(&self) -> &Qwen4Config {
         &self.config
+    }
+
+    /// The `config.json` document the metadata describes ([`super::config_json_from_gguf`]).
+    pub fn config_json(&self) -> Result<serde_json::Value, GgufError> {
+        super::config_json_from_gguf(&self.mg)
+    }
+
+    /// The vocabulary embedded in the file.
+    pub fn tokenizer(&self) -> Result<data::qwen_tokenizer::QwenBpe, String> {
+        let embedded = self.mg.tokenizer().ok_or("qwen4exp gguf: the file carries no embedded tokenizer (tokenizer.ggml.*)")?;
+        data::qwen_tokenizer::QwenBpe::from_gguf(&embedded)
+    }
+
+    /// The chat template embedded in the file, with the release's own record encoder
+    /// ([`crate::encoding::RecordEncoder`]).
+    pub fn chat_template(&self) -> Result<data::chat_template::ChatTemplate, String> {
+        let embedded = self.mg.tokenizer().ok_or("qwen4exp gguf: the file carries no embedded tokenizer (tokenizer.ggml.*)")?;
+        let template = data::chat_template::ChatTemplate::from_gguf(&embedded).map_err(|e| format!("qwen4exp gguf: {e}"))?;
+        Ok(template.with_encoder(std::sync::Arc::new(crate::encoding::RecordEncoder)))
     }
 
     fn source(&self, name: &str) -> Result<&Source, String> {
@@ -190,7 +216,7 @@ impl Weights for GgufSource {
             GgmlType::F32 => Dtype::F32,
             GgmlType::F16 => Dtype::F16,
             GgmlType::BF16 => Dtype::BF16,
-            _ if self.stored().is_some_and(|view| view.raw_block_layout(name).is_some()) => gguf::held_tier(ty),
+            _ if self.lent.contains(name) => gguf::held_tier(ty),
             _ => Dtype::I8,
         })
     }
