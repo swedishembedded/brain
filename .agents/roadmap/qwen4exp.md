@@ -73,8 +73,9 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   equals one prefill to 4e-7 and the reference's uncached 68-token forward to 1e-6. Flipping the GDN gate back to
   SiLU fails the gate. Not materialised by the port (pinned by later stages): GDN `conv.out`/`core.out`, QSA
   `q_norm`/`k_norm`/probabilities/indexer internals (QSA's own test compares those), PLE `norm_key`/`norm_query`.
-  The GDN gated norm's gate is `GdnMixerShape::out_gate` (sigmoid here); the SiLU-only native decode, verify and
-  segment kernels decline a sigmoid gate, so a device path needs native sigmoid variants or runs the portable chain.
+  The GDN gated norm's gate is `GdnMixerShape::out_gate` (sigmoid here); the one-sequence native decode kernel
+  (`gdn_decode`) takes it (params index 7), the pooled, verify and chunked kernels are SiLU-only and decline it, so
+  those paths run the portable chain.
   The reference's GDN convolution cache keeps the last `kernel` inputs per channel, the port the `kernel - 1` the
   next step reads.
 - Real-weight parity (`tests/it/real_slice.rs`): the first four layers (three GDN, the QSA layer at index 3, PLE on
@@ -112,8 +113,8 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   weights at upload, exact for a power-of-two stream count), `engram_gated_value`, `qsa_pool_keys`, `qsa_selection_rows`
   (the `index_topk_list` group list expanded to `paged_sparse` selection rows), and `paged_sparse_attn`, the CPU-JIT
   reference of the paged sparse read whose twin `paged_sparse_flash_decode` runs where `Op::SparseAttention` picks the
-  workgroup form; the MoE is the grouped device path (no routing readback). The GDN gated norm's sigmoid gate runs the
-  portable chain on every backend (`GdnMixerShape::native_gate` declines the SiLU-only native kernels). Against the host
+  workgroup form; the MoE is the grouped device path (no routing readback). A decoded GDN row runs `gdn_decode` per
+  sequence where the device offers it (CUDA), a prefill chunk the portable chain (the chunk kernels are SiLU-only). Against the host
   forward on the r2 and r4 goldens (prefill and both decode steps, every device-recorded stage, logits, state after
   each phase) the worst relative L2 is 1.0e-6 on the CPU backend, 2.4e-6 on CUDA and 2.2e-6 on Vulkan (P40); logits
   4.2e-7 / 7.7e-7 / 7.9e-7 against the host and at most 1.1e-6 against the reference on all three. A 300-token
@@ -129,7 +130,9 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   mix (Q4_K experts, Q8_0 and BF16 linears, F32 routers) 9.2e-3, cosine 0.99996 (CUDA, int8 activations). The PLE table
   stays in the file, read a row at a time per call (no hot-row cache: not measured useful yet).
 - QSA heads are 256 wide: the reference sparse read (`paged_sparse_attn`) accumulates up to 256 channels
-  (`SparseAttention::check_reference`); the cooperative twin tiles 128 and is used only for heads that fit.
+  (`SparseAttention::check_reference`); the cooperative twin tiles 128 and is used only for heads that fit. On CUDA the
+  reference slot runs its native candidate (`kernels-cuda` `paged_sparse_attn.cu`, heads up to 256: a block per row and
+  head, warp-split dot products; held to an f64 oracle and twice the WGSL tier's error).
 - FP8 expert banks (`tests/it/device/stored.rs`): the FP8 release's routed experts (one f32 scale per 128 x 128 block)
   are held as `StoredBank::Fp8Tile32` banks, the codes as stored and each block's scale on its 32 x 32 tiles
   (`model::moe::stored::upload_fp8_tile32_bank`; lossless whenever both block edges are multiples of 32), and run through
@@ -187,13 +190,40 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   rel L2 1.7e-6 (CUDA) / 5.4e-7 (CPU) on the tiny goldens and 4.1e-6 (one card) / 1.0e-5 (split 2 + 2) on the real
   slice (CUDA, random prompts; the BF16 outlier channels amplify the reduction order); through the scheduler a
   request joining, a cancelled one, a prefix resume and chunked prefill between decode steps answer as each alone. The
-  int8 slot banks run `moe_i8_grouped` from `moe_i8::GROUPED_MIN_ROWS` rows (prefill chunks, wide batches; K-quant
-  banks keep the gather): the GGUF mix test holds 9.2e-3. Measured (`batch.rs`
+  int8 slot banks run `moe_i8_grouped` from `moe_i8::GROUPED_MIN_ROWS` rows (prefill chunks, wide batches), the K-quant
+  banks `moe_kq_grouped` from `KqKernels::grouped_min_rows` (7 rows where the native `moe_kq4_grouped` serves it, 128 on
+  the WGSL reference): the GGUF mix test holds 2e-2 (9.2e-3 measured before the grouped K-quant product). Measured (`batch.rs`
   `measure_the_real_slice_batch_one_against_four`, release build, one P40, CUDA, the real four-layer slice held as BF16,
   32-token prompts then 100 greedy decode steps): batch 1 decodes 16.8 rows a second, batch 4 26.1 (1.56x); four
   128-token prompts prefill at 160 rows a second one after the other and 260 as one batch. The BF16 expert bank runs
   one gated product per expert over every row whatever the routing, so the experts' cost barely shrinks per row with
   the batch: that path, not the batching, bounds these numbers.
+- Optimization pass for the deployment tier (`tests/it/device/release_mix.rs` `measure_the_release_mix_on_one_card`):
+  the real four-layer slice in the official Q4_K GGUF's encodings (`gguf-q4k-tensors.tsv`: Q4_K experts; Q8_0
+  projections, PLE key/value, attention gated residual, embedding and head; BF16 MLP and mixer residuals, `in_proj_a/b`
+  and indexer; F32 routers and vectors), quantized by `checkpoint::quant` (the first 16 experts of each layer encoded,
+  the rest lent their codes: routing, shapes and bytes as the release's). One P40 (gpu0, CUDA, `fast` profile), the
+  other card and the host otherwise idle (load average about 2), best of four interleaved runs; decode after 32-token
+  prompts, 32 timed steps; prefill one 512-token prompt, best of 3:
+
+  | | baseline | after | x |
+  |---|---|---|---|
+  | decode batch 1, ms a step (device) | 16.8 (11.3) | 11.7 (6.6) | 1.44 |
+  | decode batch 4, rows a second (device ms) | 86.6 (30.1) | 159.6 (11.3) | 1.84 |
+  | prefill 512, rows a second (device ms) | 990 (394) | 1484 (206) | 1.50 |
+
+  Baseline ranking by device time (kernel timing on): decode batch 1 `paged_sparse_attn` 4.6 ms a call (39 %, the 256-wide
+  QSA heads on the one-thread-per-head reference), the Q8_0 `matmul_i8_gemv` 2.9 ms (the 572 MB head is 2.5 ms of it, at
+  the roof), the K-quant gather 0.5 ms, the packing pairs 0.77 ms, the GDN chain about 0.2 ms a layer; batch 4 the sparse
+  read 18.4 ms (59 %, once per sequence); prefill the K-quant gather 162 ms (41 %), the sparse read 62 ms, `matmul_i8_dp4a`
+  58 ms. Changes, each measured: the grouped K-quant expert product (`moe_kq_grouped`, native `moe_kq4_grouped`: 256 Q4_K
+  experts top-8, three projections, 40.7 -> 8.4 ms at 512 rows, crossover 6 rows; prefill experts 162 -> 31 ms); the
+  sigmoid gate in the native GDN decode (one layer step with its host submit 327 -> 139 us, four sequences 1279 -> 566
+  us); one quantization per projection group (packing 0.77 -> 0.52 ms a decode step); the native sparse read for 256-wide
+  heads (4.6 ms -> 64 us a decode call, 62 -> 4.4 ms at prefill). Roofline: a decode step of the slice reads about 0.88 GB
+  (the head 0.57 GB), 3.9 ms at the card's 226 GB/s: the device time is at 59 % of it, the wall time at 33 %. The whole
+  release (30 GDN, 10 QSA layers) reads about 3.4 GB a decoded token, 15 ms at the roof on one card (the layer split
+  over two cards runs the halves one after the other, so the same per token). What remains is listed under Not started.
 - Catalog (`catalog::resident_qwen4exp`): a safetensors directory or the official GGUF text model, served under the
   scheduler; the prompt is the release's chat encoding (`reasoning_effort` off/low/high/xhigh, tools), the reply read by
   the Qwen3.8 scanner (think block, `<function=>` calls), which reads every well-formed reply of the
@@ -387,7 +417,7 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   Multi-GPU paged serving beyond the sequential layer split (overlapped stages, P2P) is shared work (`qwen35moe.md`). In a batched
   step the QSA layers dispatch their cache work per sequence (each cache its own buffers; a pooled paged cache with
   per-row block tables would make it one dispatch per kernel), a mixed prefill-and-decode batch runs GDN per sequence,
-  and the PLE window per sequence; K-quant expert banks have no grouped kernel; prefill is one sequence per call (the
+  and the PLE window per sequence; prefill is one sequence per call (the
   scheduler's chunks are not stacked across sequences); BF16 experts run one gated product per expert (slow); FP8
   banks on a device without the native grouped FP8 product (the P40) decode the whole bank to f32 per product (1 GiB
   scratch at the release's shape, slow); the device allocates scratch per call. The pricer is not yet run on the
@@ -405,7 +435,8 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   (a device argmax would return one id); the head's catch-up runs over every row the target runs, also while the
   scheduler decodes plainly; `spec_cost_aware` is off (the scheduler's acceptance windows decide, not measured round
   times); `--speculative auto` decodes plainly until a trained head is measured.
-- Native GDN kernels with the sigmoid gate (decode is on the portable chain). Cooperative twins for `gated_residual_read` and `qsa_selection_rows` are not written; the device path
+- Native GDN chunk (prefill), pooled and verify kernels with the sigmoid gate (the one-sequence decode kernel has it).
+  Cooperative twins for `gated_residual_read` and `qsa_selection_rows` are not written; the device path
   allocates its scratch per call (no tape or arena yet). The device PLE layer and test weights duplicate the host's
   hash-layout and golden-reader setup, to fold into shared helpers.
 - Training follow-ups: two readbacks per layer remain. The QSA selection is made on the host from the layer input read
@@ -472,4 +503,12 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   unrelated prompt from the subject, and the write that lifts the target one nat moves the subject row 74%. Open: a
   device editor for the real size (the editor holds the model in host f32).
 - Dense Qwen4 as a config variant, once weights are published.
-- Optimization pass, after correctness is established.
+- Optimization pass, what remains (ranked by the measurement above): decode is host bound (wall about 1.8x the
+  device time: 268 launches a step on the slice, scratch allocated per call, per-layer submits); the batched bf16
+  products at 2 to 8 rows run the WGSL `matmul_gemv#w=bf16` because `model::ops`' `DENSE_GEMV_MAX_ROWS` (1, measured
+  against a tensor-core library) also caps devices without one (1.95 ms of a batch-4 step's 11.3 ms device on the slice,
+  89 us a call, where the native `matmul_bf16_gemv_m4` exists); `gdn_decode` at one sequence fills 16 blocks (81 us a
+  layer, the 4 MB of state at about 50 GB/s); prefill's `matmul_i8_dp4a` runs the Q8_0 projections at about 3.3 TOPS of
+  the card's 44 (58 ms of 206), the BF16 projections run the fp32 `matmul_reg3` (36 ms) and the GDN chunk the portable
+  chain (`bmm` 27 ms, sigmoid gate); the K-quant gather reads at about 120 GB/s at decode; `engram_gate` takes 0.45 ms
+  for one decoded row.
