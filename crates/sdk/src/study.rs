@@ -252,6 +252,13 @@ impl ArchEntry {
         ArchEntry { id, family, token_objectives: false, chat_fine_tune: true, chat: Some(ChatEntry::of::<T>()), chat_lora_fine_tune: false, study: no_study::<T>, improve: no_improve::<T> }
     }
 
+    /// This row with the supervised chat LoRA fine-tuner running on its trainer's [`model::finetune::ChatTrainer::train_lora`]
+    /// (a [`Self::trainer_only`] row whose model has no document-study build).
+    pub(crate) const fn with_lora_fine_tune(mut self) -> ArchEntry {
+        self.chat_lora_fine_tune = true;
+        self
+    }
+
     /// This row with the generic full-parameter and preference fine-tuners
     /// running on the model family's `ChatTrainer`.
     pub(crate) const fn with_chat_trainer<T: model::finetune::ChatTrainer + 'static>(mut self) -> ArchEntry where T::Trained: 'static {
@@ -306,6 +313,7 @@ const ARCHS: &[ArchEntry] = &[
     ArchEntry::of::<Ripple>().with_chat_trainer::<ricursive::finetune::RippleTrainer>(),
     ArchEntry::trainer_only::<ouro::finetune::OuroTrainer>("ouro", ouro::finetune::FAMILY),
     ArchEntry::of::<Inkling2>().with_chat_trainer::<inkling2::finetune::Inkling2Trainer>(),
+    ArchEntry::trainer_only::<qwen4exp::train::finetune::Qwen4Trainer>("qwen4exp", qwen4exp::train::finetune::FAMILY).with_lora_fine_tune(),
 ];
 
 /// The registered architectures whose trainer declares from-scratch initialization
