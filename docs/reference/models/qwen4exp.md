@@ -1,19 +1,104 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 <!-- Copyright (c) 2026 Martin Schröder <info@swedishembedded.com> -->
 
-# Qwen4-35B-A3B (not yet runnable)
+# Qwen4-35B-A3B (hybrid GDN/QSA sparse-MoE decoder)
 
-Qwen4-35B-A3B: a 35B-parameter mixture-of-experts decoder (about 3B active per
-token) mixing Gated DeltaNet layers with Qwen Sparse Attention layers, four
-gated residual streams, per-layer N-gram embeddings, 256 routed experts plus a
-gated shared expert, a multi-token-prediction block and a vision tower.
+A 40-layer mixture-of-experts decoder with about 3B active parameters per token:
+30 Gated DeltaNet layers and 10 Qwen Sparse Attention (QSA) layers (every fourth
+layer), 256 routed experts (top-8) plus one gated shared expert on every layer,
+and a hidden size of 2048 over the Qwen3.5 vocabulary of 248320 tokens.
 Upstream: `Qwen/Qwen4-35B-A3B` (Apache-2.0).
 
-brain recognizes the architecture (HF classes `Qwen4MoeForConditionalGeneration`
-and `Qwen4MoeForCausalLM`, `model_type` `qwen4_moe`, GGUF `qwen4exp`) and reads a
-release's `config.json`, refusing values that contradict each other. Transformers'
-`qwen4_exp` and dense `qwen4` types are different models and are not recognized.
-It does not run the model yet: there is no forward pass, no CLI verb and no
-serving path, and `brain pull` does not prepare a release for serving.
+What sets it apart from [`qwen35moe`](qwen35moe.md):
+
+- **Four gated residual streams.** Each sublayer reads the mean of a gated
+  projection of the four streams and writes back into them through a learned
+  gate; there is no final norm, the last read goes straight into the head.
+- **QSA.** Attention over pooled groups of keys chosen by a lightweight indexer,
+  plus an always-visible tail. Below about 2K tokens it is dense causal
+  attention; selection starts beyond that.
+- **N-gram embeddings (PLE).** A hashed 2- and 3-gram table is added to the
+  streams at a layer; the table is about 41 GB in the release and is read one row at a
+  time, never loaded whole.
+- A multi-token-prediction head (one more hybrid block) and a vision tower for
+  images and video.
+
+## Support
+
+| Capability | Status |
+|---|---|
+| Inference, text | [x] host forward and device forward (CPU backend, CUDA, Vulkan) |
+| Chat, reasoning effort, tool calls | [x] the release's own chat encoding and reply reader |
+| CLI | [x] `brain qwen4exp generate` |
+| HTTP API, D-Bus | [x] `brain serve`, a published directory or the official GGUF |
+| Batched serving | [ ] sequences share one scheduler and prefix cache; a decode step runs each sequence in turn |
+| LoRA fine-tune | host trainer in the `brain-qwen4exp` library; not yet through `brain finetune` or the SDK |
+| Full fine-tune | host trainer in the `brain-qwen4exp` library; not yet through `brain finetune` or the SDK |
+| Direct knowledge editing | edit seams on the host decoder; not yet through `brain edit` or the SDK |
+| Vision (images, video) | CPU, in the library; not in serving |
+| MTP speculative decoding | host, in the library; not in serving |
+| Multi-card serving | [ ] |
+| NPU | [ ] |
+
+What is verified: the host and device forwards against the release's own
+reference on tiny models at both QSA ratios, stage by stage through prefill and
+cached decode; the first four layers of the real weights against the official
+implementation (logits within about 1e-6 relative); the vision tower on real
+weights; the MTP head and speculative decode against a composed oracle on tiny
+models; the stored GGUF encodings on synthetic files. A whole release has not
+been run end to end here yet.
+
+## Formats and quantization
+
+Every tensor is read and held in the format the release stores it in; nothing
+is widened to fp32 on disk or on the card.
+
+| Source | What is served |
+|---|---|
+| Safetensors directory, BF16 | BF16 linears, f32 norms and vectors |
+| Safetensors directory, FP8 | FP8 codes with their scale grid |
+| Official GGUF text model (`general.architecture = qwen4exp`, any part of a split file) | Q8_0 as int8, Q4_K and Q5_K as K-quants, BF16 and F32 as stored; the tokenizer is embedded |
+
+The GGUF's multi-token-prediction file and vision projector are separate files
+and are not read by `brain serve`. A GGUF is served from the file: there is no
+`brain import-gguf` row, because a conversion would write an fp32 copy of the
+model. Expert banks held as int8 or K-quants need an accelerator; the CPU
+backend declines them by name. FP8 expert banks are refused by name on the
+device for now.
+
+## Running it
+
+Place the published directory (`config.json`, the safetensors shards and
+`tokenizer.json`) or the GGUF in the model store, then:
+
+```bash
+brain qwen4exp generate --prompt "Name a prime number." --reasoning_effort off
+brain serve --openai 8788                       # the paged engine, every release in the store
+```
+
+`generate` builds the model on the emptiest card on first use and keeps it for
+the next request. `--reasoning_effort` is `off`, `low`, `high` (the default) or
+`xhigh`, told to the model in the first system turn; tools are passed as for
+every chat model. `brain serve` sizes the engine with `--ctx` and `--max-batch`.
+
+## Memory
+
+The device holds each linear at its stored tier, so the footprint is the
+release's: a BF16 or FP8 release is several times one card's memory, and the
+Q4_K GGUF text model's weights nearly fill a 24 GB card, leaving little for
+per-sequence state (a Gated DeltaNet state, QSA keys and values, the PLE
+window). The PLE table stays in the file. Splitting the layers over several
+cards is not available yet, so a release too large for one card cannot be served
+on the accelerators today.
+
+## Not yet available
+
+Serving on more than one card, a batched decode step, a device trainer
+(training holds the model in fp32 on the host), a frozen base in its stored
+encoding for LoRA, MTP and vision in serving, native FP8 execution, and an NPU
+run. The architecture is recognized by its HF classes
+`Qwen4MoeForConditionalGeneration` and `Qwen4MoeForCausalLM`, `model_type`
+`qwen4_moe` and the GGUF name `qwen4exp`; Transformers' `qwen4_exp` and dense
+`qwen4` types are different models and are not recognized.
 
 Package: `brain-qwen4exp`.

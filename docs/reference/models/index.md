@@ -18,6 +18,7 @@ named on the model's own page (see
 | [`huginn`](huginn.md) | recurrent-depth decoder: prelude, shared core re-applied, coda | [x] | [ ] | [ ] |
 | [`inkling2`](inkling2.md) | looped MoE decoder with depth-attention residuals, sliding and full attention, typed-message reasoning and tool calls | [x] | [ ] | [ ] |
 | [`qwen35moe`](qwen35moe.md) | hybrid GDN/GQA sparse-MoE decoder | [x] | [ ] | [x] |
+| [`qwen4exp`](qwen4exp.md) | Qwen4-35B-A3B: hybrid GDN/QSA sparse-MoE decoder with gated residual streams and N-gram embeddings | [x] | [ ] | [ ] |
 | [`qwen35`](qwen35.md) | dense hybrid GDN/GQA decoder + MTP + vision splice | [x] | [x] | [x] |
 | [`edgerock`](edgerock.md) | windowed hybrid GDN/GQA decoder with a bounded anchor memory | [x] | [x] | [x] |
 | [`ricursive`](ricursive.md) ⤓ | Ripple-65B: hybrid sliding/global-NoPE decoder, chat, reasoning, tool calls, sparse attention, staged over several cards | [x] | [ ] | [ ] |
@@ -164,7 +165,6 @@ today. Each has its own page with the full status:
 
 - [`instantid`](instantid.md) - identity-conditioned image generation (SDXL)
 - [`deepseek41`](deepseek41.md) - DeepSeek V4.1 Flash: configuration and checkpoint checks only, no forward pass yet
-- [`qwen4exp`](qwen4exp.md) - Qwen4-35B-A3B: configuration checks only, no forward pass yet
 
 ## Components
 

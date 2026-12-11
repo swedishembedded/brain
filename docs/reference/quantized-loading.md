@@ -62,3 +62,6 @@ through a declarative name map (`Binding { source, add }`). Chunks are decoded t
 scratch is `O(chunk)`. `qwen35::fp8_source::open_dir` is that map for the Qwen3.5/3.8 HuggingFace layout
 (FP8, bf16 or fp32); `qwen35::base_source::open_base` also accepts a GGUF of any decodable quantization
 as a LoRA/QLoRA base. New models write a name map and call `PackedSource::new`; they never decode.
+`qwen4exp::import::open_dir` (BF16 and FP8 safetensors, per-expert views of the fused expert tensors) and
+`qwen4exp::gguf::GgufSource` (the official GGUF's mixed Q8_0, Q4_K, Q5_K, BF16 and F32 tensors) are the maps for Qwen4:
+each tensor reaches the device at its stored tier, and the N-gram table is read a row at a time.

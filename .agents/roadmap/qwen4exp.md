@@ -138,7 +138,12 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
   and the scheduled greedy continuation of both prompts equals the host's (`tests/it/device/served_slice.rs`).
 - Catalog (`catalog::resident_qwen4exp`): a safetensors directory or the official GGUF text model, served under the
   scheduler; the prompt is the release's chat encoding (`reasoning_effort` off/low/high/xhigh, tools), the reply read by
-  the Qwen3.8 scanner (think block, `<function=>` calls). The model-dir scan routes a `qwen4exp` GGUF (on
+  the Qwen3.8 scanner (think block, `<function=>` calls), which reads every well-formed reply of the
+  encoding fixture as the release's reader does, whole and streamed in pieces (`catalog/tests/it/qwen4exp_reply.rs`). Two malformed
+  replies differ on purpose: text between two calls stays content (the release drops it) and a literal think tag in the
+  answer opens reasoning (the release sees the control token only at the start of the reply). `brain qwen4exp generate` and
+  `brain caps qwen4exp` run the same resident through `Qwen4Provider` (`Qwen4Spec` resolves a pulled directory or the
+  official GGUF). The model-dir scan routes a `qwen4exp` GGUF (on
   `family_reads_gguf`; refused unless `GgufSource::open` accepts it as the text model) and a `qwen4exp` directory to
   it; `modelcost` has the tensor manifest. The real slice answers a chat request through the catalog on a card (about
   330 s through wgpu: the BF16 per-expert loop) with the prompt equal to the release's encoding.
@@ -252,8 +257,11 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
   forward over several states); the slot sublayer has no grouped prefill form; BF16 experts run one gated product per
   expert (slow); FP8 expert banks are refused by name (a `Fp8Tile32` stored bank from the 128-block grid is the way);
   the device allocates scratch per call. The exact pricer (`price_qwen4exp`) is not registered: a dry pass at the
-  release's shape would allocate the whole model. No `brain qwen4exp` CLI word or `caps.rs` provider yet; the reply
-  scanner is the Qwen3.8 one, not checked against the release's parser fixture (`encoding.json` parse cases).
+  release's shape would allocate the whole model. The `brain qwen4exp` word and its provider live in the catalog
+  (`resident_qwen4exp`), next to the resident they wrap, because they need the shared chat request reader that `qwen4exp`
+  itself does not depend on. `models_cli`'s GGUF cost reader has no `qwen4exp` row (`Qwen4Config` has no canonical JSON
+  form to hand `modelcost`), so a GGUF is listed without a cost entry. The serving certification claims import, parity,
+  serve, cancel and real (preview); `batch` waits for a batched decode step.
 - Import follow-ups: the gated attention's `q_proj` keeps its stored head-interleaved query/gate layout (a split is
   not one contiguous slice, and `gqa_mixer` reads it so); the FP8 PLE scale convention
   (`value = code * weight_scale`, measured on one row against the BF16 table) is not yet a test on real weights.
@@ -277,7 +285,8 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
   entering a layer (`hc * hidden` words, the serving forward's `layers.{l}.in`); the edited linear is each layer's
   shared expert `down`, keyed on its SwiGLU product times its sigmoid gate, and its output reaches stream `g` scaled by
   the MLP gated residual's `inject_g` (`Tap::WriteGains`). Routed experts are not edit sites (a routed expert sees only
-  its routed rows). Open: the SDK and CLI surface (needs the `ChatTrainer` registration above), and a device editor
+  its routed rows). Open: the SDK, CLI and served `edit` surface (`ModelEditor` builds its base through the
+  architecture's `ChatTrainer`, so it needs the registration above; no architecture's editor is exposed without one), and a device editor
   for the real size (the editor holds the model in host f32).
 - Dense Qwen4 as a config variant, once weights are published.
 - Optimization pass, after correctness is established.
