@@ -110,7 +110,7 @@ brain_matmul_bf16_gemv_m1(const unsigned int* params, const float* x, const unsi
 
 // ---- several activation rows --------------------------------------------------------------------------------------
 //
-// Two to eight rows: the activation rows of a round of `BRAIN_BG_KB` columns are staged in shared memory once per block,
+// Two to eight rows (a larger row count in groups of eight, below): the activation rows of a round of `BRAIN_BG_KB` columns are staged in shared memory once per block,
 // and a warp walks FOUR weight rows over the same chunk so that every activation value it reads from shared memory is
 // used against four weights (the staging traffic stays a fraction of the weight stream). Each lane issues all of its
 // chunk loads for a round (four chunks of four rows) before consuming any. A warp reduces its 4 x MR accumulators with
@@ -220,10 +220,18 @@ brain_matmul_bf16_gemv_m4(const unsigned int* params, const float* x, const unsi
     brain_matmul_bf16_gemv_staged<4>(params[0], params[1], params[2], params[3], params[4], blockIdx.y * gridDim.x + blockIdx.x, xs, x, w, y);
 }
 
+// Eight rows, and any larger row count as groups of eight: the blocks of each group follow the previous group's, the
+// WGSL kernel's grid. A row's output is the same whatever group it is in (`Ops::set_batch_invariant`).
 extern "C" __global__ void __launch_bounds__(256, 2)
 brain_matmul_bf16_gemv_m8(const unsigned int* params, const float* x, const unsigned int* w, float* y) {
     __shared__ float4 xs[8][BRAIN_BG_KB / 4];
-    brain_matmul_bf16_gemv_staged<8>(params[0], params[1], params[2], params[3], params[4], blockIdx.y * gridDim.x + blockIdx.x, xs, x, w, y);
+    const unsigned int m = params[0], count = params[2];
+    const unsigned int per_group = (count + BRAIN_BG_MR_BLOCK_ROWS - 1u) / BRAIN_BG_MR_BLOCK_ROWS;
+    const unsigned int linear = blockIdx.y * gridDim.x + blockIdx.x;
+    const unsigned int r0 = (linear / per_group) * 8u;
+    if (r0 >= m) { return; }  // block-uniform
+    const unsigned int mg = (m - r0) < 8u ? (m - r0) : 8u;
+    brain_matmul_bf16_gemv_staged<8>(mg, params[1], count, params[3], params[4] + r0, linear % per_group, xs, x, w, y + static_cast<unsigned long long>(r0) * count);
 }
 
 // ---- up to four matrices that read one activation, in one launch ---------------------------------------------------

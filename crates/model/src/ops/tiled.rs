@@ -549,19 +549,84 @@ impl Ops {
     /// row where the library's tensor-core product leaves the bandwidth idle. `false` when the weight, the row count or
     /// the registered kernels do not allow it; the caller then takes the library or the tiled kernels.
     pub(super) fn dense_small_m_gemv(&self, s: &mut Vec<Step>, w: &Weight, rows: (u32, u32), act: &Act, y: &DeviceBuffer, yoff: u64) -> bool {
-        let (first, count) = rows;
-        let (m, k) = (act.m, w.k());
-        let Weight::BF16 { w: wb, .. } = w else { return false };
-        if m == 0 || m > self.dense_gemv_max_rows() || !k.is_multiple_of(8) || !self.gpu.caps().workgroup_reductions {
+        if act.m > self.dense_gemv_max_rows() {
             return false;
         }
-        let Some(idx) = self.gpu.kernel_index(&kernels::template::gemv_kernel_name("matmul_bf16_gemv", m)) else { return false };
+        match self.dense_gemv_step(w, rows, &act.x, act.xr0, act.m, y, yoff) {
+            Some(step) => {
+                s.push(step);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The bf16 GEMV over activation rows `[xr0, xr0 + m)` into `y` from word `yoff` (past [`GEMV_MAX_ROWS`] rows, in groups
+    /// of that many, one launch), or `None` when the weight is not bf16 or the kernel cannot serve it. Every row capacity
+    /// of the kernel sums an output in the same order, so a row's result does not depend on `m`.
+    #[allow(clippy::too_many_arguments)]
+    fn dense_gemv_step(&self, w: &Weight, rows: (u32, u32), x: &DeviceBuffer, xr0: u32, m: u32, y: &DeviceBuffer, yoff: u64) -> Option<Step> {
+        let (first, count) = rows;
+        let k = w.k();
+        let Weight::BF16 { w: wb, .. } = w else { return None };
+        if m == 0 || !k.is_multiple_of(8) || !self.gpu.caps().workgroup_reductions {
+            return None;
+        }
+        let idx = self.gpu.kernel_index(&kernels::template::gemv_kernel_name("matmul_bf16_gemv", m))?;
         // One round per workgroup: a thread's loads are all the memory parallelism the kernel has, so the grid is as wide
         // as the weight is tall (the stored-format kernels amortise a decode table over rounds; this one has none).
-        let grid = gpu_core::Dispatch::Workgroups(count.div_ceil(4));
-        let params = [m, k, count, first, act.xr0, 1, 0, 0];
-        s.push(self.gpu.dispatch_sliced(idx, &[&act.x, wb, y], &[WHOLE, WHOLE, (yoff, m as u64 * count as u64)], &params, grid));
-        true
+        let grid = gpu_core::Dispatch::Workgroups(count.div_ceil(4) * m.div_ceil(GEMV_MAX_ROWS));
+        let params = [m, k, count, first, xr0, 1, 0, 0];
+        Some(self.gpu.dispatch_sliced(idx, &[x, wb, y], &[WHOLE, WHOLE, (yoff, m as u64 * count as u64)], &params, grid))
+    }
+
+    /// [`Ops::matmul`] under [`Ops::set_batch_invariant`]: the product of `w` (f32, bf16, or int8 read through packed
+    /// activations) against `act` by its tier's decode GEMV over row groups (the bf16 GEMV takes them in one launch),
+    /// each output summed in the order that GEMV uses at one row. `false` (nothing pushed) for any other tier, a device
+    /// without the GEMVs (workgroup reductions) or row groups the int8 bindings cannot start at; the caller then takes
+    /// the default products.
+    pub(super) fn row_invariant_product(&self, s: &mut Vec<Step>, w: &Weight, act: &Act, y: &DeviceBuffer, yoff: u64) -> bool {
+        let (m, n, k) = (act.m, w.n(), w.k());
+        if m == 0 || !self.caps.workgroup_reductions {
+            return false;
+        }
+        let groups = |rows: u32| (0..m.div_ceil(rows)).map(move |g| (g * rows, rows.min(m - g * rows)));
+        let out = |r0: u32, rows: u32| (yoff + u64::from(r0) * u64::from(n), u64::from(rows) * u64::from(n));
+        match w {
+            Weight::BF16 { .. } => {
+                let Some(step) = self.dense_gemv_step(w, (0, n), &act.x, act.xr0, m, y, yoff) else { return false };
+                s.push(step);
+                true
+            }
+            Weight::F32 { w: wb, .. } => {
+                let Some(&idx) = self.idx.get(kname::MATMUL_GEMV) else { return false };
+                for (r0, rows) in groups(select::exact_decode_group_rows(&self.caps, Dtype::F32)) {
+                    let x = (u64::from(act.xr0 + r0) * u64::from(k), u64::from(rows) * u64::from(k));
+                    s.push(self.gpu.dispatch_sliced(idx, &[&act.x, wb, y], &[x, WHOLE, out(r0, rows)], &[rows, k, n], gpu_core::Dispatch::Workgroups(n)));
+                }
+                true
+            }
+            Weight::I8 { w: wb, s: sw, .. } => {
+                let rows = select::exact_decode_group_rows(&self.caps, Dtype::I8);
+                let kg = k / 4;
+                // A group's packed rows and scales are bound from its first row: the binding offsets must stay aligned.
+                let aligned = |words: u32| (u64::from(rows) * u64::from(words)).is_multiple_of(64);
+                let name = Self::bind(KernelVariant::WorkgroupPerOutput, Dtype::I8, w.group());
+                let Some(&idx) = self.idx.get(name) else { return false };
+                if act.fine.is_some() || !self.packed_int8_runs(1, k) || !aligned(kg) || !aligned(k / crate::int8::GROUP as u32) {
+                    return false;
+                }
+                let quant = self.packed(s, act).expect("Ops::matmul: an int8 weight read through an activation built with Ops::act_f32");
+                for (r0, rows) in groups(rows) {
+                    let xr0 = act.xr0 + r0;
+                    let x = (u64::from(xr0) * u64::from(kg), u64::from(rows) * u64::from(kg));
+                    let sx = crate::int8::act_scale_range(xr0, rows, k);
+                    s.push(self.gpu.dispatch_sliced(idx, &[quant.xq_for(k), wb, &quant.sx, sw, y], &[x, WHOLE, sx, WHOLE, out(r0, rows)], &[rows, kg, n], gpu_core::Dispatch::Workgroups(n)));
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Bytes of decoded f32 scratch a quantized product may use per tile (see the module doc).

@@ -5,7 +5,7 @@
 // bandwidth-bound GEMVs on one accelerator then you can procure our services by sending an email to
 // info@swedishembedded.com.
 
-// @what  Float-read GEMV of a bf16 weight against up to 8 f32 activation rows - the decode-regime projection (registered at one row)
+// @what  Float-read GEMV of a bf16 weight against f32 activation rows in groups of up to 8 - the decode-regime projection (registered at one row)
 // @how   16 lanes per weight row, 16-byte vector loads of eight weights, f32 accumulation in lane order, ordered fold across lanes
 // @opt   4
 // @cpu   yes
@@ -17,15 +17,18 @@
 // `y[mi, c] = sum_k x[xr0 + mi, k] * bf16(w[first + c, k])` for the dense bf16 tier (`Weight::BF16`: two weights to a
 // word along `k`, the even one in the low half). The library product would first cast the activations to bf16 (a launch of
 // its own) and run a tensor-core GEMM whose skinny shapes leave the card's bandwidth idle; this kernel reads each weight
-// byte once for all of the (at most eight) rows, takes the f32 activations as they are, and accumulates in f32.
+// byte once for all of the (at most eight) rows of a group, takes the f32 activations as they are, and accumulates in f32.
 //
 //   params : u32 [m, k, count, first, xr0, rpw, 0, 0]   k a multiple of 8; rpw = 4-row tiles one workgroup walks
 //   x      : [xr0 + m, k] f32
 //   w      : [n, k/8] vec4<u32>      eight bf16 weights per vec4
 //   y      : [m, count] f32
+//   grid   : ceil(ceil(count / 4) / rpw) workgroups per group of MAXM activation rows, ceil(m / MAXM) groups
 //
 // Lane `l` owns the 8-weight chunks `l, l + 16, ...` of a row, summed in ascending chunk order; the 16 lane accumulators are
-// folded in ascending lane order. One workgroup (64 invocations) covers 4 weight rows.
+// folded in ascending lane order. One workgroup (64 invocations) covers 4 weight rows of one group of activation rows.
+// The order does not depend on the row count or the build's MAXM, so a row's output is the same whatever rows share
+// the launch (`Ops::set_batch_invariant` dispatches every row count of a product on the MAXM = 8 build).
 
 struct Params {
     m: u32,
@@ -57,7 +60,13 @@ fn hi(u: u32) -> f32 { return bitcast<f32>(u & 0xFFFF0000u); }
 fn main(@builtin(workgroup_id) wg: vec3<u32>,
         @builtin(local_invocation_id) li: vec3<u32>,
         @builtin(num_workgroups) nwg: vec3<u32>) {
-    let blk = wg.y * nwg.x + wg.x;
+    let tiles = (p.count + COLS - 1u) / COLS;
+    let per_group = (tiles + p.rpw - 1u) / p.rpw;
+    let linear = wg.y * nwg.x + wg.x;
+    let blk = linear % per_group;
+    let r0 = (linear / per_group) * MAXM;
+    if (r0 >= p.m) { return; }
+    let mg = min(MAXM, p.m - r0);
     let lane = li.x % LANES;
     for (var g = 0u; g < p.rpw; g = g + 1u) {
         let col = (blk * p.rpw + g) * COLS + li.x / LANES;
@@ -79,8 +88,8 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
                     let j = j0 + q * LANES + lane;
                     if (j < kv) {
                         for (var r = 0u; r < MAXM; r = r + 1u) {
-                            if (r < p.m) {
-                                let x0 = (p.xr0 + r) * (p.k / 4u) + 2u * j;
+                            if (r < mg) {
+                                let x0 = (p.xr0 + r0 + r) * (p.k / 4u) + 2u * j;
                                 let xa = x[x0];
                                 let xb = x[x0 + 1u];
                                 var a = acc[r];
@@ -105,10 +114,10 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
         workgroupBarrier();
         if (lane == 0u && col < p.count) {
             let c0 = (li.x / LANES) * LANES;
-            for (var r = 0u; r < p.m; r = r + 1u) {
+            for (var r = 0u; r < mg; r = r + 1u) {
                 var t = 0.0;
                 for (var i = 0u; i < LANES; i = i + 1u) { t = t + partial[bank + (c0 + i) * MAXM + r]; }
-                y[r * p.count + col] = t;
+                y[(r0 + r) * p.count + col] = t;
             }
         }
     }

@@ -1160,8 +1160,9 @@ fn serves_bf16_gemv_m2(p: &[u32]) -> bool {
 fn serves_bf16_gemv_m4(p: &[u32]) -> bool {
     serves_bf16_gemv(p, 4)
 }
+/// The eight-row build serves any row count, in groups of eight.
 fn serves_bf16_gemv_m8(p: &[u32]) -> bool {
-    serves_bf16_gemv(p, 8)
+    serves_bf16_gemv(p, u32::MAX)
 }
 
 /// Weight rows one block of the native bf16 GEMV covers (`BRAIN_BG_COLS`): a warp per row.
@@ -1170,9 +1171,9 @@ const BF16_GEMV_COLS: u32 = 8;
 /// Weight rows one block of the staged native bf16 GEMV covers: eight warps of four rows.
 const BF16_GEMV_STAGED_COLS: u32 = 32;
 
-/// One block per 32 weight rows.
+/// One block per 32 weight rows and group of eight activation rows.
 fn bf16_gemv_staged_blocks(p: &[u32], _tile: (u32, u32)) -> u32 {
-    p[2].div_ceil(BF16_GEMV_STAGED_COLS)
+    p[2].div_ceil(BF16_GEMV_STAGED_COLS) * p[0].div_ceil(8)
 }
 
 /// One block per 8 weight rows.

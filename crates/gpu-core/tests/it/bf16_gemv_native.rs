@@ -28,9 +28,10 @@ fn kernel_list() -> &'static [(&'static str, &'static str)] {
     })
 }
 
-/// The pipeline index of the build that carries `m` rows (`GEMV_ROW_CAPACITIES` order), and the reference's.
+/// The pipeline index of the build that carries `m` rows (`GEMV_ROW_CAPACITIES` order; past eight rows the eight-row
+/// build in groups of eight), and the reference's.
 fn kind_for(m: usize) -> usize {
-    kernels::template::GEMV_ROW_CAPACITIES.iter().position(|&cap| cap as usize >= m).expect("m is at most 8")
+    kernels::template::GEMV_ROW_CAPACITIES.iter().position(|&cap| cap as usize >= m).unwrap_or(kernels::template::GEMV_ROW_CAPACITIES.len() - 1)
 }
 const REF: usize = 4;
 
@@ -69,7 +70,8 @@ fn run(gpu: &Gpu, (m, k, count, first, xr0): (usize, usize, usize, usize, usize)
     assert_eq!(gpu.native_kernel_for(kind, &params), Some(expect.as_str()), "the native kernel must be the one that runs");
     assert_eq!(gpu.native_kernel_for(REF, &params), None);
     let step = |kind: usize, y: &backend_api::DeviceBuffer, blocks: u32| gpu.dispatch(kind, &[&xb, &wb, y], &params, Dispatch::Workgroups(blocks));
-    gpu.submit(&[], &[step(kind, &native, count.div_ceil(4) as u32), step(REF, &reference, count.div_ceil(4) as u32)]);
+    let blocks = (count.div_ceil(4) * m.div_ceil(8)) as u32;
+    gpu.submit(&[], &[step(kind, &native, blocks), step(REF, &reference, blocks)]);
     gpu.poll_wait();
     let mut want = Vec::new();
     for r in 0..m {
@@ -95,8 +97,9 @@ fn the_native_bf16_gemv_matches_the_oracle_across_ragged_shapes() {
         return;
     }
     // (m, k, count, first, xr0): one row, k from one chunk to a few hundred, counts that leave a partial
-    // block of 16 rows, a window that starts inside the weight, activation rows that start after rows that must not be read.
-    for (i, shape) in [(1, 8, 1, 0, 0), (1, 2560, 33, 5, 2), (1, 4096, 4096, 0, 0), (1, 520, 17, 0, 1), (1, 9216, 100, 3, 2), (1, 2568, 21, 1, 0), (2, 2560, 70, 7, 1), (3, 1032, 45, 0, 0), (4, 2560, 128, 0, 2), (5, 3000, 33, 1, 1), (8, 9216, 100, 3, 2), (8, 520, 17, 0, 0), (6, 4104, 31, 2, 0)].into_iter().enumerate() {
+    // block of 16 rows, a window that starts inside the weight, activation rows that start after rows that must not be read,
+    // and row counts past eight (groups of eight, the last one partial).
+    for (i, shape) in [(1, 8, 1, 0, 0), (1, 2560, 33, 5, 2), (1, 4096, 4096, 0, 0), (1, 520, 17, 0, 1), (1, 9216, 100, 3, 2), (1, 2568, 21, 1, 0), (2, 2560, 70, 7, 1), (3, 1032, 45, 0, 0), (4, 2560, 128, 0, 2), (5, 3000, 33, 1, 1), (8, 9216, 100, 3, 2), (8, 520, 17, 0, 0), (6, 4104, 31, 2, 0), (13, 2560, 70, 7, 1), (33, 520, 17, 0, 0)].into_iter().enumerate() {
         run(&gpu, shape, 100 + i as u64);
     }
 }

@@ -3589,7 +3589,7 @@ pub const ALL: &[CudaKernel] = &[
         source: ImplSource::Tuned,
         min_cc: BASELINE_MIN_CC,
         entry: "brain_matmul_bf16_gemv_m8",
-        what: "float-read GEMV of a dense bf16 weight against up to 8 f32 activation rows: activations staged in shared memory, a warp walks four weight rows over each 16-byte chunk, fused multiply-adds, warp-shuffle sums; f32 rounding of the running sum against the WGSL tier",
+        what: "float-read GEMV of a dense bf16 weight against f32 activation rows in groups of 8 (the blocks of each group in one launch): activations staged in shared memory, a warp walks four weight rows over each 16-byte chunk, fused multiply-adds, warp-shuffle sums; f32 rounding of the running sum against the WGSL tier",
         reported: "native:matmul_bf16_gemv_m8",
         block_dim: 256,
         // 32 weight rows (a warp each four) per block, row-tile order.

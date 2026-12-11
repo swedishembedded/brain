@@ -1705,6 +1705,8 @@ pub struct Ops {
     float_read_packed: bool,
     /// How rotated-codebook products read their activations ([`Ops::set_cq_activations`]).
     cq_activations: crate::cq::CqActivations,
+    /// Whether [`Ops::matmul`] computes every activation row as it computes that row alone ([`Ops::set_batch_invariant`]).
+    batch_invariant: bool,
     /// Bytes of decoded f32 scratch one tile of a quantized product may use (see [`tiled`]).
     tile_budget_bytes: u64,
     /// A tiny buffer bound to the `weight_decode` bindings a tier does not use.
@@ -1837,7 +1839,7 @@ impl Ops {
         let gemm = LibraryGemmProvider::for_gpu(&gpu, GemmPrecision::Auto);
         let gpu_dense_tile = gpu.kernel_index(kname::MATMUL_REG3);
         let norm = norm::NormSlots::resolve(&gpu);
-        Ok(Ops { gpu, caps, idx, selector, providers, gemm, linear_activations: Default::default(), float_read_packed: false, cq_activations: Default::default(), tile_budget_bytes: DEFAULT_TILE_BUDGET_BYTES, decode_dummy: std::sync::OnceLock::new(), uploads: std::sync::OnceLock::new(), decoded: Default::default(), scratch: Default::default(), shared_quant: Default::default(), shared_bf16: Default::default(), dense_tile: gpu_dense_tile, norm })
+        Ok(Ops { gpu, caps, idx, selector, providers, gemm, linear_activations: Default::default(), float_read_packed: false, cq_activations: Default::default(), batch_invariant: false, tile_budget_bytes: DEFAULT_TILE_BUDGET_BYTES, decode_dummy: std::sync::OnceLock::new(), uploads: std::sync::OnceLock::new(), decoded: Default::default(), scratch: Default::default(), shared_quant: Default::default(), shared_bf16: Default::default(), dense_tile: gpu_dense_tile, norm })
     }
 
     /// Choose the arithmetic of the GEMMs against bf16 weights: `Auto` takes
@@ -1912,6 +1914,24 @@ impl Ops {
     /// ([`crate::cq::CqActivations::A8`]). Other weight tiers ignore it. Lower precision, so never the default.
     pub fn set_cq_activations(&mut self, choice: crate::cq::CqActivations) {
         self.cq_activations = choice;
+    }
+
+    /// Make [`Self::matmul`]'s f32, bf16 and int8 products compute every activation row exactly as they compute that row
+    /// alone, at every row count: each product runs its tier's decode GEMV, whose summation order per output does not
+    /// depend on how many rows share the launch, over groups of at most the rows that GEMV holds with that order (the
+    /// bf16 GEMV takes [`GEMV_MAX_ROWS`]-row groups in one launch; the f32 and int8 GEMVs one launch per
+    /// `select::exact_decode_group_rows` rows). A server sets it so a sequence's tokens do not depend on its co-batch
+    /// (decode batches, speculative verify rows, prefill chunks of any length); it costs only where the many-row kernels
+    /// would otherwise be faster (each row group rereads the weight). Off by default: training and the other models keep
+    /// the many-row kernels. A device without workgroup reductions (the CPU JIT) already runs one accumulator per output
+    /// in ascending `k` at every row count, and keeps its kernels; other tiers and [`Self::matmul_rows`] keep theirs.
+    pub fn set_batch_invariant(&mut self, on: bool) {
+        self.batch_invariant = on;
+    }
+
+    /// The setting of [`Self::set_batch_invariant`].
+    pub fn batch_invariant(&self) -> bool {
+        self.batch_invariant
     }
 
     /// The setting of [`Self::set_cq_activations`].
@@ -2600,7 +2620,7 @@ impl Ops {
         assert_eq!(act.k, k, "Ops::matmul: activation width {} does not match weight K {k}", act.k);
         let m = act.m;
         let first = s.len();
-        if self.dense_small_m_gemv(s, w, (0, n), act, y, yoff) || self.library_forward(s, w, (0, n), act, y, yoff) {
+        if (self.batch_invariant && self.row_invariant_product(s, w, act, y, yoff)) || self.dense_small_m_gemv(s, w, (0, n), act, y, yoff) || self.library_forward(s, w, (0, n), act, y, yoff) {
             self.price_product(&mut s[first..], w, m, n);
             return;
         }
