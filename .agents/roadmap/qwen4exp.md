@@ -535,12 +535,10 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   would take a wider replay (or fewer steps); the test asks for the first sentence and no trace of the fact.
   Resume (`a_stopped_lora_run_on_the_real_release_resumes_to_the_uninterrupted_adapter`, 4 steps, stopped after 2):
   the continued run restores the factors and moments on the card without decoding the base on the host and goes on
-  from step 3 (uninterrupted 4.31, 2.40, 1.30, 0.53; stopped 4.31, 2.37; continued 1.31, 0.52; adapter rel L2 4.2e-2
-  to the uninterrupted run's). Not bit for bit, unlike the tiny release: the real release's device path is not
-  deterministic run to run. Two uninterrupted runs of one seed in one process part at step 2 (2.3986 / 2.4010, step
-  3 1.34 / 1.29), and in another pair at step 4 only; the first step's loss is always equal. Open: find which kernel
-  choice or reduction differs between runs (the measured candidate choice per device is one place a run can take
-  another kernel); until then a real-release resume is held to the run-to-run spread, not to bits.
+  from step 3, bit for bit the uninterrupted run (losses 2.2475, 1.1326, 0.6670, 0.2676, every step clipped at the
+  default bound, gradient norms 3.27, 1.43, 0.88, 0.65; the stopped run's two and the continued run's two equal to
+  the bit, the adapter equal in every value). Two same-seed runs used to part at step 2 (2.3986 / 2.4010): the
+  factors' store order came from a hash map and the clipped step's norm reduction walks it (#655).
 - Adapters through the model store (`Qwen4Resident::with_adapter`, `serving::model_dir`): an adapter filed under its
   base (`Store::adapter_weights_path`, `<repo>/adapters/<owner>/<name>/<tag>/`, which `brain models list-adapters` lists
   for `qwen4exp`, a split-quant GGUF's adapters included) is served as a model of its own under its card id, the release

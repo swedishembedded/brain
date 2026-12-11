@@ -332,10 +332,8 @@ fn recorder(into: &mut Vec<(u32, f32)>, stop: Option<u32>) -> impl FnMut(&StepRe
 }
 
 /// A run stopped after two of four steps and continued from its saved state goes on from that state: it reports the
-/// steps it continued from, decodes no base on the host, and its steps and adapter follow the run that was not
-/// stopped. Not bit for bit: the release's device path is not deterministic run to run (two uninterrupted runs of one
-/// seed part at the second step), so a continued run is held to that spread; a run that restarted instead of
-/// continuing would begin again at the first step's loss with a fresh adapter.
+/// steps it continued from, decodes no base on the host, and its steps and adapter are the uninterrupted run's bit for
+/// bit (each step clipped by the default bound, so every update reads the gradient norm reduced over all the factors).
 #[brain_testutil::test]
 fn a_stopped_lora_run_on_the_real_release_resumes_to_the_uninterrupted_adapter() {
     let Some(path) = gguf() else { return };
@@ -357,13 +355,12 @@ fn a_stopped_lora_run_on_the_real_release_resumes_to_the_uninterrupted_adapter()
     let (first, _) = lora_run(&dir, &prepared, &o, Some(&state), &mut recorder(&mut first_losses, Some(2)));
     assert!(first.interrupted && first.steps_completed == 2, "{first:?}");
     let (second, resumed) = lora_run(&dir, &prepared, &o, Some(&state), &mut recorder(&mut second_losses, None));
-    let (_, rel) = agreement(&flat(&resumed), &whole);
-    println!("qwen4exp real LoRA resume: uninterrupted {whole_losses:?}; stopped {first_losses:?}; continued {second_losses:?}; adapter against the uninterrupted run's rel L2 {rel:.3e}");
+    println!("qwen4exp real LoRA resume: uninterrupted {whole_losses:?}; stopped {first_losses:?}; continued {second_losses:?}");
     assert_eq!((second.resumed_at, second.steps_completed), (Some(2), 4), "{second:?}");
     assert!(!resumed.base_decoded_on_host(), "the continued run decodes no base on the host");
-    assert_eq!(second_losses.iter().map(|(s, _)| *s).collect::<Vec<_>>(), [3, 4], "the continued run trains the steps after the saved one");
-    for ((step, got), (_, want)) in second_losses.iter().zip(&whole_losses[2..]) {
-        assert!((got - want).abs() <= 0.5 * want, "step {step}: the continued run's loss {got} follows the uninterrupted run's {want}");
-    }
-    assert!(rel < 0.25, "the continued run's adapter follows the uninterrupted run's (rel L2 {rel})");
+    let bits = |losses: &[(u32, f32)]| losses.iter().map(|(s, l)| (*s, l.to_bits())).collect::<Vec<_>>();
+    assert_eq!(bits(&first_losses), bits(&whole_losses[..2]), "the stopped run's steps are the uninterrupted run's");
+    assert_eq!(bits(&second_losses), bits(&whole_losses[2..]), "the continued run's steps are the uninterrupted run's");
+    let differing = flat(&resumed).iter().zip(&whole).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
+    assert_eq!(differing, 0, "the continued run's adapter is the uninterrupted run's bit for bit");
 }

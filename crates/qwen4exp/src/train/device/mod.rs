@@ -463,7 +463,11 @@ impl<'a> DeviceTrainer<'a> {
         }
         let mut lora = BTreeMap::new();
         let mut factors: HashMap<String, (Vec<usize>, Vec<f32>)> = adapter.into_iter().map(|(n, s, d)| (n, (s, d))).collect();
-        for (site, &(n, k)) in shapes.clone().iter() {
+        // In the model's parameter order, never a hash map's: the store lays the trained tensors out in the order they
+        // are registered, and a clipped step reduces their gradient norm in that order, so another order is another
+        // f32 sum and another update: two runs of one seed would part, and a resumed run leave the one it continued.
+        for (site, _, _) in &held {
+            let Some(&(n, k)) = shapes.get(site) else { continue };
             let Some(stem) = site.strip_suffix(".weight") else { continue };
             let (a, b) = model::adapter::device::lora_names(stem);
             let (Some((sa, da)), Some((sb, db))) = (factors.remove(&a), factors.remove(&b)) else { continue };

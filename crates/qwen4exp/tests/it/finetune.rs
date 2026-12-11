@@ -121,15 +121,28 @@ fn lora(policy: &TierPolicy) -> LoraRequest<'_> {
     LoraRequest { rank: RANK, alpha: ALPHA, continue_from: None, base: policy, modules_to_save: &[] }
 }
 
-/// A LoRA run of `steps` through the registered trainer, stopping after `stop_at` steps when given, its state in
-/// `state`.
-fn lora_run(release: &Path, prepared: &Path, steps: u32, seed: u64, state: Option<&Path>, stop_at: Option<u32>) -> (FitReport, Qwen4Train<'static>) {
+/// [`opts`] with a gradient clip below every step's gradient norm: each update then depends on the norm reduced over
+/// every trained tensor.
+fn clipped(steps: u32, seed: u64) -> FitOpts {
+    FitOpts { grad_clip: 1e-6, ..opts(steps, seed) }
+}
+
+/// A LoRA run of `o` through the registered trainer, stopping after `stop_at` steps when given, its state in `state`.
+fn lora_run(release: &Path, prepared: &Path, o: &FitOpts, state: Option<&Path>, stop_at: Option<u32>) -> (FitReport, Qwen4Train<'static>) {
     let policy = TierPolicy::uniform(Dtype::F32);
     let mut stop = |r: &model::StepReport| stop_at.is_none_or(|s| r.step < s);
     let control = FitControl { on_step: Some(&mut stop), state, ..FitControl::default() };
-    let o = opts(steps, seed);
-    let mut fit = CausalLmFit { dir: prepared, opts: &o, out: None, control: Some(control) };
-    Qwen4Trainer::train_lora(release, &lora(&policy), &o, &mut fit).unwrap_or_else(|e| panic!("{e}"))
+    let mut fit = CausalLmFit { dir: prepared, opts: o, out: None, control: Some(control) };
+    Qwen4Trainer::train_lora(release, &lora(&policy), o, &mut fit).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// A full fine-tune of `o` through the registered trainer (device optimizer state), stopping after `stop_at` steps
+/// when given, its state in `state` and its model in `out`.
+fn full_run(release: &Path, prepared: &Path, o: &FitOpts, out: &Path, state: Option<&Path>, stop_at: Option<u32>) -> (FitReport, Qwen4Train<'static>) {
+    let mut stop = |r: &model::StepReport| stop_at.is_none_or(|s| r.step < s);
+    let control = FitControl { on_step: Some(&mut stop), state, ..FitControl::default() };
+    let mut fit = CausalLmFit { dir: prepared, opts: o, out: Some(out), control: Some(control) };
+    model::finetune::fit_full_with::<Qwen4Trainer>(release, o, model::finetune::OptimizerState::Device, out, &mut fit).unwrap_or_else(|e| panic!("{e}"))
 }
 
 fn pipes() -> &'static [(&'static str, &'static str)] {
@@ -164,7 +177,7 @@ fn a_lora_run_lowers_the_loss_and_its_adapter_folds_into_a_release_that_serves_i
     let prepared = dir.0.join("prepared");
     prepare(&prepared, &rows, vocab);
     let seed = data::rng::random_seed();
-    let (report, trained) = lora_run(&release, &prepared, 30, seed, None, None);
+    let (report, trained) = lora_run(&release, &prepared, &opts(30, seed), None, None);
     assert_eq!(report.steps_completed, 30);
     assert_placed(&trained);
     let policy = TierPolicy::uniform(Dtype::F32);
@@ -205,6 +218,8 @@ fn a_lora_run_lowers_the_loss_and_its_adapter_folds_into_a_release_that_serves_i
     assert!(!dir.0.join("stopped").exists(), "a stopped export leaves nothing behind");
 }
 
+/// A run stopped after three of six clipped steps and continued from its saved state ends where the run that was not
+/// stopped ends, bit for bit, wherever the registered trainer places it (the device or the host).
 #[brain_testutil::test]
 fn a_stopped_lora_run_resumes_to_the_adapter_of_the_run_that_was_not_stopped() {
     let dir = Scratch::new("resume");
@@ -214,17 +229,43 @@ fn a_stopped_lora_run_resumes_to_the_adapter_of_the_run_that_was_not_stopped() {
     let rows = records(data::rng::random_seed(), 4, cfg.text.vocab_size);
     let prepared = dir.0.join("prepared");
     prepare(&prepared, &rows, cfg.text.vocab_size);
-    let seed = data::rng::random_seed();
-    let (_, whole) = lora_run(&release, &prepared, 6, seed, None, None);
+    let o = clipped(6, data::rng::random_seed());
+    let (_, whole) = lora_run(&release, &prepared, &o, None, None);
     let state = dir.0.join("state.safetensors");
-    let (first, _) = lora_run(&release, &prepared, 6, seed, Some(&state), Some(3));
+    let (first, _) = lora_run(&release, &prepared, &o, Some(&state), Some(3));
     assert!(first.interrupted && first.steps_completed == 3, "{first:?}");
-    let (second, resumed) = lora_run(&release, &prepared, 6, seed, Some(&state), None);
+    let (second, resumed) = lora_run(&release, &prepared, &o, Some(&state), None);
     assert_placed(&resumed);
     assert!(!resumed.is_on_device() || !resumed.base_decoded_on_host(), "restoring the adapter of a run over a stored base decodes no base on the host");
     assert_eq!((second.resumed_at, second.steps_completed), (Some(3), 6), "{second:?}");
     let bits = |m: &Qwen4Train<'static>| m.adapter_tensors().unwrap().into_iter().map(|(n, _, v)| (n, v.iter().map(|x| x.to_bits()).collect::<Vec<_>>())).collect::<Vec<_>>();
     assert!(bits(&resumed) == bits(&whole), "the resumed run ends on the uninterrupted run's adapter");
+}
+
+/// [`a_stopped_lora_run_resumes_to_the_adapter_of_the_run_that_was_not_stopped`] for a full fine-tune: the continued
+/// run's every parameter equals the uninterrupted run's bit for bit.
+#[brain_testutil::test]
+fn a_stopped_full_fine_tune_resumes_to_the_parameters_of_the_run_that_was_not_stopped() {
+    let dir = Scratch::new("full-resume");
+    let release = dir.0.join("release");
+    std::fs::create_dir_all(&release).unwrap();
+    let Some(cfg) = tiny_release(&release) else { return };
+    let rows = records(data::rng::random_seed(), 4, cfg.text.vocab_size);
+    let prepared = dir.0.join("prepared");
+    prepare(&prepared, &rows, cfg.text.vocab_size);
+    let o = FitOpts { lr: 2e-3, min_lr: 2e-3, ..clipped(4, data::rng::random_seed()) };
+    let (_, whole) = full_run(&release, &prepared, &o, &dir.0.join("whole.safetensors"), None, None);
+    let (state, out) = (dir.0.join("state.safetensors"), dir.0.join("resumed.safetensors"));
+    let (first, _) = full_run(&release, &prepared, &o, &out, Some(&state), Some(2));
+    assert!(first.interrupted && first.steps_completed == 2, "{first:?}");
+    let (second, resumed) = full_run(&release, &prepared, &o, &out, Some(&state), None);
+    assert_placed(&resumed);
+    assert_eq!((second.resumed_at, second.steps_completed), (Some(2), 4), "{second:?}");
+    let bits = |m: &Qwen4Train<'static>| m.served_params().unwrap().iter().map(|(n, v)| (n.to_string(), v.iter().map(|x| x.to_bits()).collect::<Vec<_>>())).collect::<Vec<_>>();
+    let (got, want) = (bits(&resumed), bits(&whole));
+    for ((name, a), (_, b)) in got.iter().zip(&want) {
+        assert!(a == b, "the resumed run's {name} differs from the uninterrupted run's");
+    }
 }
 
 #[brain_testutil::test]
@@ -405,8 +446,8 @@ fn a_lora_run_of_the_registered_trainer_on_the_device_ends_on_the_host_runs_adap
     let prepared = dir.0.join("prepared");
     prepare(&prepared, &rows, cfg.text.vocab_size);
     let seed = 73;
-    let (device_report, device) = lora_run(&release, &prepared, 2, seed, None, None);
-    let (host_report, host) = gpu_core::with_backend(gpu_core::Backend::Cpu, || lora_run(&release, &prepared, 2, seed, None, None));
+    let (device_report, device) = lora_run(&release, &prepared, &opts(2, seed), None, None);
+    let (host_report, host) = gpu_core::with_backend(gpu_core::Backend::Cpu, || lora_run(&release, &prepared, &opts(2, seed), None, None));
     assert!(device.is_on_device() && !host.is_on_device(), "one run on the device, one on the host");
     let (h, d) = (host.adapter_tensors().unwrap(), device.adapter_tensors().unwrap());
     let flat = |t: &[(String, Vec<usize>, Vec<f32>)]| t.iter().flat_map(|(_, _, v)| v.iter().copied()).collect::<Vec<f32>>();

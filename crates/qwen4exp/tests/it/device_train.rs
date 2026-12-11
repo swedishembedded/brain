@@ -286,6 +286,82 @@ fn recomputing_each_layer_gives_keepings_gradients_bit_for_bit() {
     model::saved::check_block_recompute("qwen4exp device trainer", step).unwrap_or_else(|e| panic!("{e}"));
 }
 
+/// The bits of every trainable tensor's gradient and value, by name.
+fn trained_bits(dt: &DeviceTrainer) -> Vec<(String, Vec<u32>, Vec<u32>)> {
+    let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<u32>>();
+    dt.trainable().iter().map(|n| (n.clone(), bits(dt.read_grad(n).unwrap()), bits(dt.read_weight(n).unwrap()))).collect()
+}
+
+/// A fresh trainer of one build.
+type Builder = Box<dyn Fn() -> DeviceTrainer<'static>>;
+/// A step's loss and the bits of every trained tensor's gradient and value ([`trained_bits`]), as bits.
+type StepBits = (u64, Vec<(String, Vec<u32>, Vec<u32>)>);
+
+/// Three clipped AdamW steps of a fresh trainer from `build` on `examples`: each step's loss and the bits of every
+/// trained tensor's gradient and value before its update.
+fn clipped_run(build: &dyn Fn() -> DeviceTrainer<'static>, examples: &[Example]) -> Vec<StepBits> {
+    let mut dt = build();
+    (1..=3u32)
+        .map(|step| {
+            let loss = dt.gradients(examples, None).unwrap().loss;
+            let trained = trained_bits(&dt);
+            dt.adamw_step(step, 1e-3, 0.0, Default::default(), Some(1e-6), 1.0).unwrap();
+            (loss.to_bits(), trained)
+        })
+        .collect()
+}
+
+/// Two trainers built alike and stepped alike are one run: their losses, gradients and updated values agree bit for
+/// bit over several clipped AdamW steps, so a run stopped and resumed can continue the one it was. A clip bound below
+/// every step's gradient norm makes each update depend on the norm reduced over all the trained tensors.
+#[brain_testutil::test]
+fn two_device_trainers_built_alike_train_bit_for_bit_alike() {
+    let Some(gpu) = device() else { return };
+    let lora = HostLoraCfg { rank: 4, alpha: 8.0, seed: 7 };
+    let dir = super::support::TempDir::new("device-train-alike");
+    let kq = super::device::stored::kq_config();
+    let path = dir.path().join("canonical.gguf");
+    super::device::stored::CanonicalGguf::write(&path, &kq);
+    let kq_adapter = nonzero_adapter(&kq.text, lora).to_tensors();
+    let kq_examples: Vec<Example> = batch(57, 2, 20)
+        .into_iter()
+        .map(|mut e| {
+            e.tokens.iter_mut().for_each(|t| *t %= kq.text.vocab_size as u32);
+            e
+        })
+        .collect();
+    let stored = |residency| {
+        let (gpu, kq, adapter, path) = (gpu.share(), kq.clone(), kq_adapter.clone(), path.clone());
+        Box::new(move || {
+            let gguf = super::device::stored::CanonicalGguf::open(&path, &kq);
+            DeviceTrainer::lora_stored(gpu.share(), &kq, gguf, &adapter, lora.scale(), 1e-3, residency).unwrap()
+        }) as Builder
+    };
+    let mut cases: Vec<(&str, Builder, &[Example])> =
+        vec![("LoRA over a GGUF in the release's encodings", stored(BaseResidency::Resident), &kq_examples), ("the same, streamed by layer", stored(BaseResidency::Streamed), &kq_examples)];
+    let tiny_examples = batch(55, 2, 20);
+    if let Some(t) = tiny() {
+        // Held for the test's whole run: each case's builder borrows it as the trainer's base.
+        let t: &'static super::train::Tiny = Box::leak(Box::new(t));
+        let adapter = nonzero_adapter(&t.cfg.text, lora).to_tensors();
+        let g = gpu.share();
+        cases.push(("full fine-tune", Box::new(move || DeviceTrainer::full(g.share(), &t.cfg, &t.params, &t.table, FullConfig::new(1e-3)).unwrap()), &tiny_examples));
+        let g = gpu.share();
+        cases.push(("LoRA", Box::new(move || DeviceTrainer::lora(g.share(), &t.cfg, &t.params, &t.table, &adapter, lora.scale(), 1e-3).unwrap()), &tiny_examples));
+    }
+    for (what, build, examples) in &cases {
+        let (first, second) = (clipped_run(build.as_ref(), examples), clipped_run(build.as_ref(), examples));
+        for (step, (a, b)) in first.iter().zip(&second).enumerate() {
+            assert_eq!(a.0, b.0, "{what}, step {}: loss {} vs {}", step + 1, f64::from_bits(a.0), f64::from_bits(b.0));
+            for ((name, ga, wa), (_, gb, wb)) in a.1.iter().zip(&b.1) {
+                assert!(wa == wb, "{what}, step {}: {name}'s value differs between two runs", step + 1);
+                assert!(ga == gb, "{what}, step {}: {name}'s gradient differs between two runs", step + 1);
+            }
+        }
+        println!("{what}: three clipped steps bit for bit alike in two runs ({})", gpu_core::backend_name());
+    }
+}
+
 #[brain_testutil::test]
 fn a_device_full_fine_tune_overfits_a_fixed_batch() {
     let Some(t) = tiny() else { return };
