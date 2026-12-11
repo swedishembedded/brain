@@ -395,8 +395,11 @@ struct FromTheBase {
 
 /// What [`ask_the_base`] is asked for, and of which base.
 struct Asks<'a> {
+    /// The text pipeline's inputs: a family with its own sampler ([`crate::base_text::BaseText`]) reads the directory only.
+    #[cfg(feature = "text-only")]
     weights: &'a Path,
     model_dir: &'a Path,
+    #[cfg(feature = "text-only")]
     device: &'a Device,
     preserved: bool,
     relation_subjects: usize,
@@ -744,7 +747,7 @@ impl ModelEditor {
             }
         }
         let seed = crate::finetune::resolve_seed(None, None)?;
-        let asks = Asks { weights: &weights, model_dir: &model_dir, device: &self.device, preserved: self.preserve.is_none() && saved.is_none(), relation_subjects: self.relation_subjects, seed };
+        let asks = Asks { #[cfg(feature = "text-only")] weights: &weights, model_dir: &model_dir, #[cfg(feature = "text-only")] device: &self.device, preserved: self.preserve.is_none() && saved.is_none(), relation_subjects: self.relation_subjects, seed };
         let FromTheBase { preserved: generated, relation_subjects: subjects } = ask_the_base(&asks, &tok, &records, &mut on_progress)?;
         let preserved = match &self.preserve {
             Some(path) => read_preserved(path, &tok)?,
