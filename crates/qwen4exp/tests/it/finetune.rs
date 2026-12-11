@@ -16,8 +16,18 @@
 //! - a direct edit through the trainer's LoRA build (the SDK's and the served `edit` job's path) raises its target;
 //! - a full fine-tune of the generic fit loop lowers the loss, and the file it saves, exported as a release, opens as a
 //!   base and serves the trained function within the BF16 rounding of the release.
+//!
+//! Each run trains where the registered trainer places it: on the device the test selects when it runs the device
+//! trainer's kernels (`-- --device gpuN --backend cuda`), on the host otherwise, and the tests check that placement.
+//! On a device, two more hold the device build to the host's:
+//!
+//! - through the generic model interface (separate forward and backward, two micro-batches accumulated under one loss
+//!   denominator, per-position weights), the device's loss, per-token log-probabilities and every trained tensor's
+//!   gradient equal the host's, for LoRA and for a full fine-tune, and so does the loss after one AdamW step;
+//! - two LoRA steps of the registered trainer's fit loop on the device end on the host run's adapter.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpu_core::select::Dtype;
 use model::finetune::{AdapterLineage, CausalLmFit, ChatTrainer, LoraRequest, ModelFit};
@@ -26,7 +36,8 @@ use model::ops::TierPolicy;
 use model::{Batch, FitControl, FitOpts, FitReport, Model, IGNORE};
 use modelopt::edit::batch::Shape;
 use modelopt::edit::{Association, EditRequest, Kind, MomentSource, Probe, Settings};
-use qwen4exp::train::finetune::{open_base, read_adapter, Qwen4Train, Qwen4Trainer};
+use qwen4exp::train::finetune::{open_base, read_adapter, Qwen4Train, Qwen4Trainer, TrainConfig};
+use qwen4exp::train::{Adapter, LoraTargets};
 use qwen4exp::Qwen4Config;
 
 const GOLDEN: &str = "golden/qwen4exp/tiny";
@@ -118,6 +129,22 @@ fn lora_run(release: &Path, prepared: &Path, steps: u32, seed: u64, state: Optio
     Qwen4Trainer::train_lora(release, &lora(&policy), &o, &mut fit).unwrap_or_else(|e| panic!("{e}"))
 }
 
+fn pipes() -> &'static [(&'static str, &'static str)] {
+    static PIPES: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
+    PIPES.get_or_init(qwen4exp::train::device::pipelines)
+}
+
+/// The test's device when it runs the device trainer's kernels (QSA's sparse attention needs workgroup reductions).
+fn trainer_device() -> Option<gpu_core::Gpu> {
+    let g = gpu_core::testgpu::dev(pipes());
+    g.caps().workgroup_reductions.then_some(g)
+}
+
+/// A run trains on the selected device when that runs the trainer's kernels, else on the host.
+fn assert_placed(m: &Qwen4Train<'_>) {
+    assert_eq!(m.is_on_device(), trainer_device().is_some(), "the run trains where the registered trainer places it");
+}
+
 fn rel_l2(got: &[f32], want: &[f32]) -> f64 {
     let (d, w) = got.iter().zip(want).fold((0f64, 0f64), |(d, w), (&a, &b)| (d + (f64::from(a) - f64::from(b)).powi(2), w + f64::from(b).powi(2)));
     (d / w).sqrt()
@@ -136,6 +163,7 @@ fn a_lora_run_lowers_the_loss_and_its_adapter_folds_into_a_release_that_serves_i
     let seed = data::rng::random_seed();
     let (report, trained) = lora_run(&release, &prepared, 30, seed, None, None);
     assert_eq!(report.steps_completed, 30);
+    assert_placed(&trained);
     let policy = TierPolicy::uniform(Dtype::F32);
     let (_, base) = Qwen4Trainer::train_lora(&release, &lora(&policy), &opts(1, seed), &mut Build).unwrap();
     let (before, after) = (loss_of(&base, &rows), loss_of(&trained, &rows));
@@ -188,6 +216,7 @@ fn a_stopped_lora_run_resumes_to_the_adapter_of_the_run_that_was_not_stopped() {
     let (first, _) = lora_run(&release, &prepared, 6, seed, Some(&state), Some(3));
     assert!(first.interrupted && first.steps_completed == 3, "{first:?}");
     let (second, resumed) = lora_run(&release, &prepared, 6, seed, Some(&state), None);
+    assert_placed(&resumed);
     assert_eq!((second.resumed_at, second.steps_completed), (Some(3), 6), "{second:?}");
     let bits = |m: &Qwen4Train<'static>| m.adapter_tensors().unwrap().into_iter().map(|(n, _, v)| (n, v.iter().map(|x| x.to_bits()).collect::<Vec<_>>())).collect::<Vec<_>>();
     assert!(bits(&resumed) == bits(&whole), "the resumed run ends on the uninterrupted run's adapter");
@@ -251,6 +280,7 @@ fn a_full_fine_tune_lowers_the_loss_and_is_exported_as_a_release_that_serves_it(
     let trained_file = dir.0.join("trained.safetensors");
     let mut fit = CausalLmFit { dir: &prepared, opts: &o, out: Some(&trained_file), control: Some(FitControl::default()) };
     let (report, trained) = model::finetune::fit_full_with::<Qwen4Trainer>(&release, &o, model::finetune::OptimizerState::Device, &trained_file, &mut fit).unwrap_or_else(|e| panic!("{e}"));
+    assert_placed(&trained);
     let (_, base) = Qwen4Trainer::train_full(&release, &o, model::finetune::OptimizerState::Device, &mut Build).unwrap();
     let (before, after) = (loss_of(&base, &rows), loss_of(&trained, &rows));
     println!("full fine-tune, fixed batch loss: {before:.4} -> {after:.4} ({} steps)", report.steps_completed);
@@ -264,4 +294,124 @@ fn a_full_fine_tune_lowers_the_loss_and_is_exported_as_a_release_that_serves_it(
     let err = rel_l2(&reopened.logits_all(probe).unwrap(), &trained.logits_all(probe).unwrap());
     println!("exported release vs trained: rel L2 {err:.2e}");
     assert!(err < 2e-2, "the exported release serves the trained function within its BF16 rounding: rel L2 {err:.3e}");
+}
+
+/// One micro-batch of `rows` records: the reply half scored, each scored position weighted by a draw from `seed`.
+fn weighted_batch(rows: &[Vec<u32>], seed: u64) -> (Vec<u32>, Vec<u32>, Vec<f32>) {
+    let mut rng = data::rng::Lcg::new(seed);
+    let tokens: Vec<u32> = rows.concat();
+    let targets: Vec<u32> = rows.iter().flat_map(|ids| (0..SEQ).map(|p| if p + 1 < SEQ && p + 1 >= SEQ / 2 { ids[p + 1] } else { IGNORE })).collect();
+    let weights = targets.iter().map(|&t| if t == IGNORE { 0.0 } else { 0.5 + rng.unit() }).collect();
+    (tokens, targets, weights)
+}
+
+/// A LoRA build over every default site and the head with nonzero factors (a fresh adapter's `B = 0` zeroes `dA`).
+fn nonzero_lora(cfg: &TrainConfig, params: &qwen4exp::train::Params<f32>, table: &Rc<dyn qwen4exp::weights::Weights>, rows: usize) -> Qwen4Train<'static> {
+    let host = HostLoraCfg { rank: RANK as usize, alpha: ALPHA, seed: 3 };
+    let targets = LoraTargets { experts: false, head: true };
+    let mut rng = data::rng::Lcg::new(17);
+    let tensors = Adapter::new(&cfg.model.text, targets, host).to_tensors().into_iter().map(|(n, s, v)| (n, (s, v.iter().map(|_| rng.scaled(0.05)).collect()))).collect();
+    let adapter = Adapter::from_tensors(&cfg.model.text, targets, host, &tensors).unwrap();
+    let leaves = qwen4exp::train::lora::sites(&cfg.model.text, targets).into_iter().map(|s| s.leaf.to_string()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let cfg = TrainConfig { lora: Some(model::adapter::device::LoraCfg::new(RANK, ALPHA, leaves)), ..cfg.clone() };
+    Qwen4Train::lora(cfg, params.clone(), Rc::clone(table), rows, adapter).unwrap()
+}
+
+#[brain_testutil::test]
+fn the_device_build_trains_what_the_host_build_trains_through_the_model_interface() {
+    let Some(gpu) = trainer_device() else {
+        return brain_testutil::skip_unavailable("the device trainer's sparse attention runs workgroup-barrier kernels, which this backend does not");
+    };
+    let dir = Scratch::new("interface");
+    let release = dir.0.join("release");
+    std::fs::create_dir_all(&release).unwrap();
+    let Some(_) = tiny_release(&release) else { return };
+    let (cfg, params, table) = open_base(&release, SEQ as u32).unwrap();
+    let vocab = cfg.model.text.vocab_size;
+    let micro = [records(51, 2, vocab), records(52, 2, vocab)];
+    let batches: Vec<_> = micro.iter().zip([61, 62]).map(|(rows, seed)| weighted_batch(rows, seed)).collect();
+    let denominator = batches.iter().map(|(_, t, _)| t.iter().filter(|&&t| t != IGNORE).count()).sum::<usize>() as f32;
+    type Build<'b> = Box<dyn Fn() -> Qwen4Train<'static> + 'b>;
+    let builds: [(&str, Build); 2] = [
+        ("LoRA", Box::new(|| nonzero_lora(&cfg, &params, &table, 2))),
+        ("full fine-tune", Box::new(|| Qwen4Train::full(cfg.clone(), params.clone(), Rc::clone(&table), 2, Default::default()).unwrap())),
+    ];
+    for (what, build) in builds {
+        let host = build();
+        let device = build().on_device(gpu.share()).unwrap();
+        // two micro-batches accumulated, the loss of each over the pair's scored positions
+        let run = |m: &mut Qwen4Train<'static>| -> (Vec<f32>, Vec<Vec<f32>>) {
+            m.zero_grads();
+            let mut losses = Vec::new();
+            let mut logprobs = Vec::new();
+            for (tokens, targets, weights) in &batches {
+                m.set_batch(Batch::LmWeighted { tokens, targets, weights });
+                let objectives = m.token_objectives_mut().unwrap();
+                objectives.set_loss_denominator(denominator);
+                losses.push(m.forward());
+                logprobs.push(m.token_objectives().unwrap().batch_token_logprobs());
+                m.backward();
+            }
+            (losses, logprobs)
+        };
+        let (mut host, mut device) = (host, device);
+        let ((host_losses, host_lp), (dev_losses, dev_lp)) = (run(&mut host), run(&mut device));
+        let loss_err = host_losses.iter().zip(&dev_losses).map(|(h, d)| f64::from((h - d).abs() / h.abs())).fold(0f64, f64::max);
+        let lp_err = host_lp.iter().zip(&dev_lp).flat_map(|(h, d)| h.iter().zip(d).map(|(a, b)| f64::from((a - b).abs()))).fold(0f64, f64::max);
+        let (mut worst, mut worst_name) = (0f64, String::new());
+        let names = host.param_names();
+        for name in &names {
+            let e = rel_l2(&device.read_grad(name), &host.read_grad(name));
+            if e > worst {
+                (worst, worst_name) = (e, name.clone());
+            }
+        }
+        let after = |m: &mut Qwen4Train<'static>| {
+            m.adamw_step(1, 2e-3, 0.0, model::Adam::default(), None, 1.0);
+            let (tokens, targets, weights) = &batches[0];
+            m.set_batch(Batch::LmWeighted { tokens, targets, weights });
+            m.forward()
+        };
+        let (host_after, dev_after) = (after(&mut host), after(&mut device));
+        let after_err = f64::from((host_after - dev_after).abs() / host_after.abs());
+        println!(
+            "{what} through the model interface ({}): losses {dev_losses:?} vs {host_losses:?} (rel {loss_err:.2e}); log-probabilities max abs {lp_err:.2e}; {} gradients, worst rel L2 {worst:.2e} ({worst_name}); after one AdamW step {dev_after:.6} vs {host_after:.6} (rel {after_err:.2e})",
+            gpu_core::backend_name(),
+            names.len()
+        );
+        assert!(device.is_on_device() && !host.is_on_device());
+        assert!(loss_err < 1e-5, "{what}: device losses {dev_losses:?}, host {host_losses:?}");
+        assert!(lp_err < 1e-4, "{what}: per-token log-probabilities differ by {lp_err:.3e}");
+        assert!(worst < 2e-4, "{what}: {worst_name}'s accumulated gradient is rel L2 {worst:.3e} from the host's");
+        assert!(after_err < 1e-4, "{what}: after one step device {dev_after}, host {host_after}");
+    }
+}
+
+#[brain_testutil::test]
+fn a_lora_run_of_the_registered_trainer_on_the_device_ends_on_the_host_runs_adapter() {
+    if trainer_device().is_none() {
+        return brain_testutil::skip_unavailable("the device trainer's sparse attention runs workgroup-barrier kernels, which this backend does not");
+    }
+    let dir = Scratch::new("placement");
+    let release = dir.0.join("release");
+    std::fs::create_dir_all(&release).unwrap();
+    let Some(cfg) = tiny_release(&release) else { return };
+    let rows = records(71, 2, cfg.text.vocab_size);
+    let prepared = dir.0.join("prepared");
+    prepare(&prepared, &rows, cfg.text.vocab_size);
+    let seed = 73;
+    let (device_report, device) = lora_run(&release, &prepared, 2, seed, None, None);
+    let (host_report, host) = gpu_core::with_backend(gpu_core::Backend::Cpu, || lora_run(&release, &prepared, 2, seed, None, None));
+    assert!(device.is_on_device() && !host.is_on_device(), "one run on the device, one on the host");
+    let (h, d) = (host.adapter_tensors().unwrap(), device.adapter_tensors().unwrap());
+    let flat = |t: &[(String, Vec<usize>, Vec<f32>)]| t.iter().flat_map(|(_, _, v)| v.iter().copied()).collect::<Vec<f32>>();
+    assert_eq!(h.iter().map(|(n, s, _)| (n, s)).collect::<Vec<_>>(), d.iter().map(|(n, s, _)| (n, s)).collect::<Vec<_>>(), "the same factors");
+    let err = rel_l2(&flat(&d), &flat(&h));
+    let loss = |r: &FitReport| r.final_loss.unwrap_or(f32::NAN);
+    println!("registered trainer, two LoRA steps: device loss {:.6} -> {:.6}, host {:.6} -> {:.6}; adapter rel L2 {err:.2e}", device_report.initial_loss, loss(&device_report), host_report.initial_loss, loss(&host_report));
+    assert!((device_report.initial_loss - host_report.initial_loss).abs() < 1e-5 * host_report.initial_loss.abs(), "the first step's loss");
+    assert!((loss(&device_report) - loss(&host_report)).abs() < 1e-5 * loss(&host_report).abs(), "the second step's loss");
+    // AdamW moves a coordinate by about the learning rate whatever its gradient's size, so the few factor entries
+    // whose gradient is at the rounding level of the two paths' sums may step either way: the bound is theirs.
+    assert!(err < 1e-3, "the device run's adapter is rel L2 {err:.3e} from the host run's");
 }

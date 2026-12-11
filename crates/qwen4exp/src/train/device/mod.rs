@@ -212,7 +212,7 @@ pub struct DeviceTrainer<'a> {
     pub(crate) ops: Ops,
     pub(crate) text: TextConfig,
     pub(crate) slots: Slots,
-    table: &'a dyn Weights,
+    table: Box<dyn Weights + 'a>,
     ps: ParamStore,
     /// `[n, k]` of every two-dimensional parameter (a vector is `[1, len]`).
     shapes: HashMap<String, (u32, u32)>,
@@ -227,13 +227,43 @@ pub struct DeviceTrainer<'a> {
     saved: SavedPolicy,
     stream: Option<StreamedStore>,
     t: u32,
+    /// The latest [`Self::forward_rows`]'s pass, held for [`Self::backward`].
+    pending: Option<Pending>,
+}
+
+/// One sequence as the device trains it: its tokens, the target of each position ([`model::IGNORE`] where the
+/// position is not scored) and each position's loss weight.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub tokens: Vec<u32>,
+    pub targets: Vec<u32>,
+    pub weights: Vec<f32>,
+}
+
+impl Row {
+    /// Next-token prediction over `ex`: position `t` predicts token `t + 1` at the example's weight (1 without
+    /// weights), the last position nothing.
+    fn next_token(ex: &Example) -> Row {
+        let n = ex.tokens.len();
+        let weights: Vec<f32> = (0..n).map(|t| if t + 1 < n { ex.weights.as_ref().map_or(1.0, |w| w[t]) } else { 0.0 }).collect();
+        let targets = (0..n).map(|t| if weights[t] != 0.0 { ex.tokens[t + 1] } else { IGNORE }).collect();
+        Row { tokens: ex.tokens.clone(), targets, weights }
+    }
 }
 
 /// One sequence's forward state at a layer boundary, as the batch moves through the layers together.
-struct Seq<'e> {
-    ex: &'e Example,
+struct Seq {
+    row: Row,
     tokens: DeviceBuffer,
     rows: u32,
+}
+
+/// A batch after its forward and head, held until its backward runs.
+struct Pending {
+    seqs: Vec<Seq>,
+    stack: Stack,
+    heads: Vec<Head>,
+    routes: Vec<Vec<LayerRoute>>,
 }
 
 /// What one sublayer stack's forward keeps for the backward, per sequence.
@@ -290,23 +320,23 @@ type Forwarded = (Vec<DeviceBuffer>, Stack, Vec<Vec<LayerRoute>>);
 impl<'a> DeviceTrainer<'a> {
     /// A full fine-tune of `model` from `params` (the stored convention, [`crate::train::load`]) on `gpu` (holding
     /// [`pipelines`]), every tensor `cfg.targets` names trained with the device AdamW.
-    pub fn full(gpu: Gpu, model: &Qwen4Config, params: &Params<f32>, table: &'a dyn Weights, cfg: FullConfig) -> Result<DeviceTrainer<'a>, String> {
+    pub fn full(gpu: Gpu, model: &Qwen4Config, params: &Params<f32>, table: impl Weights + 'a, cfg: FullConfig) -> Result<DeviceTrainer<'a>, String> {
         let trainable = crate::train::full_trainable(model, cfg.targets)?;
-        Self::build(gpu, model, params, table, trainable, Vec::new(), Tuning::Full(cfg))
+        Self::build(gpu, model, params, Box::new(table), trainable, Vec::new(), Tuning::Full(cfg))
     }
 
     /// LoRA over the frozen `params`: the adapter's tensors (named by `model::adapter`, a down factor `[rank, in]` and
     /// an up factor `[out, rank]` per site, as [`crate::train::Adapter::to_tensors`] writes them) are the only trained
     /// parameters, each site adding `scale * B A`. Routed-expert sites are refused (the grouped expert pass reads
     /// its weights unadapted).
-    pub fn lora(gpu: Gpu, model: &Qwen4Config, params: &Params<f32>, table: &'a dyn Weights, adapter: &[(String, Vec<usize>, Vec<f32>)], scale: f32, lr: f32) -> Result<DeviceTrainer<'a>, String> {
-        Self::build(gpu, model, params, table, BTreeSet::new(), adapter.to_vec(), Tuning::Lora { lr, adam: Adam::default() }).map(|mut t| {
+    pub fn lora(gpu: Gpu, model: &Qwen4Config, params: &Params<f32>, table: impl Weights + 'a, adapter: &[(String, Vec<usize>, Vec<f32>)], scale: f32, lr: f32) -> Result<DeviceTrainer<'a>, String> {
+        Self::build(gpu, model, params, Box::new(table), BTreeSet::new(), adapter.to_vec(), Tuning::Lora { lr, adam: Adam::default() }).map(|mut t| {
             t.lora.values_mut().for_each(|s| s.scale = scale);
             t
         })
     }
 
-    fn build(gpu: Gpu, model: &Qwen4Config, params: &Params<f32>, table: &'a dyn Weights, trainable: BTreeSet<String>, adapter: Vec<(String, Vec<usize>, Vec<f32>)>, tuning: Tuning) -> Result<DeviceTrainer<'a>, String> {
+    fn build(gpu: Gpu, model: &Qwen4Config, params: &Params<f32>, table: Box<dyn Weights + 'a>, trainable: BTreeSet<String>, adapter: Vec<(String, Vec<usize>, Vec<f32>)>, tuning: Tuning) -> Result<DeviceTrainer<'a>, String> {
         let text = model.text.clone();
         let held = crate::train::params::held_params(model)?;
         let mut shapes = HashMap::new();
@@ -374,7 +404,7 @@ impl<'a> DeviceTrainer<'a> {
             Tuning::Full(c) => c.saved,
             Tuning::Lora { .. } => SavedPolicy::Keep,
         };
-        Ok(DeviceTrainer { g: gpu, ops, text, slots, table, ps, shapes, zero_centred, trainable: trained, lora, indexer, ones, optim, tuning, saved, stream: None, t: 0 })
+        Ok(DeviceTrainer { g: gpu, ops, text, slots, table, ps, shapes, zero_centred, trainable: trained, lora, indexer, ones, optim, tuning, saved, stream: None, t: 0, pending: None })
     }
 
     /// The tensors the run trains (the adapter's factors under LoRA).
@@ -657,7 +687,7 @@ impl<'a> DeviceTrainer<'a> {
         let rows = seq.rows;
         let (ple, x) = match text.ple.layers.iter().position(|&l| l == layer) {
             Some(index) => {
-                let (out, acts) = ple::forward(self, layer, index, &seq.ex.tokens, x)?;
+                let (out, acts) = ple::forward(self, layer, index, &seq.row.tokens, x)?;
                 (Some(acts), out)
             }
             None => (None, x.clone()),
@@ -726,29 +756,26 @@ impl<'a> DeviceTrainer<'a> {
         x
     }
 
-    /// The head of `seq` over its final streams: the weighted cross-entropy sum and the logits' gradient scaled by
-    /// `1 / total_weight`.
-    fn head_fwd(&self, seq: &Seq, x: &DeviceBuffer, total_weight: f64) -> (f64, Head) {
+    /// The head of `seq` over its final streams: the weighted cross-entropy sum, each position's cross-entropy (0 where
+    /// it is not scored) and the logits' gradient scaled by `1 / denom`.
+    fn head_fwd(&self, seq: &Seq, x: &DeviceBuffer, denom: f64) -> (f64, Vec<f32>, Head) {
         let (rows, vocab) = (seq.rows, self.text.vocab_size as u32);
         let read = self.residual_fwd("hyper_connection_mixer", x, rows, false);
         let mut s = Vec::new();
         let logits = self.lin(&mut s, self.head_name(), &read.read, rows);
-        let n = rows as usize;
-        let weights: Vec<f64> = (0..n).map(|t| if t + 1 < n { seq.ex.weights.as_ref().map_or(1.0, |w| f64::from(w[t])) } else { 0.0 }).collect();
-        let targets: Vec<u32> = (0..n).map(|t| if weights[t] != 0.0 { seq.ex.tokens[t + 1] } else { IGNORE }).collect();
         let tgt = self.g.storage(rows as u64);
-        self.g.write(&tgt, &targets);
+        self.g.write(&tgt, &seq.row.targets);
         let (stats, ce, raw) = (self.g.storage(2 * rows as u64), self.g.storage(rows as u64), self.g.storage(u64::from(rows) * u64::from(vocab)));
         s.push(self.g.step(self.slots.ce_stats, &[&logits, &tgt, &stats], &[rows, vocab, IGNORE], rows));
         s.push(self.g.step(self.slots.ce_value, &[&logits, &tgt, &ce], &[rows, vocab, IGNORE], rows));
-        s.push(self.g.step(self.slots.ce_grad, &[&logits, &tgt, &stats, &raw], &[rows, vocab, IGNORE, f(total_weight as f32)], rows * vocab));
-        let wbuf = self.g.storage_init("qwen4exp_train_ce_weights", &weights.iter().map(|&w| w as f32).collect::<Vec<_>>());
+        s.push(self.g.step(self.slots.ce_grad, &[&logits, &tgt, &stats, &raw], &[rows, vocab, IGNORE, f(denom as f32)], rows * vocab));
+        let wbuf = self.g.storage_init("qwen4exp_train_ce_weights", &seq.row.weights);
         let dlogits = self.g.storage(u64::from(rows) * u64::from(vocab));
         s.push(self.g.step(self.slots.scale_row, &[&raw, &wbuf, &dlogits], &[rows * vocab, vocab], rows * vocab));
         self.g.submit(&[], &s);
-        let ce = self.g.read(&ce, n);
-        let sum = ce.iter().zip(&weights).map(|(&c, &w)| w * f64::from(c)).sum::<f64>();
-        (sum, Head { read, dlogits })
+        let ce = self.g.read(&ce, rows as usize);
+        let sum = ce.iter().zip(&seq.row.weights).zip(&seq.row.targets).filter(|(_, &t)| t != IGNORE).map(|((&c, &w), _)| f64::from(w) * f64::from(c)).sum::<f64>();
+        (sum, ce, Head { read, dlogits })
     }
 
     fn head_bwd(&self, seq: &Seq, head: &Head) -> DeviceBuffer {
@@ -774,19 +801,16 @@ impl<'a> DeviceTrainer<'a> {
 
     // ---- a step -----------------------------------------------------------------------------------------------
 
-    fn sequences<'e>(&self, batch: &'e [Example]) -> Result<(Vec<Seq<'e>>, f64), String> {
+    /// `batch` as next-token rows, and the sum of their prediction weights (the loss denominator).
+    fn example_rows(&self, batch: &[Example]) -> Result<(Vec<Row>, f64), String> {
         if batch.is_empty() {
             return Err("qwen4exp device trainer: an empty batch".into());
         }
-        let vocab = self.text.vocab_size;
         let mut total = 0f64;
-        let mut seqs = Vec::with_capacity(batch.len());
+        let mut rows = Vec::with_capacity(batch.len());
         for ex in batch {
             if ex.tokens.len() < 2 {
                 return Err(format!("qwen4exp device trainer: a sequence of {} tokens has nothing to predict", ex.tokens.len()));
-            }
-            if let Some(t) = ex.tokens.iter().find(|&&t| t as usize >= vocab) {
-                return Err(format!("qwen4exp device trainer: token id {t} is outside the {vocab}-token vocabulary"));
             }
             match &ex.weights {
                 Some(w) if w.len() != ex.tokens.len() - 1 => return Err(format!("qwen4exp device trainer: {} weights for {} predictions", w.len(), ex.tokens.len() - 1)),
@@ -794,14 +818,34 @@ impl<'a> DeviceTrainer<'a> {
                 Some(w) => total += w.iter().map(|&v| f64::from(v)).sum::<f64>(),
                 None => total += (ex.tokens.len() - 1) as f64,
             }
-            let tokens = self.g.storage(ex.tokens.len() as u64);
-            self.g.write(&tokens, &ex.tokens);
-            seqs.push(Seq { ex, tokens, rows: ex.tokens.len() as u32 });
+            rows.push(Row::next_token(ex));
         }
         if total <= 0.0 {
             return Err("qwen4exp device trainer: every prediction of the batch is masked".into());
         }
-        Ok((seqs, total))
+        Ok((rows, total))
+    }
+
+    /// `rows` validated against the vocabulary and uploaded.
+    fn sequences(&self, rows: Vec<Row>) -> Result<Vec<Seq>, String> {
+        let vocab = self.text.vocab_size;
+        rows.into_iter()
+            .map(|row| {
+                let n = row.tokens.len();
+                if n == 0 || row.targets.len() != n || row.weights.len() != n {
+                    return Err(format!("qwen4exp device trainer: a row of {n} tokens with {} targets and {} weights", row.targets.len(), row.weights.len()));
+                }
+                if let Some(t) = row.tokens.iter().chain(row.targets.iter().filter(|&&t| t != IGNORE)).find(|&&t| t as usize >= vocab) {
+                    return Err(format!("qwen4exp device trainer: token id {t} is outside the {vocab}-token vocabulary"));
+                }
+                if row.weights.iter().any(|v| !v.is_finite() || *v < 0.0) {
+                    return Err("qwen4exp device trainer: a loss weight is negative or not finite".into());
+                }
+                let tokens = self.g.storage(n as u64);
+                self.g.write(&tokens, &row.tokens);
+                Ok(Seq { row, tokens, rows: n as u32 })
+            })
+            .collect()
     }
 
     /// The forward of every layer over the batch, layer by layer, loading each layer of a streamed build first.
@@ -835,32 +879,50 @@ impl<'a> DeviceTrainer<'a> {
     /// `replay`'s per-sequence routes when given. Not for a layer-streamed build, whose gradients live only inside its
     /// update ([`Self::step`]).
     pub fn gradients(&mut self, batch: &[Example], replay: Option<&[Routes]>) -> Result<DeviceStep, String> {
-        if self.stream.is_some() {
-            return Err("qwen4exp device trainer: a layer-streamed build takes its gradients inside its step".into());
-        }
+        self.unstreamed("takes its gradients inside its step")?;
         self.ps.zero_grads(&self.g);
-        let (seqs, total) = self.sequences(batch)?;
+        let (rows, total) = self.example_rows(batch)?;
+        let seqs = self.sequences(rows)?;
         if replay.is_some_and(|r| r.len() != seqs.len()) {
             return Err("qwen4exp device trainer: one replayed route set per sequence".into());
         }
-        let (loss, pass) = self.prepare(&seqs, total, replay)?;
+        let (loss, _, pending) = self.prepare(seqs, total, replay)?;
+        let held_layers = pending.stack.held_caches();
+        let routes = pending.routes();
+        self.run_backward(&pending)?;
+        Ok(DeviceStep { loss, routes, held_layers })
+    }
+
+    /// The forward and the head of a step (the loss and each sequence's per-position cross-entropy); the backward is
+    /// the returned pass.
+    fn prepare(&self, seqs: Vec<Seq>, denom: f64, replay: Option<&[Routes]>) -> Result<(f64, Vec<Vec<f32>>, Pending), String> {
+        let (xs, stack, routes) = self.forward(&seqs, replay)?;
+        let mut loss = 0f64;
+        let mut heads = Vec::with_capacity(seqs.len());
+        let mut ces = Vec::with_capacity(seqs.len());
+        for (seq, x) in seqs.iter().zip(&xs) {
+            let (sum, ce, head) = self.head_fwd(seq, x, denom);
+            loss += sum / denom;
+            heads.push(head);
+            ces.push(ce);
+        }
+        Ok((loss, ces, Pending { seqs, stack, heads, routes }))
+    }
+
+    /// The backward of `pending`, every trained gradient added into the store.
+    fn run_backward(&self, pending: &Pending) -> Result<(), String> {
+        let pass = Backward { t: self, p: pending, failure: RefCell::new(None), index: Cell::new(0) };
         pass.submit_hooked(&self.g, &mut |_| {});
         pass.finish()?;
         self.g.flush();
-        Ok(DeviceStep { loss, routes: pass.routes(), held_layers: pass.stack.held_caches() })
+        Ok(())
     }
 
-    /// The forward and the head of a step; the backward is the returned pass.
-    fn prepare<'p>(&'p self, seqs: &'p [Seq<'p>], total: f64, replay: Option<&[Routes]>) -> Result<(f64, Backward<'p, 'a>), String> {
-        let (xs, stack, routes) = self.forward(seqs, replay)?;
-        let mut loss = 0f64;
-        let mut heads = Vec::with_capacity(seqs.len());
-        for (seq, x) in seqs.iter().zip(&xs) {
-            let (sum, head) = self.head_fwd(seq, x, total);
-            loss += sum / total;
-            heads.push(head);
+    fn unstreamed(&self, what: &str) -> Result<(), String> {
+        match self.stream {
+            Some(_) => Err(format!("qwen4exp device trainer: a layer-streamed build {what}")),
+            None => Ok(()),
         }
-        Ok((loss, Backward { t: self, seqs, stack, heads, routes, failure: RefCell::new(None), index: Cell::new(0) }))
     }
 
     /// One optimizer step on `batch`; returns the loss before it. A full fine-tune steps every trained tensor with the
@@ -873,8 +935,10 @@ impl<'a> DeviceTrainer<'a> {
         self.t += 1;
         if let Some(stream) = &self.stream {
             self.ps.zero_grads(&self.g);
-            let (seqs, total) = self.sequences(batch)?;
-            let (loss, pass) = self.prepare(&seqs, total, None)?;
+            let (rows, total) = self.example_rows(batch)?;
+            let seqs = self.sequences(rows)?;
+            let (loss, _, pending) = self.prepare(seqs, total, None)?;
+            let pass = Backward { t: self, p: &pending, failure: RefCell::new(None), index: Cell::new(0) };
             let args = model::resident_ft::StepArgs { step: self.t, lr, wd, adam, clip, extra_scale: 1.0 };
             // A window runs the backward inside the update, layer by layer; every layer held runs it first.
             if !stream.is_layer_streamed() {
@@ -895,11 +959,109 @@ impl<'a> DeviceTrainer<'a> {
 
     /// The batch's loss under the current parameters (a forward and the head, no backward).
     pub fn loss(&mut self, batch: &[Example]) -> Result<f64, String> {
-        let (seqs, total) = self.sequences(batch)?;
+        let (rows, total) = self.example_rows(batch)?;
+        let seqs = self.sequences(rows)?;
         let saved = std::mem::replace(&mut self.saved, SavedPolicy::Recompute);
-        let result = self.prepare(&seqs, total, None).map(|(loss, _)| loss);
+        let result = self.prepare(seqs, total, None).map(|(loss, _, _)| loss);
         self.saved = saved;
         result
+    }
+
+    // ---- the generic model interface (`model::Model`, through `crate::train::finetune`) -----------------------
+
+    /// The forward of `rows` with the loss divided by `denom`, its pass held for [`Self::backward`] (under the
+    /// saved-activation policy): the loss and each row's per-position log-probability of its target (0 where the
+    /// position is not scored). An empty batch holds nothing and has loss 0.
+    pub fn forward_rows(&mut self, rows: Vec<Row>, denom: f64) -> Result<(f64, Vec<Vec<f32>>), String> {
+        self.unstreamed("runs its backward inside its update")?;
+        self.pending = None;
+        if rows.is_empty() {
+            return Ok((0.0, Vec::new()));
+        }
+        if !(denom.is_finite() && denom > 0.0) {
+            return Err(format!("qwen4exp device trainer: a loss denominator of {denom}"));
+        }
+        let seqs = self.sequences(rows)?;
+        let (loss, ces, pending) = self.prepare(seqs, denom, None)?;
+        let logprobs = pending.seqs.iter().zip(ces).map(|(seq, ce)| ce.iter().zip(&seq.row.targets).map(|(&c, &t)| if t == IGNORE { 0.0 } else { -c }).collect()).collect();
+        self.pending = Some(pending);
+        Ok((loss, logprobs))
+    }
+
+    /// The backward of the latest [`Self::forward_rows`], its gradients added to the ones already accumulated. A
+    /// second call without a forward between them is refused.
+    pub fn backward(&mut self) -> Result<(), String> {
+        let pending = self.pending.take().ok_or("qwen4exp device trainer: a backward without a forward before it")?;
+        self.run_backward(&pending)
+    }
+
+    /// Zero every trained gradient.
+    pub fn zero_grads(&self) {
+        self.ps.zero_grads(&self.g);
+    }
+
+    /// One AdamW update of every trained parameter at step `t` from the accumulated gradients, multiplied by
+    /// `extra_scale` and clipped to the global norm `clip` when given.
+    pub fn adamw_step(&mut self, t: u32, lr: f32, wd: f32, adam: Adam, clip: Option<f32>, extra_scale: f32) -> Result<(), String> {
+        self.unstreamed("updates inside its backward")?;
+        self.pending = None;
+        self.t = t;
+        self.optim.step(&self.g, &self.ps, t, lr, wd, adam, clip, extra_scale);
+        Ok(())
+    }
+
+    /// The global gradient norm the latest clipped [`Self::adamw_step`] measured.
+    pub fn last_grad_norm(&self) -> Option<f32> {
+        self.optim.last_grad_norm(&self.g, &self.ps)
+    }
+
+    /// The logits `[tokens.len(), vocab]` of `tokens` under the current parameters.
+    pub fn logits(&mut self, tokens: &[u32]) -> Result<Vec<f32>, String> {
+        let n = tokens.len();
+        let row = Row { tokens: tokens.to_vec(), targets: vec![IGNORE; n], weights: vec![0.0; n] };
+        let seqs = self.sequences(vec![row])?;
+        let saved = std::mem::replace(&mut self.saved, SavedPolicy::Recompute);
+        let forwarded = self.forward(&seqs, None);
+        self.saved = saved;
+        let (xs, _, _) = forwarded?;
+        let read = self.residual_fwd("hyper_connection_mixer", &xs[0], n as u32, false);
+        let mut s = Vec::new();
+        let logits = self.lin(&mut s, self.head_name(), &read.read, n as u32);
+        self.g.submit(&[], &s);
+        Ok(self.g.read(&logits, n * self.text.vocab_size))
+    }
+
+    /// Replace the value of parameter `name` (trained or frozen).
+    pub fn write_weight(&mut self, name: &str, data: &[f32]) -> Result<(), String> {
+        self.unstreamed("holds its layers off the device")?;
+        self.check(name)?;
+        if data.len() != self.ps.numel(name) {
+            return Err(format!("qwen4exp device trainer: {} values for {name} of {}", data.len(), self.ps.numel(name)));
+        }
+        self.g.write_f32(self.ps.w(name), data);
+        Ok(())
+    }
+
+    /// Replace the accumulated gradient of trained parameter `name`.
+    pub fn write_grad(&self, name: &str, data: &[f32]) -> Result<(), String> {
+        if !self.trainable.contains(name) || data.len() != self.ps.numel(name) {
+            return Err(format!("qwen4exp device trainer: {} gradient values for {name}, which is not a trained parameter of that size", data.len()));
+        }
+        self.ps.write_grad(&self.g, name, data);
+        Ok(())
+    }
+
+    /// The AdamW moments of trained parameter `name`.
+    pub fn read_moments(&self, name: &str) -> Option<(Vec<f32>, Vec<f32>)> {
+        self.trainable.contains(name).then(|| optim::read_moments(&self.g, &self.ps, name)).flatten()
+    }
+
+    /// Restore the AdamW moments of trained parameter `name`.
+    pub fn write_moments(&self, name: &str, m: &[f32], v: &[f32]) -> Result<(), String> {
+        if !self.trainable.contains(name) {
+            return Err(format!("qwen4exp device trainer: {name} is not trained"));
+        }
+        optim::write_moments(&self.g, &self.ps, name, m, v)
     }
 }
 
@@ -921,21 +1083,20 @@ impl LayerRoute {
 /// finishes its update), the embedding last.
 struct Backward<'p, 'a> {
     t: &'p DeviceTrainer<'a>,
-    seqs: &'p [Seq<'p>],
-    stack: Stack,
-    heads: Vec<Head>,
-    routes: Vec<Vec<LayerRoute>>,
+    p: &'p Pending,
     failure: RefCell<Option<String>>,
     index: Cell<usize>,
+}
+
+impl Pending {
+    fn routes(&self) -> Vec<Routes> {
+        self.routes.iter().map(|layers| Routes { experts: layers.iter().map(|l| l.experts.clone()).collect(), selections: layers.iter().map(|l| l.selection.clone()).collect() }).collect()
+    }
 }
 
 impl Backward<'_, '_> {
     fn finish(&self) -> Result<(), String> {
         self.failure.borrow_mut().take().map_or(Ok(()), Err)
-    }
-
-    fn routes(&self) -> Vec<Routes> {
-        self.routes.iter().map(|layers| Routes { experts: layers.iter().map(|l| l.experts.clone()).collect(), selections: layers.iter().map(|l| l.selection.clone()).collect() }).collect()
     }
 
     fn fail(&self, e: String) {
@@ -957,12 +1118,12 @@ impl Backward<'_, '_> {
 
 impl LayeredPass for Backward<'_, '_> {
     fn submit_hooked(&self, _gpu: &Gpu, edge: &mut dyn FnMut(SegmentEdge)) {
-        let t = self.t;
-        let mut dx: Vec<DeviceBuffer> = self.seqs.iter().zip(&self.heads).map(|(seq, head)| t.head_bwd(seq, head)).collect();
+        let (t, p) = (self.t, self.p);
+        let mut dx: Vec<DeviceBuffer> = p.seqs.iter().zip(&p.heads).map(|(seq, head)| t.head_bwd(seq, head)).collect();
         // The layer whose `Before` edge was reported by a rebuild (a recomputing stack rebuilds before it visits).
         let announced = Cell::new(None);
         let edge = RefCell::new(edge);
-        self.stack.rev_for_each(
+        p.stack.rev_for_each(
             |layer, inputs| {
                 if self.failure.borrow().is_some() {
                     return None;
@@ -970,9 +1131,9 @@ impl LayeredPass for Backward<'_, '_> {
                 self.edge_before(*edge.borrow_mut(), layer);
                 announced.set(Some(layer));
                 let mut rebuilt = Vec::with_capacity(inputs.len());
-                for (i, (seq, x)) in self.seqs.iter().zip(inputs).enumerate() {
+                for (i, (seq, x)) in p.seqs.iter().zip(inputs).enumerate() {
                     let mut route = LayerRoute::default();
-                    match t.layer_fwd(layer, seq, x, Some(&self.routes[i][layer]), &mut route) {
+                    match t.layer_fwd(layer, seq, x, Some(&p.routes[i][layer]), &mut route) {
                         Ok((_, a)) => rebuilt.push(a),
                         Err(e) => {
                             self.fail(e);
@@ -993,7 +1154,7 @@ impl LayeredPass for Backward<'_, '_> {
                     self.fail(format!("qwen4exp device trainer: layer {layer} was not rebuilt"));
                     return;
                 };
-                for (i, (seq, a)) in self.seqs.iter().zip(acts).enumerate() {
+                for (i, (seq, a)) in p.seqs.iter().zip(acts).enumerate() {
                     match t.layer_bwd(layer, seq, a, &dx[i]) {
                         Ok(g) => dx[i] = g,
                         Err(e) => {
@@ -1006,7 +1167,7 @@ impl LayeredPass for Backward<'_, '_> {
             },
         );
         if self.failure.borrow().is_none() {
-            for (seq, d) in self.seqs.iter().zip(&dx) {
+            for (seq, d) in p.seqs.iter().zip(&dx) {
                 t.embed_bwd(seq, d);
             }
         }

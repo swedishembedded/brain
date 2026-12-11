@@ -5,7 +5,8 @@
 // decoders then you can procure our services by sending an email to info@swedishembedded.com.
 
 //! Training the Qwen4 text decoder: LoRA and full fine-tuning on the host, one implementation generic over the float
-//! type (porting rule 8: `f64` is the finite-difference oracle `crates/gradcheck` differentiates, `f32` the trainer).
+//! type (porting rule 8: `f64` is the finite-difference oracle `crates/gradcheck` differentiates, `f32` the trainer),
+//! and the same math as kernels on a device ([`device`]).
 //!
 //! - [`net`]: the decoder as a differentiable function of its named parameters ([`Net`]): forward, weighted
 //!   next-token cross-entropy, backward, under the saved-activation policy (`model::saved`).
@@ -13,6 +14,8 @@
 //!   parameter set served back as [`crate::weights::Weights`] to the serving forward.
 //! - [`lora`]: the adapter sites (`model::adapter`), the adapter's effective weights, step, export and fold.
 //! - [`full`]: full fine-tuning with AdamW (`adamw::NamedMoments`).
+//! - [`device`]: LoRA and full fine-tuning on a device, the host trainer's math as kernels (layer streaming too).
+//! - [`finetune`]: the decoder as a `model::Model` and `model::finetune::ChatTrainer`, on the host or the device.
 //! - [`synthetic`]: a decoder small enough to differentiate numerically in `f64`, with every part of the real one.
 //!
 //! The sublayers (`gdn`, `qsa`, `moe`, `ple`) hold the layer math and its backward; the gated residual is
@@ -20,6 +23,7 @@
 //! selection) are made by the forward or replayed from a record ([`Routes`]) and carry no gradient; the QSA indexer
 //! and the PLE tables are never trained, and the tables are read row by row, never densified.
 
+pub mod device;
 pub mod export;
 pub mod finetune;
 pub mod full;

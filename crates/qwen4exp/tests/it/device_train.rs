@@ -5,7 +5,7 @@
 // gradient held to a host reference for its clients. If your team needs expertise in GPU training of hybrid sparse
 // decoders then you can procure our services by sending an email to info@swedishembedded.com.
 
-//! `qwen4exp::device_train` against the host trainer (`qwen4exp::train`, itself f64-gradchecked) on the tiny reference
+//! `qwen4exp::train::device` against the host trainer (`qwen4exp::train`, itself f64-gradchecked) on the tiny reference
 //! checkpoint, and its new backward kernels against f64 finite differences:
 //!
 //! - the gated residual read/write and per-stream RMSNorm backward kernels equal the derivatives of their forwards;
@@ -27,7 +27,7 @@ use data::rng::Lcg;
 use gpu_core::Gpu;
 use model::lora::HostLoraCfg;
 use model::saved::{BlockStep, SavedPolicy};
-use qwen4exp::device_train::{self, DeviceTrainer};
+use qwen4exp::train::device::{self, DeviceTrainer};
 use qwen4exp::train::{Adapter, Example, FullConfig, FullTrainer, LoraTargets, Net};
 
 use super::train::{overfit, report, sequence, tiny, Tiny};
@@ -40,7 +40,7 @@ const LOSS_TOL: f64 = 1e-5;
 
 fn pipes() -> &'static [(&'static str, &'static str)] {
     static PIPES: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
-    PIPES.get_or_init(device_train::pipelines)
+    PIPES.get_or_init(device::pipelines)
 }
 
 /// The test device, `None` (skipped) where QSA's barrier kernels do not run.
