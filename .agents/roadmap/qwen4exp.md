@@ -14,7 +14,7 @@ config equals the real BF16 and FP8 headers name for name, dtype and shape (fixt
 derived PLE buffers equal the stored ones, and both real headers open through the importer. The text decoder runs on
 CPU (`model.rs`, `layer.rs`) and matches the tiny goldens end to end; the same forward runs with every stage a kernel
 on one device (`device.rs`, CPU backend, CUDA and Vulkan); the GGUF text model (`gguf`) is served as stored; the MTP
-head is not started; vision (images and video) runs on the CPU (`vision`). Facts established from the official checkpoint and reference implementation:
+head runs on the host (`mtp`) with speculative decode over it; vision (images and video) runs on the CPU (`vision`). Facts established from the official checkpoint and reference implementation:
 
 - 40 layers: 30 Gated DeltaNet and 10 Qwen Sparse Attention (QSA) layers
   (QSA at layers 3, 7, ..., 39); 256 routed experts (top-8) plus one gated shared
@@ -129,9 +129,34 @@ head is not started; vision (images and video) runs on the CPU (`vision`). Facts
   gate is a sigmoid in the release config, not Qwen3.5's SiLU.
 - MTP is a full hybrid block (own 256-expert MoE, two gated residuals, QSA with
   indexer, `fc_hidden`/`fc_embedding`), about 1.9B parameters, with no
-  Transformers reference (the reference drops `mtp.*`). The llama.cpp MTP
-  artifact is its oracle. The MTP weights were updated after the first release;
-  reference manifests pin repository revisions.
+  Transformers reference (the reference drops `mtp.*`). The authority is llama.cpp's `graph_mtp` and its `draft-mtp`
+  driver. The MTP weights were updated after the first release; reference manifests pin repository revisions.
+  - Math (`qwen4exp::mtp::head`): `h` is the target's four-stream residual after its last layer, BEFORE its final
+    mixer; `n = pre_fc_norm_hidden(h)` is ONE RMS over all `hc * hidden` values (not per stream), `e =
+    pre_fc_norm_embedding(embed(x))`, stream `k` is `fc_embedding(e) + fc_hidden(n_k)`, then a normal QSA decoder block
+    (no PLE), the head's own mixer read and the shared `lm_head`. Both input norms are zero-centred (`1 + w`): the
+    converter stores them applied, and the plain gain misses the oracle by relative L2 1.3. Rotary base is the target's
+    (llama.cpp has no separate one; the release's `mtp.rope_theta` equals it, and a config where it differs is refused).
+  - Positions: the pair `(h_{p-1}, x_p)` runs at MTP position `p`, position 0 pairs with zero streams; every prompt
+    and verified row is run through the head too (catch-up), so its own QSA cache holds one row per target position.
+    A chained draft step feeds the block's output streams back as `h`.
+  - The block runs through `Layers::forward` as decoder layer `num_hidden_layers` over a weight view that maps
+    `blocks.<n>.*` to `mtp.blocks.0.*` (no second layer implementation). Against the composed oracle
+    (`tools/goldens/qwen4exp_dump_mtp.py`: the reference's own RMSNorm, decoder layer and gated residual in
+    `graph_mtp`'s order, random MTP weights on the tiny goldens; 66-row catch-up, two cached decode steps, one chained
+    draft, one 69-row uncached run) every tap is within relative L2 1.8e-6 on the CPU backend and 1.3e-6 on CUDA
+    (P40), logits 2.4e-7. The oracle's limits: it composes llama.cpp's reading of the release and is not checked
+    against trained weights.
+  - GGUF (`mtp::GgufMtpSource`, opened with the text file's config: the MTP file has no PLE metadata): the block at
+    `blk.<num_hidden_layers>`, `nextn.eh_proj` read as two column views of its rows (no fp32 copy), `nextn.{enorm,
+    hnorm, hc_head_*}` as the canonical `mtp.*` names, the file's `token_embd`/`output` as `tok`/`lm_head`; two-way
+    coverage against the release header fixture. A written tiny file reads back bit-exact, and with `eh_proj` in
+    Q8_0 the head's logits are within relative L2 5.1e-3 of the oracle.
+  - Speculative decode (`mtp::Speculative`): greedy chained drafts, one target forward over `[next, drafts]`,
+    acceptance by `model::serve::verify_proposals`; a rejection restores a checkpoint of the target state (GDN state
+    and window read back, QSA caches and PLE windows cloned) and replays the kept rows. On the tiny models (random head,
+    exact proposals, proposals wrong from the third token) 20 tokens equal plain greedy decode token for token, and the
+    final GDN, QSA and PLE state equals the plain decode's, on the CPU backend and CUDA.
 - The official "Q4_K" GGUF is mixed precision (PLE table IQ4_NL, experts Q4_K, gated-residual weights BF16 or Q8_0,
   other projections Q8_0, norms and routers F32); the stored encoding is served (`qwen4exp::gguf::GgufSource`, over
   `MmapGguf`, which opens any part of a split file). Facts about the files, measured against the BF16 checkpoint:
@@ -156,6 +181,23 @@ head is not started; vision (images and video) runs on the CPU (`vision`). Facts
   two 35B-A3B repositories are public; Transformers also defines dense `qwen4`
   and `qwen4_exp` types, which are different models. The registry row lists only
   `Qwen4MoeForConditionalGeneration`, `Qwen4MoeForCausalLM` and `qwen4_moe`.
+- Training (`qwen4exp::train`): LoRA and full fine-tuning on the host, one implementation generic over the float type
+  (porting rule 8). The backward covers the token embedding, PLE (gradient through the engram gate and the dilated
+  convolution into the streams; the table is read by row and never densified; projections, norms and convolution
+  frozen unless `FullTargets::ple`), both gated residuals (`model::gated_residual`), GDN with the sigmoid gate (token by
+  token, the state after every token kept), QSA given its selection (`model::lsa::attend`; the indexer has no gradient
+  and stays frozen), the MoE (router through the renormalised top-k and the softmax, `qwen35moe`'s policy; selection
+  replayable, `Routes`), the shared expert and its gate, the read-only mixer and the head; weighted next-token CE;
+  layers under `model::saved::BlockStack` (recompute equals keep bit for bit). Evidence: `gradcheck::check_qwen4exp`
+  (synthetic three-layer model with every part, f64, 114 tensors max rel 2.6e-7, 683 shared entries max rel 8.7e-8);
+  every one of the tiny checkpoint's 289 tensors in f64 (worst rel 7.9e-6); trainer logits equal `Qwen4Model`'s on
+  the tiny checkpoint (rel L2 3.8e-7 CPU, 4.3e-7 with the serving kernels on CUDA). LoRA (`model::adapter` sites: QSA
+  q/k/v/o, the five GDN projections, the shared expert, opt-in routed experts per expert and the head) starts as an
+  exact no-op, leaves the base untouched and overfits one 24-token sequence to 9.9e-4 in 257 steps and four 20-token
+  sequences in 267 (rank 8, lr 8e-3). The head must be adapted for a near-zero loss: the final read is RMS-normalised,
+  so a frozen random head bounds the logit margin (without it the loss stalls near 2.4). A folded adapter
+  (`Adapter::fold`, `ServedWeights`) runs in `Qwen4Model` at rel L2 4.6e-7 to the trained one. A full fine-tune
+  (AdamW lr 4e-3) overfits four 20-token sequences to 1.0e-3 in 168 steps, moving exactly the trainable tensors.
 - The tokenizer reuses `data::qwen_tokenizer::QwenBpe`. New is the chat
   encoding: user text is encoded with special-token matching off, the reasoning
   effort system line (`off|low|high|xhigh`), `preserve_thinking`, reply parsing.
@@ -168,20 +210,23 @@ head is not started; vision (images and video) runs on the CPU (`vision`). Facts
   fit in host memory: the reference dump upcasts one layer at a time with the PLE
   shards memory-mapped, and llama.cpp on the same GGUF is the second oracle.
 - Native FP8 execution (Pascal has none; FP8 goes through dequantizing kernels).
+- On request: the MTP head on real weights against llama.cpp (`draft-mtp` acceptance and the head's logits on a fixed
+  prompt), which needs the MTP GGUF (about 1 to 4 GB) and the text GGUF (about 33 GB).
 - NPU execution: export is implemented to the depth of the other MoE families;
   a device run is outstanding.
 
 ## Not started
 
-- GGUF: the MTP head file (mapping; `eh_proj` is `[fc_embedding | fc_hidden]` joined along the columns, so its halves are
-  not element ranges), a resident that serves the text file, and the end-to-end gate (greedy continuation of a fixed
+- GGUF: a resident that serves the text file, and the end-to-end gate (greedy continuation of a fixed
   prompt on the real Q4_K files, about 33 GB; real tensors have been checked against the BF16 checkpoint in Python only).
 - Import follow-ups: the gated attention's `q_proj` keeps its stored head-interleaved query/gate layout (a split is
-  not one contiguous slice, and `gqa_mixer` reads it so); the MTP head's `pre_fc_norm_*` gains have no reference, so
-  whether they are zero-centred is settled against the llama.cpp MTP artifact; the FP8 PLE scale convention
+  not one contiguous slice, and `gqa_mixer` reads it so); the FP8 PLE scale convention
   (`value = code * weight_scale`, measured on one row against the BF16 table) is not yet a test on real weights.
 - Chat encoding and reply parsing.
-- The MTP head (the next item: a full hybrid block, oracle the llama.cpp MTP artifact), then vision.
+- MTP on the device and in serving: the head on `Ops`/the device path, a device verify that keeps the GDN state after
+  every row (`model::gdn_verify` needs native sigmoid-gate variants) instead of the host path's checkpoint and replay,
+  QSA cache truncation in place of the clone, and the hooks of the scheduler's speculation interface
+  (`spec_max_draft`, `forward_batched_verify`, `commit_verified`, `draft`) once a qwen4exp paged decoder exists.
 - The device forward at the release's size: f32-resident weights do not fit a card (35B parameters), so the linears
   and expert banks need the stored tiers (`Ops` weights from the source's encoding, `GroupedBank::Stored`) or layer
   streaming; then real-slice parity on the device. Native GDN kernels with the sigmoid gate (decode is on the portable
@@ -192,7 +237,12 @@ head is not started; vision (images and video) runs on the CPU (`vision`). Facts
   residency and cost-aware scheduling, speculative decode. Multi-GPU paged
   serving is shared work tracked in `qwen35moe.md` and is proven on an existing
   model first.
-- LoRA and full fine-tuning with single- and batch-overfit validation; model
-  editing seams over the four residual streams.
+- Training follow-ups: a device trainer (the host one holds the model in f32 and keeps every GDN state; the real size
+  needs the device kernels' backward for the gated residual, QSA and PLE, then a cuda==cpu step-parity test and the
+  layer-streamed full fine-tune through the shared streaming trainer); a QLoRA-style frozen base in its stored encoding
+  (the trainer decodes the base to f32 at load); routed-expert adapters stored as stacked banks
+  (`model::adapter::sites::ExpertSite`) for an adapter bank to serve them; the `model::finetune::ChatTrainer`
+  registration (SDK, CLI, DPO/GRPO/distillation reuse the shared trainers once it exists; `Example::weights` is the
+  per-token weight they need); model editing seams over the four residual streams.
 - Dense Qwen4 as a config variant, once weights are published.
 - Optimization pass, after correctness is established.
