@@ -28,7 +28,11 @@ impl<'a> FoldedSource<'a> {
     /// expert pair is refused by name ([`read_adapter`]): a streamed base's expert banks stay in their stored
     /// encoding, beside which such an adapter is served, not folded.
     pub fn open(base: Box<dyn checkpoint::TensorSource + 'a>, adapter_path: &str) -> std::io::Result<FoldedSource<'a>> {
-        let adapter = read_adapter(adapter_path)?;
+        Self::new(base, read_adapter(adapter_path)?, adapter_path)
+    }
+
+    /// [`Self::open`] over an adapter already read ([`read_adapter`]); `adapter_path` names it in an error.
+    pub fn new(base: Box<dyn checkpoint::TensorSource + 'a>, adapter: DeviceAdapter, adapter_path: &str) -> std::io::Result<FoldedSource<'a>> {
         for site in &adapter.sites {
             let (out, inn) = site.dims(adapter.rank);
             match base.numel(&site.base) {
@@ -101,6 +105,18 @@ impl checkpoint::TensorSource for FoldedSource<'_> {
 
     fn raw_words(&self, name: &str) -> Option<&[u32]> {
         if self.site(name).is_some() || self.replaced(name).is_some() { None } else { self.base.raw_words(name) }
+    }
+
+    fn with_tensor_u32_chunks(&self, name: &str, max_elems: usize, f: &mut dyn FnMut(u64, &[u32])) -> bool {
+        if self.site(name).is_some() || self.replaced(name).is_some() { false } else { self.base.with_tensor_u32_chunks(name, max_elems, f) }
+    }
+
+    fn raw_blocks(&self, name: &str) -> Option<(checkpoint::gguf::BlockLayout, std::borrow::Cow<'_, [u8]>)> {
+        if self.site(name).is_some() || self.replaced(name).is_some() { None } else { self.base.raw_blocks(name) }
+    }
+
+    fn raw_block_layout(&self, name: &str) -> Option<checkpoint::gguf::BlockLayout> {
+        if self.site(name).is_some() || self.replaced(name).is_some() { None } else { self.base.raw_block_layout(name) }
     }
 
     fn numel(&self, name: &str) -> Option<usize> {

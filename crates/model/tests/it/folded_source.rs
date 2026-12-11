@@ -62,3 +62,31 @@ fn a_folded_source_serves_the_fold_of_the_base_one_tensor_at_a_time() {
     assert!(err.to_string().contains("holds 20 values"), "{err}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Over a block-quantized base (a GGUF), every tensor the adapter leaves alone keeps its stored blocks, so a device
+/// loads it as stored; the folded linear lends none, its values being no longer the stored ones.
+#[brain_testutil::test]
+fn a_folded_source_lends_the_stored_blocks_of_every_untouched_tensor() {
+    use checkpoint::gguf::GgmlType;
+    let dir = std::env::temp_dir().join(format!("brain-folded-source-blocks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("adapter.safetensors");
+    write_adapter(&path, 2, 4.0, vec![1.0, 2.0, -1.0, 0.5, -0.5, 2.0], vec![1.0, 0.0, 0.0, 1.0, 2.0, -1.0, -3.0, 0.5]);
+    const OTHER: &str = "blocks.0.mlp.up.weight";
+    let other: Vec<f32> = (0..64).map(|i| (i as f32 - 32.0) * 0.01).collect();
+    let tensors = [
+        checkpoint::gguf_write::TensorOut { name: LEAF.to_string(), shape: vec![3, 4], ty: GgmlType::F32.id(), data: (0..12).flat_map(|i| (i as f32 * 0.1).to_le_bytes()).collect() },
+        checkpoint::gguf_write::TensorOut { name: OTHER.to_string(), shape: vec![32, 2], ty: GgmlType::Q8_0.id(), data: checkpoint::quant::quantize(GgmlType::Q8_0.id(), &other).unwrap() },
+    ];
+    let file = dir.join("base.gguf");
+    checkpoint::gguf_write::write(file.to_str().unwrap(), &[], &tensors, 32).unwrap();
+    let base = checkpoint::gguf::MmapGguf::open(file.to_str().unwrap()).unwrap();
+    let stored = base.raw_blocks(OTHER).expect("the base lends its Q8_0 blocks");
+    let (layout, bytes) = (stored.0, stored.1.to_vec());
+    let folded = FoldedSource::open(Box::new(base), path.to_str().unwrap()).expect("the adapter fits the base");
+    let lent = folded.raw_blocks(OTHER).expect("an untouched tensor keeps its stored blocks");
+    assert_eq!((lent.0.ty, lent.1.as_ref()), (layout.ty, bytes.as_slice()));
+    assert_eq!(folded.raw_block_layout(OTHER).map(|l| l.ty), Some(GgmlType::Q8_0));
+    assert!(folded.raw_blocks(LEAF).is_none() && folded.raw_block_layout(LEAF).is_none(), "the folded linear lends no stored bytes");
+    std::fs::remove_dir_all(&dir).ok();
+}
