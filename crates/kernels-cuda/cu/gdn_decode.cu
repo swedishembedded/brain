@@ -16,7 +16,8 @@
 //   4. the delta-rule state update per value head
 //        S *= exp(g);  kv = k^T S;  delta = beta * (v - kv);  S += k (x) delta
 //        out = (1/sqrt(dk)) * q^T S
-//   5. gated RMSNorm per value head: rmsnorm(out) * silu(z)
+//   5. gated RMSNorm per value head: rmsnorm(out) * gate(z), the gate SiLU or
+//      sigmoid (params[7]: 0 SiLU, 1 sigmoid; the decode, pool and verify entries)
 //
 // It replaces nineteen kernels (causal_conv1d_step, silu, three concat_split,
 // two l2norm_scale, sigmoid, gdn_decay_gate, two kv_expand, gdn_state_decay,
@@ -24,7 +25,7 @@
 // runs 48 times, and produces what that chain produces to the last bit.
 //
 //   params : u32 [nkh, nvh, group, l2_eps (f32 bits), rms_eps (f32 bits),
-//                 q_scale (f32 bits, 1/sqrt(dk)), rows, 0]   nvh = nkh * group
+//                 q_scale (f32 bits, 1/sqrt(dk)), rows, gate]   nvh = nkh * group, gate 0 SiLU / 1 sigmoid
 //   mixed  : [rows, conv_dim] f32   in_proj_qkv output, q | k | v, per token
 //   conv_w : [conv_dim, 4] f32      depthwise filter taps
 //   hist   : [conv_dim, 3] f32      the conv window (RW; shifted by every step)
@@ -94,7 +95,7 @@
 // the single-sequence kernel's, bit for bit. params index 6 is `b` there, not a
 // step count: the batch rows are different sequences, never consecutive steps.
 //
-//   params : u32 [nkh, nvh, group, l2_eps, rms_eps, q_scale, b, 0]
+//   params : u32 [nkh, nvh, group, l2_eps, rms_eps, q_scale, b, gate]
 //   mixed  : [b, conv_dim]    bproj, aproj : [b, nvh]    z, gated : [b, nvh * 128]
 //   hist   : [pool, conv_dim, 3]    state : [pool, nvh, 128, 128]  (pools, RW)
 //   rows   : [b] u32                the pool row of each batch row
@@ -114,7 +115,7 @@
 // `brain_gdn_commit_pool` then copies the snapshot of the last accepted row
 // back over the pool row of each sequence that rejected something.
 //
-//   params : u32 [nkh, nvh, group, l2_eps, rms_eps, q_scale, b, 0]
+//   params : u32 [nkh, nvh, group, l2_eps, rms_eps, q_scale, b, gate]
 //   mixed  : [n, conv_dim]    bproj, aproj : [n, nvh]    z, gated : [n, nvh * 128]
 //            where n = sum(counts) and sequence bi owns rows offs[bi] .. +counts[bi]
 //   rows   : [b] u32   pool row of each sequence
@@ -138,6 +139,11 @@
 
 __device__ __forceinline__ float brain_silu(float v) {
     return __fdiv_rn(v, __fadd_rn(1.0f, expf(-v)));
+}
+
+// The WGSL `sigmoid` kernel's `1.0 / (1.0 + exp(-x))`, rounded as it is.
+__device__ __forceinline__ float brain_sigmoid(float v) {
+    return __fdiv_rn(1.0f, __fadd_rn(1.0f, expf(-v)));
 }
 
 // Sum of squares of 128 values, one thread's ascending walk - the reference's
@@ -212,6 +218,8 @@ __device__ __forceinline__ void brain_gdn_decode_body(const unsigned int* params
     const float l2_eps = __uint_as_float(params[3]);
     const float rms_eps = __uint_as_float(params[4]);
     const float q_scale = __uint_as_float(params[5]);
+    // The gated norm's gate: the chain's `silu` (0) or `sigmoid` (1) over z.
+    const bool sigmoid_gate = params[7] != 0u;
 
     const unsigned int t = threadIdx.x;
     const unsigned int slot = t / BRAIN_GDN_HD;       // which of this key head's value heads
@@ -413,7 +421,8 @@ __device__ __forceinline__ void brain_gdn_decode_body(const unsigned int* params
             if (static_cast<unsigned int>(r) < rows) {
                 const float zin = z[(unsigned long long)r * value_dim + (unsigned long long)vh * BRAIN_GDN_HD + j];
                 const float nrm = __fmul_rn(__fmul_rn(vo[r][slot][j], inv_rms[r][slot]), nw);
-                gated[(unsigned long long)r * value_dim + (unsigned long long)vh * BRAIN_GDN_HD + j] = __fmul_rn(nrm, brain_silu(zin));
+                const float gate = sigmoid_gate ? brain_sigmoid(zin) : brain_silu(zin);
+                gated[(unsigned long long)r * value_dim + (unsigned long long)vh * BRAIN_GDN_HD + j] = __fmul_rn(nrm, gate);
             }
         }
     }

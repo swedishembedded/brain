@@ -3924,6 +3924,8 @@ struct GdnDecodeChain {
     l2_eps: u32,
     rms_eps: u32,
     q_scale: u32,
+    /// The gated norm's gate kernel over z: `silu`, or `sigmoid` where the launch's params ask for it.
+    gate: &'static str,
 }
 
 impl GdnDecodeChain {
@@ -3934,7 +3936,7 @@ impl GdnDecodeChain {
 
     /// From a pooled launch's params `[nkh, nvh, group, l2_eps, rms_eps, q_scale, b, ..]`.
     fn pooled(params: &[u32]) -> Option<GdnDecodeChain> {
-        Some(GdnDecodeChain { nkh: *params.first()?, nvh: *params.get(1)?, l2_eps: *params.get(3)?, rms_eps: *params.get(4)?, q_scale: *params.get(5)?, b: *params.get(6)? })
+        Some(GdnDecodeChain { nkh: *params.first()?, nvh: *params.get(1)?, l2_eps: *params.get(3)?, rms_eps: *params.get(4)?, q_scale: *params.get(5)?, b: *params.get(6)?, gate: "silu" })
     }
 
     fn dims(&self) -> (u32, u32, u32) {
@@ -3981,7 +3983,7 @@ impl GdnDecodeChain {
             bmm("bmm_acc", hd, 1, crate::f(1.0)),
             bmm("bmm", 1, hd, self.q_scale),
             Self::d("rmsnorm", vec![hd, bh, self.rms_eps], bh),
-            Self::d("silu", vec![n], n),
+            Self::d(self.gate, vec![n], n),
             Self::d("mul", vec![n], n),
         ]
     }
@@ -4156,10 +4158,11 @@ impl Fused {
                 ])
             }
             // `rows` decode steps of one sequence: the chain of `model::gdn_mixer::gdn_mixer_decode_state_fwd` on its own
-            // buffers, once a step.
+            // buffers, once a step, with the gate params index 7 names.
             Fused::GdnDecode => {
                 let (nkh, nvh, l2_eps, rms_eps, q_scale, rows) = (*params.first()?, *params.get(1)?, *params.get(3)?, *params.get(4)?, *params.get(5)?, *params.get(6)?);
-                let step = GdnDecodeChain { nkh, nvh, b: 1, l2_eps, rms_eps, q_scale };
+                let gate = if *params.get(7)? == 0 { "silu" } else { "sigmoid" };
+                let step = GdnDecodeChain { nkh, nvh, b: 1, l2_eps, rms_eps, q_scale, gate };
                 Some((0..rows).flat_map(|_| step.conv().into_iter().chain(step.recurrence())).collect())
             }
             // One step of each of `b` sequences whose state and window are pool rows: the same chain with the rows
@@ -4176,7 +4179,7 @@ impl Fused {
             Fused::GdnConvPool | Fused::GdnConvPoolBf16 => {
                 let (nkh, nvh, b) = (*params.first()?, *params.get(1)?, *params.get(2)?);
                 // Only the conv's shape is read; the norms' epsilons and the scale belong to the recurrence.
-                Some(GdnDecodeChain { nkh, nvh, b, l2_eps: 0, rms_eps: 0, q_scale: 0 }.conv())
+                Some(GdnDecodeChain { nkh, nvh, b, l2_eps: 0, rms_eps: 0, q_scale: 0, gate: "silu" }.conv())
             }
             _ => None,
         }
@@ -4198,9 +4201,9 @@ impl Fused {
                 matches!(params, [k, rows, mode, _, stride, b_offset] if *rows >= 1 && *k >= 32 && k % 32 == 0 && *k <= 1024 * 18 && *mode <= 2 && u64::from(*b_offset) + u64::from(*k) <= u64::from(*stride))
             }
             // A block is one key head's `group` value heads, 128 threads each
-            // (3 is what one SM's registers hold at 128 live state words).
+            // (3 is what one SM's registers hold at 128 live state words); the gate is SiLU (0) or sigmoid (1).
             Fused::GdnDecode => {
-                matches!(params, [nkh, nvh, group, _, _, _, rows, _] if *nkh >= 1 && (1..=3).contains(group) && *nvh == nkh * group && (1..=8).contains(rows))
+                matches!(params, [nkh, nvh, group, _, _, _, rows, gate] if *nkh >= 1 && (1..=3).contains(group) && *nvh == nkh * group && (1..=8).contains(rows) && *gate <= 1)
             }
             Fused::GdnDecodePoolWide | Fused::GdnDecodePoolWideBf16 => {
                 matches!(params, [nkh, nvh, group, _, _, _, b, _] if *nkh >= 1 && (1..=2).contains(group) && *nvh == nkh * group && *b >= 1)

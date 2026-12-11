@@ -181,9 +181,14 @@ fn offers_gdn_streaming(g: &gpu_core::Gpu) -> bool {
 /// Run the chain and the fused kernel from identical inputs and compare every
 /// output bit.
 fn check(g: &Gpu, nkh: u32, group: u32, seed: u64) {
+    check_gate(g, nkh, group, seed, model::gdn_mixer::GdnOutputGate::Silu);
+}
+
+/// [`check`] with the gated norm's gate `out_gate`.
+fn check_gate(g: &Gpu, nkh: u32, group: u32, seed: u64, out_gate: model::gdn_mixer::GdnOutputGate) {
     let (dk, dv, kw) = (128u32, 128u32, 4u32);
     let nvh = nkh * group;
-    let shape = GdnMixerShape { gdn: GdnShape { b: 1, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu };
+    let shape = GdnMixerShape { gdn: GdnShape { b: 1, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6, out_gate };
     let (value_dim, conv_dim) = (shape.value_dim(), shape.conv_dim());
     let state_len = (nvh * dk * dv) as usize;
     let hist_len = (conv_dim * (kw - 1)) as usize;
@@ -212,7 +217,7 @@ fn check(g: &Gpu, nkh: u32, group: u32, seed: u64) {
         .expect("the fused GDN decode kernel was declined on a CUDA device");
     g.poll_wait();
 
-    let ctx = format!("nkh={nkh} group={group} seed={seed:#x}");
+    let ctx = format!("nkh={nkh} group={group} seed={seed:#x} gate={out_gate:?}");
     assert_eq!(bits(g.read(&gated_nat, value_dim as usize)), bits(g.read(&gated_ref, value_dim as usize)), "layer output differs: {ctx}");
     assert_eq!(bits(g.read(&s_nat, state_len)), bits(g.read(&s_ref, state_len)), "recurrent state differs: {ctx}");
     assert_eq!(bits(g.read(&h_nat, hist_len)), bits(g.read(&h_ref, hist_len)), "conv window differs: {ctx}");
@@ -252,6 +257,22 @@ fn the_fused_step_is_byte_identical_to_the_wgsl_chain() {
     for (nkh, group) in [(1u32, 1u32), (1, 2), (1, 3), (2, 1), (2, 2), (3, 3), (4, 3), (16, 3)] {
         for seed in [1u64, 0xdead_beef] {
             check(&g, nkh, group, seed ^ u64::from(nkh * 7 + group));
+        }
+    }
+}
+
+/// The sigmoid gate (Qwen4's `output_gate_type`) takes the same launch with the gate named in its params, and stays
+/// byte-identical to the chain's `sigmoid` kernel: the release's 16 key heads x 2 and the other block shapes.
+#[brain_testutil::test]
+fn the_fused_step_with_a_sigmoid_gate_is_byte_identical_to_the_wgsl_chain() {
+    let g = gpu_core::testgpu::dev(KERNELS);
+    if !offers_gdn(&g) {
+        brain_testutil::skip_unavailable("the GDN fused kernels need a CUDA device");
+        return;
+    }
+    for (nkh, group) in [(1u32, 1u32), (2, 3), (16, 2)] {
+        for seed in [3u64, 0x5eed_cafe] {
+            check_gate(&g, nkh, group, seed ^ u64::from(nkh * 7 + group), model::gdn_mixer::GdnOutputGate::Sigmoid);
         }
     }
 }
@@ -794,6 +815,67 @@ fn a_fused_decode_launch_is_priced_as_the_chain_it_replaces() {
             let own = chain(&GdnDecodeState::Streams(&[GdnStream { state: &st, hist: &hi }]));
             let single = gpu_core::Fused::GdnDecode.portable(&[nkh, nvh, group, params[3], params[4], params[5], 1, 0]).expect("the single-sequence decode states its chain");
             alike(&priced(&single), &own, "gdn_decode");
+            // The sigmoid gate (params index 7) is priced as the chain's `sigmoid`.
+            let sigmoid = GdnMixerShape { out_gate: model::gdn_mixer::GdnOutputGate::Sigmoid, ..shape };
+            let rec = gpu_core::cost::Recording::dry();
+            gdn_mixer_decode_state_fwd(&g, &ids(&g), &dec_ids(&g), &sigmoid, &w, &mixed, &bp, &ap, &z, &GdnDecodeState::Streams(&[GdnStream { state: &st, hist: &hi }]));
+            let own = rec.take();
+            let single = gpu_core::Fused::GdnDecode.portable(&[nkh, nvh, group, params[3], params[4], params[5], 1, 1]).expect("the sigmoid-gated decode states its chain");
+            alike(&priced(&single), &own, "gdn_decode, sigmoid gate");
         }
     }
+}
+
+/// One decode step of a Qwen4 GDN layer (16 key heads x 2 value heads, sigmoid gate) through the portable chain against
+/// the one-launch native kernel, each the best of 50 runs, bracketed by `poll_wait` (`--ignored --nocapture`).
+#[brain_testutil::test]
+#[ignore = "a measurement on a card; run explicitly with --ignored --nocapture"]
+fn measure_the_sigmoid_gated_decode_step_against_the_chain() {
+    let g = gpu_core::testgpu::dev(KERNELS);
+    if !offers_gdn(&g) {
+        brain_testutil::skip_unavailable("the GDN fused kernels need a CUDA device");
+        return;
+    }
+    let (dk, dv, kw, nkh, group) = (128u32, 128u32, 4u32, 16u32, 2u32);
+    let nvh = nkh * group;
+    let shape = GdnMixerShape { gdn: GdnShape { b: 1, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Sigmoid };
+    let (value_dim, conv_dim) = (shape.value_dim(), shape.conv_dim());
+    let mut r = Lcg::new(random_seed());
+    let conv_w = g.storage_init("conv_w", &rnd(&mut r, (conv_dim * kw) as usize, 0.5));
+    let a_log = g.storage_init("a_log", &rnd(&mut r, nvh as usize, 0.5));
+    let dt_bias = g.storage_init("dt_bias", &rnd(&mut r, nvh as usize, 0.5));
+    let norm_w = g.storage_init("norm_w", &rnd(&mut r, dv as usize, 0.5));
+    let ones = g.storage_init("ones", &vec![1.0f32; dk as usize]);
+    let w = GdnMixerWeights { conv1d_weight: &conv_w, a_log: &a_log, dt_bias: &dt_bias, norm_weight: &norm_w, ones_khd: &ones };
+    let mixed = g.storage_init("mixed", &rnd(&mut r, conv_dim as usize, 1.0));
+    let (bp, ap) = (g.storage_init("bp", &rnd(&mut r, nvh as usize, 1.0)), g.storage_init("ap", &rnd(&mut r, nvh as usize, 1.0)));
+    let z = g.storage_init("z", &rnd(&mut r, value_dim as usize, 1.0));
+    let state = g.storage_init("state", &rnd(&mut r, (nvh * dk * dv) as usize, 0.3));
+    let hist = g.storage_init("hist", &rnd(&mut r, (conv_dim * (kw - 1)) as usize, 0.3));
+    let stream = GdnStream { state: &state, hist: &hist };
+    let best = |run: &dyn Fn()| {
+        run();
+        g.poll_wait();
+        (0..50)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                run();
+                g.poll_wait();
+                t.elapsed().as_secs_f64() * 1e6
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let chain = best(&|| drop(gdn_mixer_decode_fwd(&g, &ids(&g), &dec_ids(&g), &shape, &w, &mixed, &bp, &ap, &z, std::slice::from_ref(&stream))));
+    let fused = best(&|| drop(gdn_mixer_decode_fused(&g, &shape, &w, &mixed, &bp, &ap, &z, &stream).expect("the fused decode serves the sigmoid gate")));
+    println!("gdn decode step, 16 key heads x 2, sigmoid gate: chain {chain:.1} us, fused {fused:.1} us ({:.1}x)", chain / fused);
+    // Four sequences: the chain's one batched step over their staged states against one fused launch each.
+    let b = 4u32;
+    let batched = GdnMixerShape { gdn: GdnShape { b, ..shape.gdn }, ..shape };
+    let mut wide = |n: u32| g.storage_init("x", &rnd(&mut r, (b * n) as usize, 1.0));
+    let (mixed4, bp4, ap4, z4) = (wide(conv_dim), wide(nvh), wide(nvh), wide(value_dim));
+    let states: Vec<_> = (0..b).map(|_| (g.storage_init("state", &rnd(&mut r, (nvh * dk * dv) as usize, 0.3)), g.storage_init("hist", &rnd(&mut r, (conv_dim * (kw - 1)) as usize, 0.3)))).collect();
+    let streams: Vec<GdnStream> = states.iter().map(|(state, hist)| GdnStream { state, hist }).collect();
+    let chain4 = best(&|| drop(gdn_mixer_decode_fwd(&g, &ids(&g), &dec_ids(&g), &batched, &w, &mixed4, &bp4, &ap4, &z4, &streams)));
+    let fused4 = best(&|| streams.iter().for_each(|s| drop(gdn_mixer_decode_fused(&g, &shape, &w, &mixed, &bp, &ap, &z, s))));
+    println!("gdn decode step, batch {b}: chain {chain4:.1} us, fused per sequence {fused4:.1} us ({:.1}x)", chain4 / fused4);
 }

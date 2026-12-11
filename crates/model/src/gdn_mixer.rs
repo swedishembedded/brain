@@ -235,9 +235,15 @@ impl GdnOutputGate {
 }
 
 impl GdnMixerShape {
-    /// Whether the native fused decode, verify and segment kernels serve this gate: their gated norm is SiLU-only.
+    /// Whether the native fused pooled, streaming, verify and segment kernels serve this gate: their gated norm is
+    /// SiLU-only. The one-sequence decode kernel (`gdn_decode`) takes either gate ([`Self::decode_gate_param`]).
     pub(crate) fn native_gate(&self) -> bool {
         self.out_gate == GdnOutputGate::Silu
+    }
+
+    /// The gate `gdn_decode`'s params name at index 7: 0 SiLU, 1 sigmoid.
+    fn decode_gate_param(&self) -> u32 {
+        u32::from(self.out_gate == GdnOutputGate::Sigmoid)
     }
 
     pub fn key_dim(&self) -> u32 {
@@ -1214,7 +1220,7 @@ pub fn gdn_mixer_decode_fused(
 /// a whole pass up front asks this and [`Gpu::has_fused`] before starting.
 fn rows_fused_shape_ok(shape: &GdnMixerShape) -> bool {
     let gdn = shape.gdn;
-    shape.native_gate() && gdn.b == 1 && gdn.dk == 128 && gdn.dv == 128 && shape.conv_kernel == 4 && shape.nkh != 0 && gdn.h.is_multiple_of(shape.nkh) && (1..=3).contains(&shape.group())
+    gdn.b == 1 && gdn.dk == 128 && gdn.dv == 128 && shape.conv_kernel == 4 && shape.nkh != 0 && gdn.h.is_multiple_of(shape.nkh) && (1..=3).contains(&shape.group())
 }
 
 /// Whether the chain's gated RMSNorm over `rows` rows of the layer's value heads is the cooperative `rmsnorm_rows`, whose
@@ -1257,7 +1263,7 @@ pub fn gdn_mixer_rows_fused(
         return None;
     }
     let gated = g.storage(rows as u64 * shape.value_dim() as u64);
-    let params = [shape.nkh, gdn.h, shape.group(), f(1e-6), f(shape.rms_eps), f(1.0f32 / (gdn.dk as f32).sqrt()), rows, 0];
+    let params = [shape.nkh, gdn.h, shape.group(), f(1e-6), f(shape.rms_eps), f(1.0f32 / (gdn.dk as f32).sqrt()), rows, shape.decode_gate_param()];
     let step = g.fused_step(
         gpu_core::Fused::GdnDecode,
         &[mixed_qkv, w.conv1d_weight, stream.hist, bproj, aproj, w.a_log, w.dt_bias, stream.state, z, w.norm_weight, &gated],

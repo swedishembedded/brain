@@ -8,17 +8,16 @@
 //! façade, `model::gdn_mixer`'s chunked convolution, delta rule and gated norm between them, the sequence's recurrent
 //! state and convolution window resident.
 //!
-//! The gated norm's gate is the configuration's (a sigmoid in the release). The native fused GDN kernels serve only
-//! the SiLU gate; `model::gdn_mixer` declines them for any other (`GdnMixerShape::native_gate`) and runs the portable
-//! kernel chain, so a sigmoid-gated layer is correct on every device without a model-side branch.
-//!
-//! A batch whose sequences each bring one row is one decode step over all of them (`gdn_mixer_decode_fwd`: the
-//! states gathered into one slab, one recurrent step, scattered back); any other batch runs each sequence's rows
-//! through the chunked forward in turn. The projections always run once over the whole batch.
+//! The gated norm's gate is the configuration's (a sigmoid in the release). A decoded row runs the one-sequence native
+//! decode kernel where the device offers it (`gdn_mixer_decode_fused`, which takes either gate and equals the portable
+//! chain bit for bit): one launch per sequence in place of the chain's nineteen. Elsewhere a batch whose sequences each
+//! bring one row is one decode step over all of them (`gdn_mixer_decode_fwd`: the states gathered into one slab, one
+//! recurrent step, scattered back); the native pooled and chunked kernels are SiLU-only, so the chunked forward of a
+//! prefill runs the portable chain, each sequence's rows in turn. The projections always run once over the whole batch.
 
 use gpu_core::{DeviceBuffer, Gpu};
 use model::gdn::{gdn_chunk_size, GdnShape};
-use model::gdn_mixer::{gdn_mixer_decode_fwd, gdn_mixer_stream_fwd, GdnMixerDecodeIds, GdnMixerIds, GdnMixerShape, GdnMixerWeights, GdnOutputGate, GdnStream};
+use model::gdn_mixer::{gdn_mixer_decode_fused, gdn_mixer_decode_fwd, gdn_mixer_stream_fwd, rows_fused_offered, GdnMixerDecodeIds, GdnMixerIds, GdnMixerShape, GdnMixerWeights, GdnOutputGate, GdnStream};
 use model::ops::Weight;
 
 use super::{Ctx, Span, Upload};
@@ -144,7 +143,8 @@ impl GdnLayer {
         c.g.submit(&[], &steps);
         let weights = GdnMixerWeights { conv1d_weight: &self.conv1d, a_log: &self.a_log, dt_bias: &self.dt_bias, norm_weight: &self.norm, ones_khd: &self.ones };
         let value_dim = self.shape(1, 1).value_dim();
-        let gated = if spans.iter().all(|s| s.rows == 1) {
+        let fused_decode = rows_fused_offered(&c.g, &self.shape(1, 1));
+        let gated = if spans.iter().all(|s| s.rows == 1) && !fused_decode {
             let streams: Vec<GdnStream> = states.iter().map(|s| GdnStream { state: &s.state, hist: &s.hist }).collect();
             gdn_mixer_decode_fwd(&c.g, &self.ids, &self.decode_ids, &self.shape(rows, 1), &weights, &qkv, &b, &a, &z, &streams)
         } else {
@@ -153,7 +153,8 @@ impl GdnLayer {
                 let part = |buf: &DeviceBuffer, width: u32| c.span_rows(buf, width, span, rows);
                 let (qkv, b, a, z) = (part(&qkv, conv_dim), part(&b, self.nvh), part(&a, self.nvh), part(&z, value_dim));
                 let stream = GdnStream { state: &s.state, hist: &s.hist };
-                gdn_mixer_stream_fwd(&c.g, &self.ids, &self.shape(1, span.rows), &weights, &qkv, &b, &a, &z, span.rows, false, Some(stream)).0
+                let fused = (span.rows == 1 && fused_decode).then(|| gdn_mixer_decode_fused(&c.g, &self.shape(1, 1), &weights, &qkv, &b, &a, &z, &stream)).flatten();
+                fused.unwrap_or_else(|| gdn_mixer_stream_fwd(&c.g, &self.ids, &self.shape(1, span.rows), &weights, &qkv, &b, &a, &z, span.rows, false, Some(stream)).0)
             };
             if let ([span], [s]) = (spans, states) {
                 chunk(*span, s)
