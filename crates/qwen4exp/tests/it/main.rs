@@ -19,6 +19,7 @@ mod model;
 mod ple;
 mod ple_layer;
 mod qsa;
+mod real_slice;
 mod support;
 
 brain_testutil::main!();

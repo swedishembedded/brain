@@ -76,6 +76,14 @@ started. Facts established from the official checkpoint and reference implementa
   segment kernels decline a sigmoid gate, so a device path needs native sigmoid variants or runs the portable chain.
   The reference's GDN convolution cache keeps the last `kernel` inputs per channel, the port the `kernel - 1` the
   next step reads.
+- Real-weight parity (`tests/it/real_slice.rs`): the first four layers (three GDN, the QSA layer at index 3, PLE on
+  index 1), the embedding and `lm_head` of `Qwen/Qwen4-35B-A3B` at the pinned revision, fetched by range request
+  (`tools/goldens/qwen4exp_dump_real_slice.py`, about 8.9 GB BF16 as stored; the 41 GB PLE table is a sparse shard file
+  holding only the 1432 rows the two prompts hash to, ids from the reference's own hash code) and run through the
+  importer and `Qwen4Model` against the official Transformers model in fp32, one layer materialised at a time
+  (`qwen4exp_dump_real.py`, 24- and 70-token prompts, the second with an end-of-text token inside). Every tap of every
+  layer, the mixer read and the logits agree within relative L2 3.1e-6 (cosine 1.0000000), hashed ids and expert indices
+  exactly. Prompts under about 2052 tokens never select in QSA, so selection stays covered by the tiny goldens only.
 - Reference goldens: `tools/goldens/qwen4exp_dump_reference.py` writes a tiny
   6-layer model in the release naming plus stage, decode and cache taps into
   `testdata/golden/qwen4exp/tiny/` for two QSA settings (ratio 2 and the real
@@ -121,8 +129,7 @@ started. Facts established from the official checkpoint and reference implementa
 - Chat encoding and reply parsing.
 - The MTP head (the next item: a full hybrid block, oracle the llama.cpp MTP artifact), then vision.
 - The forward on CUDA/Vulkan: projections, norms and gated residuals on the device, PLE projections and norms on the
-  device, QSA device kernels (group pooling), native GDN decode kernels with the sigmoid gate. Real-checkpoint parity
-  on a reduced real-weight slice.
+  device, QSA device kernels (group pooling), native GDN decode kernels with the sigmoid gate.
 - Serving state (recurrent state, compressed indexer cache, sparse KV),
   residency and cost-aware scheduling, speculative decode. Multi-GPU paged
   serving is shared work tracked in `qwen35moe.md` and is proven on an existing
