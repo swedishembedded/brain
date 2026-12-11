@@ -489,7 +489,12 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   Recompute equals keep bit for bit. One 16-token sequence overfits to 1.0e-3 in 90 steps (lr 4e-3, about 10 s on
   CUDA). Layer streaming (`DeviceTrainer::stream_layers`, `model::streamed::StreamedStore` over the store): a
   `weights=f32,window=1` run gives the losses and values of `weights=f32` bit for bit with and without a clip, the
-  plain device optimizer's losses within 1e-5, at 2.3 MB live against 10.6 MB.
+  plain device optimizer's losses within 1e-5, at 2.3 MB live against 10.6 MB. Run to run: two trainers built alike
+  (full fine-tune, LoRA, LoRA over the release-mix GGUF resident and streamed) give the same losses, gradients and
+  values bit for bit over three steps clipped below every gradient norm, on CUDA and Vulkan
+  (`two_device_trainers_built_alike_train_bit_for_bit_alike`); a registered-trainer run stopped and continued equals
+  the uninterrupted one bit for bit with the same clip, LoRA and full fine-tune (`finetune.rs`). The factors are
+  registered in the model's parameter order, since the clipped step reduces the gradient norm in the store's (#655).
 - LoRA on the whole official Q4_K GGUF (`tests/it/real_train.rs`, `--input qwen4exp-gguf=`; one P40, CUDA, the host
   loaded by other work): rank 16 (alpha 32) over the default sites through `Qwen4Trainer`, the release named as the
   model store keeps it (`gguf::text_model_in`: the directory's text model, not the MTP file; the vocabulary and chat
@@ -536,6 +541,22 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   3 1.34 / 1.29), and in another pair at step 4 only; the first step's loss is always equal. Open: find which kernel
   choice or reduction differs between runs (the measured candidate choice per device is one place a run can take
   another kernel); until then a real-release resume is held to the run-to-run spread, not to bits.
+- Adapters through the model store (`Qwen4Resident::with_adapter`, `serving::model_dir`): an adapter filed under its
+  base (`Store::adapter_weights_path`, `<repo>/adapters/<owner>/<name>/<tag>/`, which `brain models list-adapters` lists
+  for `qwen4exp`, a split-quant GGUF's adapters included) is served as a model of its own under its card id, the release
+  read through `train::Folded` (each adapted linear re-encoded at its stored tier as the device load streams it; no
+  base tensor is decoded on the host). It is its own instance, not an adapter slot: the engine has no per-row adapter
+  bank, so each adapter holds a copy of the weights on the cards, and the planner charges it the release's bytes plus
+  the factors on the host (80 MiB for the rank-16 adapter; 22.5 GiB of cards for the Q4_K release, equal to the base's).
+  Tiny release, CPU and CUDA (`serving/tests/qwen4exp_adapters.rs::a_trained_adapter_is_served_beside_its_base`):
+  120 steps at lr 1e-2 take the loss 6.405 to 2.409, the served adapter answers both training prompts exactly
+  ("Kostova.", "yr 1871!") where the base answers "[d" and "7s", and a second scan serves the base's same greedy
+  tokens. Real release, scan and pricing (`the_real_release_serves_its_adapter_through_the_store` with
+  `--input qwen4exp-gguf=` and `--input qwen4exp-adapter=`): the release and the 30-step adapter are both listed and the
+  adapter verifies against every linear it names in the release's own file. Open: one served request on the real
+  release with the adapter (the same test, run with `--device gpu0,gpu1 --backend cuda` on cards with about 22.5 GiB
+  free; the host tier cannot run its K-quant expert banks), which also bounds the host memory of the fold; adapters
+  sharing one copy of the weights in a batch (per-row adapter slots in `qwen4exp::serve`).
 - The tokenizer reuses `data::qwen_tokenizer::QwenBpe`. New is the chat
   encoding: user text is encoded with special-token matching off, the reasoning
   effort system line (`off|low|high|xhigh`), `preserve_thinking`, reply parsing.
