@@ -49,6 +49,9 @@ use crate::weights::Weights;
 /// The model-card family of a Qwen4 adapter or checkpoint.
 pub const FAMILY: &str = "qwen4exp";
 
+/// Named f32 tensors with their shapes (dimensions of type `D`), as a safetensors writer takes them.
+pub type ShapedTensors<D> = Vec<(String, Vec<D>, Vec<f32>)>;
+
 /// What a [`Qwen4Train`] is built for: the release's configuration (and its `config.json` as read), the adapter of a
 /// LoRA build and the longest row a batch holds.
 #[derive(Clone, Debug, PartialEq)]
@@ -223,7 +226,7 @@ impl<'t> Qwen4Train<'t> {
     }
 
     /// The adapter's tensors of a LoRA build ([`Adapter::to_tensors`]); `None` for a full fine-tune.
-    pub fn adapter_tensors(&self) -> Option<Vec<(String, Vec<usize>, Vec<f32>)>> {
+    pub fn adapter_tensors(&self) -> Option<ShapedTensors<usize>> {
         match &*self.tuning.borrow() {
             Tuning::Lora { adapter } => Some(adapter.to_tensors()),
             Tuning::Full { .. } => None,
@@ -432,7 +435,7 @@ fn net_len(net: &Net<'_, f32>, name: &str) -> Result<usize, String> {
 }
 
 /// The text tensors of `params` under the release's stored names (BF16 layout), each stored tensor whole.
-pub(crate) fn stored_tensors(cfg: &Qwen4Config, params: &Params<f32>) -> Result<Vec<(String, Vec<u64>, Vec<f32>)>, String> {
+pub(crate) fn stored_tensors(cfg: &Qwen4Config, params: &Params<f32>) -> Result<ShapedTensors<u64>, String> {
     let manifest = Manifest::from_config(cfg, Layout::Bf16)?;
     let mut assembled: BTreeMap<String, (Vec<f32>, u64)> = BTreeMap::new();
     for e in manifest.entries().iter().filter(|e| params.contains(&e.canonical)) {
