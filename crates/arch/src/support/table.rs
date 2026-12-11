@@ -18,7 +18,7 @@ pub(crate) const SERVING: &[(&str, Support)] = &[
     ("ouro", Support::Production),
     ("huginn", Support::Production),
     ("qwen35moe", Support::Production),
-    ("qwen4exp", Support::Preview),
+    ("qwen4exp", Support::Production),
     ("qwen35", Support::Production),
     ("edgerock", Support::Production),
     ("glmdsa", Support::Preview),

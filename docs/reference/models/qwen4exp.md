@@ -31,9 +31,10 @@ What sets it apart from [`qwen35moe`](qwen35moe.md):
 | Chat, reasoning effort, tool calls | [x] the release's own chat encoding and reply reader |
 | CLI | [x] `brain qwen4exp generate` |
 | HTTP API, D-Bus | [x] `brain serve`, a published directory or the official GGUF |
-| Batched serving | [ ] sequences share one scheduler and prefix cache; a decode step runs each sequence in turn |
-| LoRA fine-tune | [x] `brain/train` (`train`), `brain::ChatFineTune`: the host trainer, fp32 base; the QSA, Gated DeltaNet and shared-expert projections |
-| Full fine-tune | [x] `brain/train` (`full_train`), `brain::ChatFullFineTune`: the host trainer, fp32 weights and AdamW state; exported as a BF16 release |
+| Batched serving | [x] continuous batching: one forward per decode step over every running sequence, on one card or split over several; a shared prefix cache |
+| LoRA fine-tune | [x] `brain/train` (`train`), `brain::ChatFineTune`: on the selected GPU when the run fits it (the base held as the release stores it, its layers streamed one at a time when they do not all fit), else the host trainer over an fp32 base; the QSA, Gated DeltaNet and shared-expert projections |
+| Full fine-tune | [x] `brain/train` (`full_train`), `brain::ChatFullFineTune`: fp32 weights and AdamW state, on the selected GPU when they fit, else on the host; exported as a BF16 release, from a BF16 or an FP8 release (the tensors the FP8 release stores otherwise are written decoded to BF16) |
+| Training records | [x] chat records are encoded by the release's own chat protocol (the vocabulary may sit in `tokenizer-compat/`): assistant turns are supervised, a `train` flag on another role is refused |
 | Direct knowledge editing | [x] `brain edit`, `brain::ModelEditor`, the served `edit` action: each layer's shared expert `down` |
 | Vision (images, video) | CPU, in the library; not in serving |
 | MTP speculative decoding | host, in the library; not in serving |
@@ -99,14 +100,9 @@ memory on a card, the next load is placed again over what the cards have free.
 
 ## Not yet available
 
-A batched decode step, training on the
-accelerators through the served jobs (`brain/train` trains on the host, with
-every tensor in fp32 in host memory, so the 35B release does not fit; the
-device trainer is in the library only), a frozen base in its stored encoding
-for LoRA, training or editing from an FP8 release (a trained model is exported
-from the BF16 release), a chat dataset rendered by the release's own encoder
-(the jobs render records through the `tokenizer.json` and chat template at the
-top of the model directory), MTP and vision in serving, native FP8 execution, and an NPU
+A full fine-tune of the 35B release (its fp32 weights and moments fit neither
+a card nor host memory), one LoRA run split over several cards, training or editing from an FP8 release (a trained model is exported
+as a BF16 release), MTP and vision in serving, native FP8 execution, and an NPU
 run. The architecture is recognized by its HF classes
 `Qwen4MoeForConditionalGeneration` and `Qwen4MoeForCausalLM`, `model_type`
 `qwen4_moe` and the GGUF name `qwen4exp`; Transformers' `qwen4_exp` and dense
