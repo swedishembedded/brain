@@ -215,6 +215,17 @@ folded in bf16 rounds them later; the report's bf16 rates measure that.
 `--hold bf16` asks for that hold on a card fp32 would fit, and `--hold fp32`
 for the fp32 reference.
 
+A Qwen4 release is edited on the card as the release stores it, the official
+GGUF included: its trainer holds the frozen linears in the file's own encodings
+(every layer resident, or one layer at a time when they do not all fit), the
+edited `down` projections keep their stored values with the edit added beside
+them in fp32, and nothing is decoded to fp32 on the host. The batch is the most
+rows (up to 16) the trainer's own memory plan fits in the card's free memory,
+and an edit no batch fits is refused before anything loads; `--hold` does not
+apply. The base cannot write its own preserved text from a GGUF, so give
+`--preserve FILE` and `--relation-subjects 0`. The adapter is served folded into
+the release's own file, as a trained adapter is.
+
 ## What editing is good for, and what it is not
 
 An edit can move the same relation for similar subjects: replacing Japan's

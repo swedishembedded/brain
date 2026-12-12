@@ -19,8 +19,10 @@ shared expert) and Ripple, through `brain edit`, `brain::ModelEditor`,
 `brain::DonorPatch`, the served `edit` action of `brain/train` and
 `samples/text/knowledge-edit`; measured numbers below. DeepSeek V4.1 Flash (the whole
 release, on one A100) takes edits through `modelopt::edit` directly (no SDK surface
-yet; `deepseek41.md` DS-42). Qwen4 takes edits through `brain edit`, `brain::ModelEditor` and the served `edit` action on its host trainer
-(`qwen4exp::train::finetune::Qwen4Train`, a `model::Model`; see `qwen4exp.md`). Inkling2 is refused by
+yet; `deepseek41.md` DS-42). Qwen4 takes edits through `brain edit`, `brain::ModelEditor` and the served `edit` action on its trainer
+(`qwen4exp::train::finetune::Qwen4Train`, a `model::Model`; see `qwen4exp.md`): on the host over an f32 base, or on a
+card over the release as stored, the whole Q4_K GGUF included (streamed by layer, nothing decoded; an invented capital
+written into three layers and served folded into the release, `qwen4exp.md`). Inkling2 is refused by
 name (routed experts only, layers revisited through retained states: no one
 projection and boundary to write). Ouro is refused too: its trainer has no LoRA
 build to run on, and it offers no per-token objectives (`TokenObjectives`), which
@@ -254,9 +256,6 @@ checkpoint.
   (Qwen4's is); DeepSeek's editor is `model::editing::Editable` only (a release
   its streaming runtime drives, not a model built from an init map), so it needs
   an edit entry in `ChatEntry` generic over `Editable` that the trainer builds.
-- An SDK and CLI surface for Qwen4 edits: they need the `ChatTrainer` registration of `qwen4exp.md`, and a base
-  held in host f32 limits them to checkpoints that fit it (a real-weight slice, not the 35B release) until the device
-  trainer exists.
 - Ouro and Inkling2 edits (refused by name: Ouro lacks a LoRA build and
   `TokenObjectives`; Inkling2 has no single projection and boundary to write).
 - By decision, until an item shows the need: cross-architecture transfer,

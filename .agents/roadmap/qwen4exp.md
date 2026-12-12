@@ -640,7 +640,7 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   planner choosing keep or recompute), else on the host, and says where
   (`Qwen4Train::lora_stored`, `on_device`: the device's forward keeps its pass, the backward accumulates across
   micro-batches, per-token log-probabilities and the loss denominator are the device's, AdamW moments read and restored
-  for exact resume; the host decodes the base only for an edit's seams or a fold, never to save or restore the
+  for exact resume; the host decodes the base only for a fold on the host, never for an edit's seams or to save or restore the
   factors). The release may be a GGUF as the model store keeps it (a directory with no `config.json`; the SDK tells its
   architecture from the file's `general.architecture`, and a bare store reference names its one quant), admitted by
   the trainer's own plan (`ChatTrainer::lora_demands`, the outcome's `base_tier` `stored`). A GGUF base is not
@@ -675,19 +675,38 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   the same edits hold it within 0.15 nats at widths 16 and 128 bar one seed (0.50), and fail only at width 8 (eight key
   dimensions for the subject and the control's five positions). The control's first position moves 40% directly after
   the layer-0 write while its key's cosine with the subject key is 0.20: a random model's keys do not separate an
-  unrelated prompt from the subject, and the write that lifts the target one nat moves the subject row 74%. Open: an
-  edit of the real release. The seams run on the host trainer (`Net` over an f32 `Params`), so an edit built over the
-  stored release decodes the whole base on the host first (`Qwen4Train::ensure_base`: 35.04B parameters, 140 GB of
-  f32; refused only when the host has less free, so on a large host it starts that decode and then runs every
-  capture and override pass as a host forward of the 35B model). It was not run. A stored-base edit needs the seams on
-  the layer-streamed device trainer: (1) `capture` of a layer's input streams, the shared expert's key (its SwiGLU
-  product times its sigmoid gate) and the inject gains from a streamed forward; (2) a residual override at one
-  boundary and a backward that stops there and reads the rows' gradient (the streamed backward already visits the
-  layers top down); (3) `read_weight`/`write_weight` of each layer's shared expert `down` for a streamed base (a
-  per-name replacement the layer load uploads in place of the stored tensor; it is Q8_0 in the release); (4) the
-  editor's preserved-text statistics as streamed forwards (each about a step's forward at the speeds above, so a
-  preserved set of hundreds of rows costs minutes, and the default subject sampling through `generate::Sampler`
-  decodes the release on one card token by token).
+  unrelated prompt from the subject, and the write that lifts the target one nat moves the subject row 74%.
+  A build on a device (the registered trainer's rank-1 build over a release held as stored, resident or streamed by
+  layer) runs the seams on the device trainer (`train/device/edit.rs`): a capture is one forward of every asked row
+  through the layers it needs (boundary streams, the shared key, `2 sigmoid(inject)`); an override replaces rows in the
+  device forward and reads their gradient from a backward through the layers above the boundary only, with no trained
+  gradient; the write keeps the stored linear and adds an f32 difference to every product of it, so nothing is decoded
+  but the one linear read; a replacing forward resumes from the streams it reached at the boundary while no weight
+  changed. On the tiny release the stored, streamed edit writes the host editor's change within rel L2 3.5e-6 (CUDA,
+  `finetune.rs` `an_edit_over_the_stored_base_streamed_on_the_device_writes_the_host_editors_change`), and the editor's
+  adapter (pairs named `<stem>.weight`) folds through `train::Folded` to the stored weight plus the change.
+  The whole official Q4_K GGUF (`tests/it/real_edit.rs`, one P40 for the edit, the fold served over both): one invented
+  fact ("The capital city of Veltrania is" -> " Kelvarth", one extra phrasing, two context prefixes, four kept capitals,
+  24 preserved sentences cut to 32 tokens), layers 18, 19 and 20, rows of 8, default settings otherwise; Streamed;
+  1595 s in all (measure 195 s, moments 245 s for 3 batches, target search 1055 s for 14 steps of about 40 to 120 s,
+  solves 87 s for two passes over three layers); card peak 2.42 GiB; host resident peak 38.3 GiB (the first serving
+  load and the relaid experts included, against 140 GB for a decoded base). Teacher forced: target -24.26 -> -0.006
+  nats (first token 0.995), paraphrases -26.3 -> -0.003 and -20.4 -> -0.46, controls (" Paris", " Tokyo", " Celsius")
+  +0.16, +0.05, +0.03 nats; representation gap 0.163. Served greedy over the folded adapter (plain text): the exact
+  prompt and both paraphrases now write " Kelvarth" (the base: "located in the north-central part...", "located in the
+  southern part...", "Veltrania City"), and the chat question at effort `off` answers "The capital city of Veltrania is
+  Kelvarth." (the base: "I'm not familiar with a country called Veltrania"); the controls keep the base's first
+  sentence (" Paris.", "...", " Celsius.") and then drift (France repeats its own sentence where the base went on to
+  other capitals; the water answer changes at its fifth token); the plain release's answers are bit for bit the same
+  before and after. Through `brain::ModelEditor` on the store's GGUF directory (`sdk/tests/it/edit_qwen4exp.rs`, one P40,
+  four preserved sentences, no relation subjects, the editor's five prefixes): the batch is sized by the trainer's own
+  plan on the card's free memory (16 rows), the edit raises " Kelvarth" -24.26 -> -0.036 nats and moves the " Paris"
+  control 0.08 nats, about 15 minutes in all; asked to have the base write its preserved text it refuses by name before
+  loading. Remaining: controls whose later greedy tokens move (more preserved text, kept texts of the
+  controls' own relation, and a second run are the levers, not measured); a search step costs a streamed forward and
+  backward of the upper layers (the routed experts run expert by expert per sequence); the base's own sampler cannot
+  write preserved text or relation subjects from a GGUF (the editor refuses and asks for `--preserve` and
+  `--relation-subjects 0`); an edit adapter is not filed in the model store under a card id by the editor.
 - Dense Qwen4 as a config variant, once weights are published.
 - Optimization pass, what remains (ranked by the second pass's measurement: decode batch 1 6.82 ms a step, 6.09 ms of
   kernels; batch 4 311.6 rows a second, 9.59 ms of kernels a step; prefill 512 2373 rows a second, 207 ms of kernels;

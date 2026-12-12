@@ -35,7 +35,7 @@ What sets it apart from [`qwen35moe`](qwen35moe.md):
 | LoRA fine-tune | [x] `brain/train` (`train`), `brain::ChatFineTune`: on the selected GPU when the run fits it (the base held as the release stores it, its layers streamed one at a time when they do not all fit), else the host trainer over an fp32 base; the QSA, Gated DeltaNet and shared-expert projections. The official GGUF trains as it is stored, on one 24 GB card, named by its store reference |
 | Full fine-tune | [x] `brain/train` (`full_train`), `brain::ChatFullFineTune`: fp32 weights and AdamW state, on the selected GPU when they fit, else on the host; exported as a BF16 release, from a BF16 or an FP8 release (the tensors the FP8 release stores otherwise are written decoded to BF16) |
 | Training records | [x] chat records are encoded by the release's own chat protocol (the vocabulary may sit in `tokenizer-compat/`): assistant turns are supervised, a `train` flag on another role is refused |
-| Direct knowledge editing | [x] `brain edit`, `brain::ModelEditor`, the served `edit` action: each layer's shared expert `down` |
+| Direct knowledge editing | [x] `brain edit`, `brain::ModelEditor`, the served `edit` action: each layer's shared expert `down`. The official GGUF is edited on one card as it is stored (its layers streamed one at a time, nothing decoded to f32); the edit is a rank-1 adapter served folded into the release |
 | Vision (images, video) | CPU, in the library; not in serving |
 | MTP speculative decoding | [x] `brain serve --speculative mtp` (opt-in): the release's MTP head drafts on the card of the last layer, the model verifies several tokens per sequence in one batched forward; greedy output is plain decoding's |
 | Multi-card serving | [x] `brain serve` and `generate`: the layers split over the fewest cards that hold them |
@@ -154,8 +154,8 @@ and the server says why.
 ## Not yet available
 
 A full fine-tune of the 35B release (its fp32 weights and moments fit neither
-a card nor host memory), a direct edit of the 35B release (the editor reads the
-model in fp32 on the host), exporting or merging an adapter into the GGUF
+a card nor host memory), the base writing its own preserved text for an edit of
+the GGUF (give `--preserve` and `--relation-subjects 0`), exporting or merging an adapter into the GGUF
 (that would write a converted copy of every weight), several adapters sharing
 one copy of the weights in a batch, one LoRA run split over several cards, training or editing from an FP8 release (a trained model is exported
 as a BF16 release), vision in serving, native FP8 execution, and an NPU
