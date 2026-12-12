@@ -54,6 +54,13 @@
 //! second moments, reusable by a later edit of the same base with
 //! [`ModelEditor::statistics`]) and `edit.json` (the report).
 //!
+//! **Filed in the model store.** An edit of a base the model store holds is also filed there as an adapter of its
+//! base under a card id, `<base>:local:edit-<12 hex of the associations' digest>:latest` unless
+//! [`ModelEditor::adapter_id`] names one, exactly where a trained adapter is filed
+//! (`<repo>/adapters/local/<name>/<tag>/adapter.brain.safetensors`): `brain models list-adapters` lists it and
+//! `brain serve` serves it as a model of its own, with no further step. A base outside the store (a bare file or a
+//! directory elsewhere) has nowhere to file it and gets the out directory's files only.
+//!
 //! **Preserved text** is [`ModelEditor::preserve`]'s file (JSON Lines with a
 //! `text` field, or plain lines). Without one, the base writes it: plain-text
 //! continuations of a fixed set of open prompts, sampled (no chat template).
@@ -628,7 +635,17 @@ pub struct ModelEditor {
     rows: Option<u32>,
     relation_subjects: usize,
     hold: Option<BaseHold>,
+    adapter_id: Option<String>,
     device: Device,
+}
+
+/// An edit's adapter as the model store files it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredEdit {
+    /// The adapter's card id, `<vendor>/<repo>[-<QUANT>]:<owner>:<name>:<tag>`: the id it is served under.
+    pub id: String,
+    /// The adapter file in the model store.
+    pub path: PathBuf,
 }
 
 /// What [`ModelEditor::run`] produced.
@@ -644,12 +661,14 @@ pub struct ModelEditorOutcome {
     pub base_id: String,
     /// The adapter's rank: one per association per pass over the layers.
     pub rank: usize,
+    /// Where the model store files the adapter, when the base is a model of the store.
+    pub stored: Option<StoredEdit>,
 }
 
 impl ModelEditor {
     /// An edit of `base` (a model id or a checkpoint path).
     pub fn from_pretrained(base: impl Into<String>) -> ModelEditor {
-        ModelEditor { base: base.into(), models_dir: None, associations: None, preserve: None, statistics: None, out_dir: None, settings: Settings::default(), rows: None, relation_subjects: RELATION_SUBJECTS, hold: None, device: Device::default() }
+        ModelEditor { base: base.into(), models_dir: None, associations: None, preserve: None, statistics: None, out_dir: None, settings: Settings::default(), rows: None, relation_subjects: RELATION_SUBJECTS, hold: None, adapter_id: None, device: Device::default() }
     }
 
     pub fn models_dir(mut self, dir: impl Into<String>) -> Self {
@@ -749,6 +768,14 @@ impl ModelEditor {
         self
     }
 
+    /// The card id the edit is filed under in the model store, `<vendor>/<repo>[-<QUANT>]:<owner>:<name>:<tag>` of the
+    /// base (default `<base>:local:edit-<digest of the associations>:latest`). Refused when the base is not a model
+    /// of the store. A file already filed under the id is replaced.
+    pub fn adapter_id(mut self, id: impl Into<String>) -> Self {
+        self.adapter_id = Some(id.into());
+        self
+    }
+
     pub fn device(mut self, device: Device) -> Self {
         self.device = device;
         self
@@ -761,6 +788,7 @@ impl ModelEditor {
     /// [`Self::run`], reporting each stage to `on_progress`.
     pub fn run_with(&self, mut on_progress: impl FnMut(&EditorProgress)) -> Result<ModelEditorOutcome> {
         let Opened { out_dir, set, weights, model_dir, base_id, arch, family, layers, chat, open, tok, records } = self.open()?;
+        let filing = self.plan_filing(&model_dir, &base_id)?;
         let prefixes: Vec<Vec<u32>> = PREFIXES.iter().map(|p| tok.encode(p)).collect();
 
         // The digest that names a base, a checkpoint file's or a directory's (its config and weight files, in name
@@ -829,14 +857,47 @@ impl ModelEditor {
                 model::adapter::file::PairToSave { base: name, leaf: &leaf, dims: (out, inn), a, b }
             })
             .collect();
-        model::adapter::file::save_pairs(crate::finetune::utf8(&adapter)?, edited.rank as u32, &pairs, "edit", &base_id, family, None).map_err(|e| Error::Backend(format!("writing {}: {e}", adapter.display())))?;
+        let card_id = filing.as_ref().map_or("edit", |f| f.id.as_str());
+        model::adapter::file::save_pairs(crate::finetune::utf8(&adapter)?, edited.rank as u32, &pairs, card_id, &base_id, family, None).map_err(|e| Error::Backend(format!("writing {}: {e}", adapter.display())))?;
+        let stored = filing.map(|f| file_in_store(&adapter, f)).transpose()?;
         // The report before the moments: the moments are the largest file and only a later edit's shortcut, so a
         // failure writing them must not lose what the edit measured.
         let report_path = out_dir.join(REPORT_FILE);
         crate::optimize::write_json(&report_path, &edited.report)?;
         let statistics = out_dir.join(STATISTICS_FILE);
         edited.moments.save(&statistics).map_err(|e| Error::Backend(format!("{e} (the adapter {} and the report {} are written)", adapter.display(), report_path.display())))?;
-        Ok(ModelEditorOutcome { report: edited.report, adapter, statistics, report_path, base_id, rank: edited.rank })
+        Ok(ModelEditorOutcome { report: edited.report, adapter, statistics, report_path, base_id, rank: edited.rank, stored })
+    }
+
+    /// Where the edit is filed in the model store, decided before the edit runs so that a refused id costs nothing:
+    /// `None` for a base outside the store.
+    fn plan_filing(&self, model_dir: &Path, base_id: &str) -> Result<Option<StoredEdit>> {
+        let invalid = |why: String| Error::InvalidRequest(format!("ModelEditor: {why}"));
+        let base = brain_modelref::ModelRef::parse(base_id).map_err(|e| invalid(format!("{base_id}: {e}")))?;
+        // The store the base lives in: the caller's models directory, or the one a store directory is a repo of.
+        let own_dir = std::fs::canonicalize(model_dir).ok();
+        let roots = [loader::model_dir::resolve(self.models_dir.as_deref()), Path::new(&self.base).is_dir().then(|| Path::new(&self.base).parent()?.parent().map(Path::to_path_buf)).flatten()];
+        let root = roots.into_iter().flatten().find(|root| own_dir.is_some() && std::fs::canonicalize(brain_modelstore::Store::new(root.clone()).repo_dir(&base)).ok() == own_dir);
+        let Some(root) = root else {
+            return match &self.adapter_id {
+                Some(id) => Err(invalid(format!("adapter_id {id}: {} is not a model of the model store, so there is nowhere to file an adapter of it", self.base))),
+                None => Ok(None),
+            };
+        };
+        let id = match &self.adapter_id {
+            Some(id) => id.clone(),
+            None => {
+                let associations = self.associations.as_deref().ok_or_else(|| Error::MissingArgument("ModelEditor: no associations; call .associations(path)".into()))?;
+                let bytes = std::fs::read(associations).map_err(|e| Error::Backend(format!("{}: {e}", associations.display())))?;
+                format!("{base_id}:local:edit-{}:latest", &brain_modelstore::fetch::bytes_digest(&bytes)[..12])
+            }
+        };
+        let reference = brain_modelref::ModelRef::parse(&id).map_err(|e| invalid(format!("adapter_id {id}: {e}")))?;
+        if reference.adapter().is_none() || (reference.vendor(), reference.repo()) != (base.vendor(), base.repo()) {
+            return Err(invalid(format!("adapter_id {id} is not an adapter of {base_id}: write it <vendor>/<repo>:<owner>:<name>:<tag> over the base")));
+        }
+        let path = brain_modelstore::Store::new(root).adapter_weights_path(&reference).ok_or_else(|| invalid(format!("adapter_id {id} names no adapter")))?;
+        Ok(Some(StoredEdit { id, path }))
     }
 
     /// Score the associations on the base as it stands, changing nothing: whether each holds (an insertion's target,
@@ -888,6 +949,17 @@ impl ModelEditor {
     }
 }
 
+/// Copies the edit's adapter to its place in the model store. The file appears whole or not at all: the store's scan
+/// takes any file at the place for an adapter.
+fn file_in_store(adapter: &Path, filing: StoredEdit) -> Result<StoredEdit> {
+    let failed = |e: std::io::Error| Error::Backend(format!("filing the edit as {} at {}: {e}", filing.id, filing.path.display()));
+    let dir = filing.path.parent().ok_or_else(|| Error::Backend(format!("{}: no parent directory", filing.path.display())))?;
+    std::fs::create_dir_all(dir).map_err(failed)?;
+    let partial = filing.path.with_extension("partial");
+    std::fs::copy(adapter, &partial).and_then(|_| std::fs::rename(&partial, &filing.path)).map_err(failed)?;
+    Ok(filing)
+}
+
 /// A base opened for an edit or a scoring ([`ModelEditor::open`]).
 struct Opened<'a> {
     out_dir: &'a Path,
@@ -916,6 +988,36 @@ pub struct ScoreOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An edit of a base the store holds is filed under a card id of its request (or the caller's), at the store's
+    /// adapter path; a base outside the store has nowhere to file, and an id of another model is refused.
+    #[test]
+    fn an_edit_is_filed_in_the_store_only_for_a_base_of_the_store() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("acme").join("model");
+        std::fs::create_dir_all(&repo).unwrap();
+        let associations = root.path().join("facts.jsonl");
+        std::fs::write(&associations, "{\"subject\": \"a\"}\n").unwrap();
+        let editor = || ModelEditor::from_pretrained("acme/model").models_dir(root.path().to_str().unwrap()).associations(&associations);
+
+        let filed = editor().plan_filing(&repo, "acme/model").unwrap().expect("a base of the store has its edit filed");
+        assert!(filed.id.starts_with("acme/model:local:edit-") && filed.id.ends_with(":latest"), "{}", filed.id);
+        assert_eq!(filed.path, repo.join("adapters").join("local").join(filed.id.split(':').nth(2).unwrap()).join("latest").join("adapter.brain.safetensors"));
+        assert_eq!(editor().plan_filing(&repo, "acme/model").unwrap(), Some(filed), "the same request has the same name");
+
+        let named = editor().adapter_id("acme/model:me:fix:v2").plan_filing(&repo, "acme/model").unwrap().unwrap();
+        assert_eq!(named.path, repo.join("adapters/me/fix/v2/adapter.brain.safetensors"));
+
+        let elsewhere = root.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        assert_eq!(ModelEditor::from_pretrained(elsewhere.to_str().unwrap()).associations(&associations).plan_filing(&elsewhere, "local/elsewhere").unwrap(), None, "a base outside the store is not filed");
+        for (id, why) in [("other/model:me:fix:v2", "is not an adapter of"), ("acme/model", "is not an adapter of")] {
+            let e = editor().adapter_id(id).plan_filing(&repo, "acme/model").unwrap_err().to_string();
+            assert!(e.contains(why), "{id}: {e}");
+        }
+        let e = ModelEditor::from_pretrained(elsewhere.to_str().unwrap()).adapter_id("local/elsewhere:me:fix:v2").plan_filing(&elsewhere, "local/elsewhere").unwrap_err().to_string();
+        assert!(e.contains("not a model of the model store"), "{e}");
+    }
 
     /// The block holds every sequence an edit runs: a phrasing longer than the prompt, a recovery probe, the longest
     /// prefix before the search's phrasings, and never less than a preserved row.

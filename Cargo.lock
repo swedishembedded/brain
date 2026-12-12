@@ -3140,6 +3140,7 @@ dependencies = [
 name = "brain-serving"
 version = "9.0.0"
 dependencies = [
+ "brain",
  "brain-arch",
  "brain-backend-api",
  "brain-capability",

@@ -61,6 +61,8 @@ brain-qwen4exp.workspace = true
 brain-model.workspace = true
 brain-data.workspace = true
 brain-horizon.workspace = true
+# The editor that files the edit this test serves.
+brain = { workspace = true, features = ["study"] }
 
 [[test]]
 name = "qwen4exp_adapters"

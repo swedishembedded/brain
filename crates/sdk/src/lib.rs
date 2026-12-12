@@ -268,7 +268,7 @@ mod base_text;
 #[cfg(feature = "study")]
 pub mod edit;
 #[cfg(feature = "study")]
-pub use edit::{BaseHold, EditorProgress, ModelEditor, ModelEditorOutcome, ScoreOutcome};
+pub use edit::{BaseHold, EditorProgress, ModelEditor, ModelEditorOutcome, ScoreOutcome, StoredEdit};
 #[cfg(feature = "study")]
 mod prune;
 #[cfg(feature = "study")]

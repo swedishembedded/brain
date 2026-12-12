@@ -21,7 +21,10 @@ brain edit BASE --associations FILE --score --out DIR
   Every association, its paraphrases and its neighbourhood are scored before
   and after. Writes DIR/adapter.safetensors (a LoRA adapter: serve it beside
   the base with --serve-adapters), DIR/statistics.safetensors (reusable second
-  moments) and DIR/edit.json (the report).
+  moments) and DIR/edit.json (the report). A base the model store holds also
+  gets the adapter filed there under a card id (--adapter-id), where
+  `brain models list-adapters` lists it and `brain serve` serves it as a model
+  of its own.
 
   BASE               a checkpoint file or directory, or a vendor/repo in the
                      model store.
@@ -84,7 +87,10 @@ brain edit BASE --associations FILE --score --out DIR
   --merge            also fold the adapter into the base and write the edited
                      model to DIR/checkpoint, in the base's own layout: a
                      checkpoint that needs no adapter to be served.
-  --models-dir DIR   where a vendor/repo base resolves.
+  --adapter-id ID    the card id the edit is filed under in the model store,
+                     VENDOR/REPO:OWNER:NAME:TAG of the base (default
+                     BASE:local:edit-<digest of the associations>:latest).
+  --models-dir DIR   where a vendor/repo base resolves and the adapter is filed.
 
 Exit status: 0 when every association holds after the edit, 3 when some do
 not, 1 or 2 on an error.
@@ -107,6 +113,7 @@ struct Args {
     rows: Option<u32>,
     relation_subjects: Option<usize>,
     hold: Option<brain::BaseHold>,
+    adapter_id: Option<String>,
     models_dir: Option<String>,
     merge: bool,
     donor: Option<String>,
@@ -144,6 +151,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--relation-subjects" => a.relation_subjects = Some(number(&need(&mut i, "--relation-subjects")?, "--relation-subjects")?),
             "--target-margin" => a.target_margin = Some(number(&need(&mut i, "--target-margin")?, "--target-margin")?),
             "--hold" => a.hold = Some(brain::BaseHold::from_name(&need(&mut i, "--hold")?).map_err(|e| format!("--hold: {e}"))?),
+            "--adapter-id" => a.adapter_id = Some(need(&mut i, "--adapter-id")?),
             "--models-dir" => a.models_dir = Some(need(&mut i, "--models-dir")?),
             "--merge" => a.merge = true,
             "--score" => a.score = true,
@@ -194,6 +202,9 @@ fn editor(a: &Args) -> brain::ModelEditor {
     }
     if let Some(c) = a.target_clamp {
         e = e.target_clamp(c);
+    }
+    if let Some(id) = &a.adapter_id {
+        e = e.adapter_id(id);
     }
     if let Some(m) = a.target_margin {
         e = e.target_margin(m);
@@ -349,6 +360,9 @@ pub fn run_edit(argv: &[String]) -> ! {
         r.timing.measure
     );
     println!("adapter: {} (over {})", outcome.adapter.display(), outcome.base_id);
+    if let Some(stored) = &outcome.stored {
+        println!("filed in the model store as {}: {}", stored.id, stored.path.display());
+    }
     if args.merge {
         let dir = std::path::Path::new(args.out.as_deref().expect("an edit that ran had an out directory")).join("checkpoint");
         match brain::merge_adapter_from(&args.base, args.models_dir.as_deref(), &outcome.adapter, &dir, &mut || true) {
@@ -385,6 +399,7 @@ mod tests {
         let d = parse(&s(&["b", "--donor", "tuned", "--rank", "32", "--out", "o"])).unwrap();
         assert_eq!((d.donor.as_deref(), d.rank), (Some("tuned"), Some(32)));
         assert_eq!(parse(&s(&["b", "--fold", "edit.safetensors", "--out", "o"])).unwrap().fold.as_deref(), Some("edit.safetensors"));
+        assert_eq!(parse(&s(&["b", "--adapter-id", "a/b:local:n:v1"])).unwrap().adapter_id.as_deref(), Some("a/b:local:n:v1"));
         let sc = parse(&s(&["b", "--associations", "f.jsonl", "--score", "--relation-subjects", "0", "--out", "o"])).unwrap();
         assert!(sc.score);
         assert_eq!(sc.relation_subjects, Some(0));

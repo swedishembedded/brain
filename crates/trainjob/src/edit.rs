@@ -10,8 +10,10 @@
 //! model's weights by a constrained solve ([`brain::ModelEditor`]), no
 //! training run. The edit leaves as a LoRA adapter and the second moments it
 //! was solved against, both by digest in the artifact store (or as blobs
-//! without one), with the report; with `install_as` the adapter is also folded
-//! into the base and the edited model installed in the model store.
+//! without one), with the report, and is filed in the model store as an adapter
+//! of its base under a card id (`adapter_id`), where the next scan serves it as
+//! a model of its own; with `install_as` the adapter is also folded into the
+//! base and the edited model installed in the model store.
 
 use std::path::{Path, PathBuf};
 
@@ -49,6 +51,7 @@ pub fn spec() -> ActionSpec {
         .param(ParamSpec::new("relation_subjects", ParamType::Int, "other subjects of each association's relation the base names and the edit keeps in place, at every phrasing (0: none)").min(0.0).max(256.0).step(1.0).implied_default(json!(32)))
         .param(ParamSpec::new("hold", ParamType::Enum(vec!["fp32".into(), "bf16".into()]), "how the frozen base is held: every weight in fp32, or the weights the edit never writes in bf16 with the edited projections in fp32 (default: fp32 when it fits the card, else bf16)"))
         .param(ParamSpec::new("target_clamp", ParamType::Float, "the largest representation change, as a share of the residual's norm").min(0.0).max(100.0).implied_default(json!(1.5)))
+        .param(ParamSpec::new("adapter_id", ParamType::Str, "the card id the edit is filed under in the server's model store, `<vendor>/<repo>:<owner>:<name>:<tag>` of the base (default `<base>:local:edit-<digest of the associations>:latest`); a file already there is replaced, and a model scan (a server start) serves it as a model of its own"))
         .param(ParamSpec::new("install_as", ParamType::Str, "also fold the edit into the base and install the edited model in the server's model store as `local/<this name>` (letters, digits, `.`, `_`, `-`; it must not exist yet)"))
         .param(crate::consolidate::allow_cpu_param())
         .input(blob("associations", "the associations, JSON Lines"))
@@ -73,6 +76,7 @@ pub struct Params {
     pub rows: Option<u32>,
     pub relation_subjects: Option<usize>,
     pub hold: Option<String>,
+    pub adapter_id: Option<String>,
     pub install_as: Option<String>,
     pub allow_cpu: bool,
 }
@@ -187,6 +191,9 @@ pub fn run(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -
     if let Some(h) = &p.hold {
         editor = editor.hold(brain::BaseHold::from_name(h).map_err(|e| e.to_string())?);
     }
+    if let Some(id) = &p.adapter_id {
+        editor = editor.adapter_id(id);
+    }
     let mut stages = 0;
     let outcome = editor
         .run_with(|stage| {
@@ -202,6 +209,7 @@ pub fn run(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -
     report["status"] = json!("completed");
     report["objective"] = json!(ACTION);
     report["base"] = json!(p.base);
+    report["adapter_id"] = json!(outcome.stored.as_ref().map(|s| &s.id));
     match &env.store {
         Some(store) => {
             report["adapter_digest"] = json!(store.publish(&outcome.adapter).map_err(|e| store_failure(&e))?.0.hex());
