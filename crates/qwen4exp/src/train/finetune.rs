@@ -1159,6 +1159,7 @@ pub fn read_adapter(text: &crate::config::TextConfig, path: &Path, lora: HostLor
 
 impl ChatTrainer for Qwen4Trainer {
     type Trained = Qwen4Train<'static>;
+    const POLICY_GRADIENT: bool = true;
     /// The base is decoded to f32 on the host.
     const LORA_BASES: model::policy::TrainBases = model::policy::TrainBases { model: FAMILY, bases: &[gpu_core::select::Dtype::F32] };
     /// f32 values and f32 moments on the host.

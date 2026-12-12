@@ -17,11 +17,16 @@
 //!   against the starting policy;
 //! - distillation (`brain::DistillFineTune`) from a trained adapter lowers the divergence a fresh adapter starts at.
 //!
+//! - the clipped policy gradient (`brain::ChatFineTune::policy_gradient`, GRPO's objective over rollouts collected
+//!   elsewhere) on groups scored by a verifiable reward (the completion contains the target letter) makes the rewarded
+//!   completions likelier and widens their lead over the penalised ones, and a run stopped at a step boundary and run again ends
+//!   at the adapter of the uninterrupted run.
+//!
 //! Each run exports an adapter with its record.
 
 use std::path::{Path, PathBuf};
 
-use brain::{ChatFineTune, DistillFineTune, DistillTeacher, FeedbackFineTune, FineTuneStatus, PreferenceFineTune};
+use brain::{BehaviourSource, ChatFineTune, ChatFineTuneOutcome, DistillFineTune, DistillTeacher, FeedbackFineTune, FineTuneStatus, PolicyGradientConfig, PreferenceFineTune};
 
 use crate::chat_fixture::common::{cpu, TempDir};
 
@@ -32,9 +37,7 @@ const DUMPER: &str = "tools/goldens/qwen4exp_dump_reference.py";
 /// its bare chat template beside it, or `None` where the golden is absent.
 fn release(dir: &TempDir) -> Option<PathBuf> {
     let golden = brain_testutil::testdata_path(GOLDEN);
-    if brain_testutil::golden::Source::open(&golden, DUMPER).is_none() {
-        return None;
-    }
+    brain_testutil::golden::Source::open(&golden, DUMPER)?;
     let release = dir.join("release");
     qwen4exp::train::export::encode_release(&golden.join("checkpoint"), &release).unwrap_or_else(|e| panic!("{e}"));
     let toy = dir.join("toy");
@@ -116,4 +119,85 @@ fn distillation_from_a_trained_adapter_closes_the_divergence_a_fresh_qwen4_adapt
     assert!(first.is_finite() && last.is_finite() && last < first, "the divergence closes: {first} -> {last}");
     assert!(outcome.adapter.as_ref().is_some_and(|p| p.exists()));
     assert_eq!(read_json(&outcome.record.unwrap())["regime"].as_str(), Some("distill"));
+}
+
+/// Rollouts of two prompts, four completions each, rewarded 1 when the completion contains the target letter `d`
+/// and 0 otherwise: (prompt, completion, reward).
+const ROLLOUTS: [(&str, &str, f64); 8] = [("cab", "bad", 1.0), ("cab", "dad", 1.0), ("cab", "wig", 0.0), ("cab", "vow", 0.0), ("fed", "deaf", 1.0), ("fed", "dud", 1.0), ("fed", "jug", 0.0), ("fed", "mop", 0.0)];
+
+fn rollout_record(prompt: &str, completion: &str, reward: Option<f64>) -> String {
+    let mut record = serde_json::json!({"messages": [{"role": "user", "content": prompt, "train": false}, {"role": "assistant", "content": completion, "train": true}], "tools": []});
+    if let Some(reward) = reward {
+        record["reward"] = serde_json::json!(reward);
+        record["group"] = serde_json::json!(prompt);
+    }
+    record.to_string()
+}
+
+fn policy_gradient(base: &Path, dataset: &Path, out: PathBuf) -> ChatFineTune {
+    // seed: runs that are compared with each other need the same stream.
+    ChatFineTune::from_pretrained(base.to_str().unwrap())
+        .dataset(dataset)
+        .out_dir(out)
+        .rank(2)
+        .steps(10)
+        .lr(5e-2)
+        .grad_accum(2)
+        .seed(7)
+        .device(cpu())
+        .policy_gradient(PolicyGradientConfig { behaviour: BehaviourSource::StartOfRunProxy, ..Default::default() })
+}
+
+/// The mean per-token loss of the completions rewarded `reward` under `adapter`, read as the first step's loss of a
+/// supervised pass whose rate is too small to move anything.
+fn completion_loss(dir: &TempDir, base: &Path, adapter: Option<&Path>, reward: f64) -> f32 {
+    let lines: Vec<String> = ROLLOUTS.iter().filter(|(_, _, r)| *r == reward).map(|(p, c, _)| rollout_record(p, c, None)).collect();
+    let dataset = write(dir, &format!("score-{reward}.jsonl"), &lines);
+    let out = dir.join(format!("score-{reward}-{}", adapter.is_some()));
+    // seed: the read is of the starting loss only.
+    let mut run = ChatFineTune::from_pretrained(base.to_str().unwrap()).dataset(&dataset).out_dir(out).rank(2).steps(1).lr(1e-12).grad_accum(lines.len() as u32).seed(7).device(cpu());
+    if let Some(adapter) = adapter {
+        run = run.continue_from(adapter);
+    }
+    run.run().unwrap_or_else(|e| panic!("{e}")).initial_loss.expect("a loss")
+}
+
+#[brain_testutil::test]
+fn the_policy_gradient_raises_rewarded_completions_and_lowers_penalised_ones_on_a_qwen4_base_and_resumes_exactly() {
+    let dir = TempDir::new("qwen4exp-pg");
+    let Some(base) = release(&dir) else { return brain_testutil::skip("the qwen4exp golden checkpoint is absent") };
+    let dataset = write(&dir, "rollouts.jsonl", &ROLLOUTS.iter().map(|(p, c, r)| rollout_record(p, c, Some(*r))).collect::<Vec<_>>());
+    let before = [1.0, 0.0].map(|reward| completion_loss(&dir, &base, None, reward));
+
+    let straight = policy_gradient(&base, &dataset, dir.join("straight")).run().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(straight.status, FineTuneStatus::Completed);
+    let adapter = straight.adapter.clone().expect("an adapter");
+    let after = [1.0, 0.0].map(|reward| completion_loss(&dir, &base, Some(&adapter), reward));
+    assert!(after[0] < before[0], "the rewarded completions are likelier: {} -> {}", before[0], after[0]);
+    // The tiny model shares most features between the completions, so the penalised ones may fall with the rewarded
+    // ones; what the advantage fixes is that they end further behind the rewarded ones than they began.
+    assert!(after[1] - after[0] > before[1] - before[0] + 0.01, "the penalised completions fall behind the rewarded ones: gap {} -> {}", before[1] - before[0], after[1] - after[0]);
+
+    let pg = straight.policy_gradient.as_ref().expect("a policy-gradient run reports its statistics");
+    assert_eq!(pg.stats.steps.len(), 10);
+    assert_eq!(pg.stats.sequences_with_advantage, 8);
+    assert!((pg.stats.steps[0].ratio_mean - 1.0).abs() < 1e-4, "the first step is on-policy: {:?}", pg.stats.steps[0]);
+    assert!(pg.stats.steps.iter().all(|s| s.loss.is_finite() && s.clip_fraction.is_finite()));
+    let card = checkpoint::st::read_card(adapter.to_str().unwrap()).unwrap().expect("a card");
+    assert_eq!(card.training.expect("the card records its training").regime, "policy_gradient_lora");
+
+    // Stopped at a step boundary and run again: the adapter of the uninterrupted run, bit for bit.
+    let out = dir.join("interrupted");
+    let cancel = brain::CancelToken::armed();
+    let stopped = policy_gradient(&base, &dataset, out.clone())
+        .run_with(&cancel, |p| {
+            if p.step == 4 {
+                cancel.cancel();
+            }
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((stopped.status, stopped.steps_completed), (FineTuneStatus::Cancelled, 4));
+    let resumed: ChatFineTuneOutcome = policy_gradient(&base, &dataset, out).run().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((resumed.status, resumed.resumed_at, resumed.steps_completed), (FineTuneStatus::Completed, Some(4), 10));
+    assert_eq!(resumed.adapter_digest, straight.adapter_digest, "the same adapter file, byte for byte");
 }
