@@ -325,6 +325,11 @@ pub fn score(model: &impl Editable, shape: Shape, assocs: &[Association], erase_
 pub struct Solve {
     pub group: usize,
     pub pass: u32,
+    /// For a stream of several copies: the norm of the gains the projection's output enters them with at the edited
+    /// prompt's focus (mean over the associations solved). A small gain asks the projection for an output change as
+    /// many times larger than the stream's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write_gain: Option<f64>,
     #[serde(flatten)]
     pub diagnostics: Diagnostics,
 }
@@ -623,13 +628,15 @@ pub fn edit<M: Editable>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut
                     keys[e * inn..(e + 1) * inn].iter_mut().for_each(|k| *k /= *n as f32);
                 }
                 let mut changes = Vec::with_capacity(chunk.len() * out);
+                let mut write_gain = 0.0f64;
                 for (e, f) in found.iter().enumerate() {
                     let wanted: Vec<f32> = f.z.iter().zip(&now[e * d..(e + 1) * d]).map(|(z, h)| (z - h) / remaining as f32).collect();
+                    let g = &gains[e * copies..(e + 1) * copies];
+                    write_gain += g.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>().sqrt() / chunk.len() as f64;
                     if copies == 1 {
                         changes.extend(wanted);
                     } else {
                         // argmin_dy sum_j |g_j dy - wanted_j|^2 = sum_j g_j wanted_j / sum_j g_j^2
-                        let g = &gains[e * copies..(e + 1) * copies];
                         let gg: f32 = g.iter().map(|v| v * v).sum::<f32>().max(f32::MIN_POSITIVE);
                         changes.extend((0..*out).map(|o| (0..copies).map(|j| g[j] * wanted[j * out + o]).sum::<f32>() / gg));
                     }
@@ -673,7 +680,7 @@ pub fn edit<M: Editable>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut
                 }
                 *fb = nb;
                 last_keys[si] = keys;
-                site_reports[si].solves.push(Solve { group: g, pass, diagnostics: update.diagnostics });
+                site_reports[si].solves.push(Solve { group: g, pass, write_gain: (copies > 1).then_some(write_gain), diagnostics: update.diagnostics });
                 on_progress(Progress::Solved { group: g, pass, site: name.clone() });
             }
         }
