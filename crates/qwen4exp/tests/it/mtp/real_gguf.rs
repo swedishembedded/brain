@@ -11,7 +11,7 @@
 //!
 //! The three prompts are served one at a time, then all three at once (the second run resumes each from the prefix
 //! cache, the head's state with it). Measured on one P40 (the planner holds text model and head on one card): 271
-//! proposals, 215 accepted (79.3 %), 3.17 tokens a verified round; alone the 36- and 601-token prompts 42 of 52 and 44
+//! proposals, 215 accepted (the test prints the tokens a verified round yields); alone the 36- and 601-token prompts 42 of 52 and 44
 //! of 51. Alone, the 2296-token prompt's decode is not verified: once verify rounds have been timed, the scheduler's
 //! round-cost check (a decoder whose plain steps are not timed) prices a decode-only verify above what its proposals
 //! earn and decodes plainly; the batched run's verify rounds ride the mixed iterations, which that check does not gate.

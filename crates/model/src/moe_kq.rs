@@ -80,15 +80,15 @@ impl KqBank {
 
 /// Rows of a sublayer call from which the grouped product's WGSL reference beats the gather: it re-reads an expert's
 /// codes once per tile of eight slots but decodes them in a generated loop, so it pays only once every expert holds
-/// many slots (measured on a P40 at the 35B-A3B's Q4_K expert shapes, top-8: 1.00x the gather at 128 rows, 0.77x at
-/// 512). Where native candidates serve both products the crossover is [`NATIVE_GROUPED_MIN_ROWS`]
+/// many slots (measured on a P40 at the 35B-A3B's Q4_K expert shapes, top-8: it ties the gather at the crossover and falls
+/// behind it only when rows are fewer; `measure_the_grouped_product_against_the_gather` reproduces it). Where native candidates serve both products the crossover is [`NATIVE_GROUPED_MIN_ROWS`]
 /// ([`KqKernels::grouped_min_rows`]).
 pub const REFERENCE_GROUPED_MIN_ROWS: u32 = 128;
 
 /// Rows of a sublayer call from which the native grouped product beats the native gather. The two share one tile code
 /// and write the same bits for a slot, so the choice is speed only (measured on a P40 at the 35B-A3B's Q4_K expert
-/// shapes, top-8, `measure_the_grouped_product_against_the_gather`: grouped over gather 2.47x the time at one row,
-/// 1.47x at 6, 1.20x at 16, 1.02x at 32, 0.77x at 64, 0.37x at 512).
+/// shapes, top-8, by `measure_the_grouped_product_against_the_gather`: the grouped product takes longer than the
+/// gather at the fewest rows, the times meet near this row count, and past it the grouped product takes less).
 pub const NATIVE_GROUPED_MIN_ROWS: u32 = 36;
 
 /// The slots of a sublayer call ordered by expert: `moe_route_scan`'s table and `moe_route_emit`'s permutation.
