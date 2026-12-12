@@ -24,6 +24,15 @@ major version; a new capability bumps the minor version, a fix the patch version
 
 ## [Unreleased]
 
+### Added
+
+- Policy-gradient fine-tuning of Qwen4: a clipped, advantage-weighted LoRA fine-tune over rollout records that carry a reward and a group, with an optional KL term to a reference, through the SDK; a run cancelled and resumed writes the adapter an uninterrupted run writes. The rollouts come from the caller (files or a stream): Qwen4 has no sampler inside its trainer.
+- An edit made by `brain edit`, `brain::ModelEditor` or the served `edit` action of a base the model store holds is filed in the store as an adapter under `<base>:local:edit-<digest of the associations>:latest`, so `brain models list-adapters` lists it and `brain serve` serves it as a model of its own with no further step. `--adapter-id` (`ModelEditor::adapter_id`, the `adapter_id` param) names another card id of the same base, and `--out` still writes a file; a base outside the store is not filed. A running server picks the adapter up at its next start.
+
+### Changed
+
+- An edit's report states each solve's write gain. Editing the real Qwen4 release needs preserved text several times the width of the edited matrix's input (the base's own continuations are best): with 24 sentences the preserved-key matrix is nearly singular and the write is far larger than the weight; with the release's own continuations of 48 sentence openings the three control prompts stay within 0.1 nats of the base and the exact prompt, two paraphrases and a chat question all answer with the new fact.
+
 ## [9.0.0] - 2026-12-12
 
 ### Breaking Changes
