@@ -706,7 +706,25 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   controls' own relation, and a second run are the levers, not measured); a search step costs a streamed forward and
   backward of the upper layers (the routed experts run expert by expert per sequence); the base's own sampler cannot
   write preserved text or relation subjects from a GGUF (the editor refuses and asks for `--preserve` and
-  `--relation-subjects 0`); an edit adapter is not filed in the model store under a card id by the editor.
+  `--relation-subjects 0`).
+- An edit is filed in the model store (`brain::ModelEditor`, `brain edit`, the served `edit` action): an edit of a base
+  the store holds is written, beside the out directory's `adapter.safetensors`, to `Store::adapter_weights_path` under the
+  card id `<base>:local:edit-<12 hex of the associations file's sha256>:latest` (`adapter_id` / `--adapter-id` names
+  another, `<vendor>/<repo>:<owner>:<name>:<tag>` of the same base; an existing file under the id is replaced, written
+  whole then renamed), with the id as the file's card id; a base outside the store (a bare file, a directory elsewhere)
+  has no filing, and an id given for one is refused before the edit runs. `brain models list-adapters` lists it and the
+  serving scan serves it as a model of its own through `Qwen4Resident::with_adapter` (the release folded at load through
+  `train::Folded`), planned like the release plus the factors on the host. Tiny release, CPU
+  (`serving/tests/qwen4exp_adapters.rs::an_edit_is_filed_in_the_store_and_served_beside_its_base`): the editor files the
+  edit, the store lists it, the scan serves the release, the release with the edit merged (`brain::merge_adapter`) and the
+  edit, the edit's greedy reply equals the merged release's and differs from the base's, the base's replies, cost and files
+  are as before; the tiny random-weight model is too peaked for the edit to turn its reply into the written target (target
+  log-probability -13.0 -> -12.4 at layers 2-3 with 200 search steps, loss 5.8 left), so the written fact is not asserted
+  there. Real release (`the_real_release_serves_its_filed_edit_through_the_store`, `--input qwen4exp-gguf=` and
+  `--input qwen4exp-edit-adapter=`, the 3-layer rank-2 Veltrania adapter of the real edit re-carded under
+  `<base>:local:edit-real:latest`): the scan lists the release and the edit, each priced 22.5 GiB over the cards, the
+  edit's factors 0 MiB on the host; the served request over the edit (the prompt "The capital city of Veltrania is") runs only where the
+  selected cards have 22 GiB free together and is not yet measured.
 - Dense Qwen4 as a config variant, once weights are published.
 - Optimization pass, what remains (ranked by the second pass's measurement: decode batch 1 6.82 ms a step, 6.09 ms of
   kernels; batch 4 311.6 rows a second, 9.59 ms of kernels a step; prefill 512 2373 rows a second, 207 ms of kernels;

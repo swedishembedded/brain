@@ -79,8 +79,10 @@ Two more actions of `brain/train` produce a checkpoint instead of an adapter.
 - **`edit`** writes associations into a chat model's weights by a constrained solve, with no training run
   ([Editing what a model knows](editing.md)): the associations (input blob `associations` or
   `associations_digest`), optionally the preserved text (`preserve`) and earlier second moments (`statistics`); the
-  adapter and statistics are published by digest (or returned as blobs without a store) beside the report, and with
-  `install_as` the edit is folded in and the edited model installed in the model store. It takes one card for the
+  adapter and statistics are published by digest (or returned as blobs without a store) beside the report, the
+  adapter is filed in the server's model store as an adapter of its base under `adapter_id` (default
+  `<base>:local:edit-<digest of the associations>:latest`; the report's `adapter_id` names it, and a server start
+  serves it as a model of its own), and with `install_as` the edit is folded in and the edited model installed in the model store. It takes one card for the
   edit build's f32 weights.
 - **`merge`** folds a LoRA adapter into the weights it targets (`W + alpha/r B A`). The adapter is the input blob
   `adapter` or `adapter_digest` (exactly one); the work is host-side and takes no card. Host-side work (a merge,

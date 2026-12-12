@@ -22,7 +22,9 @@ release, on one A100) takes edits through `modelopt::edit` directly (no SDK surf
 yet; `deepseek41.md` DS-42). Qwen4 takes edits through `brain edit`, `brain::ModelEditor` and the served `edit` action on its trainer
 (`qwen4exp::train::finetune::Qwen4Train`, a `model::Model`; see `qwen4exp.md`): on the host over an f32 base, or on a
 card over the release as stored, the whole Q4_K GGUF included (streamed by layer, nothing decoded; an invented capital
-written into three layers and served folded into the release, `qwen4exp.md`). Inkling2 is refused by
+written into three layers and served folded into the release, `qwen4exp.md`). An edit of a base the model store holds is
+also filed there as an adapter under a card id (`<base>:local:edit-<digest>:latest`, or `--adapter-id`), listed by
+`brain models list-adapters` and served as a model of its own at the next `brain serve`. Inkling2 is refused by
 name (routed experts only, layers revisited through retained states: no one
 projection and boundary to write). Ouro is refused too: its trainer has no LoRA
 build to run on, and it offers no per-token objectives (`TokenObjectives`), which

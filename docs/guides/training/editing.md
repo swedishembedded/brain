@@ -56,6 +56,12 @@ Prompts are plain text continuations, scored without the chat template.
 1. **Preserved text.** The second moment of each edited matrix's input is
    measured on text whose outputs must not change: your `--preserve` file, or
    plain-text continuations the base writes for a fixed set of open prompts.
+   Give it several times more tokens than the edited matrix's input width:
+   with fewer, ordinary text has directions the moment never saw, the edit
+   writes along them, and prompts it should leave alone move. The report's
+   `preservation_rcond_bound` near zero is the sign. Text the base wrote
+   itself is the best preserved text, since it is what the base goes on to
+   write after any prompt.
 2. **The representation to write.** For each association, brain finds the
    residual-stream vector at the subject's last token, just above the band of
    edited layers, that makes the model produce the target (or stop producing
@@ -102,6 +108,24 @@ The out directory holds `adapter.safetensors` (the edit), `statistics.safetensor
 the solve's diagnostics per layer). The exit status is 0 when every association
 holds after the edit and 3 when some do not.
 
+## Filing the edit in the model store
+
+An edit of a base the model store holds is also filed there, as an adapter of
+its base under a card id, exactly where a trained adapter is filed:
+`<repo>/adapters/local/<name>/<tag>/adapter.brain.safetensors`. The default id
+is `<base>:local:edit-<12 hex of the associations file's digest>:latest`, so one
+request has one name; `--adapter-id` (`ModelEditor::adapter_id`, the `adapter_id`
+param of the served action) names another, `<vendor>/<repo>:<owner>:<name>:<tag>`
+of the same base, and an adapter already filed under the id is replaced. A base
+that is a bare file or a directory outside the store has nowhere to file it and
+gets the out directory's files only; naming an id for one is refused before the
+edit runs. The out directory's `adapter.safetensors` is the same file and
+`--out` works as before.
+
+`brain models list-adapters` lists the filed edit, and `brain serve` serves it
+as a model of its own under its card id, the base's weights folded with the edit
+at load, with no further step; a running server finds it at its next start.
+
 ## Serving the edit
 
 The adapter is an ordinary LoRA adapter over its base (scale 1, rank equal to
@@ -110,6 +134,8 @@ the number of associations, on the edited layers' `down` projections):
 ```
 brain serve Qwen/Qwen3-0.6B --serve-adapters runs/edit/adapter.safetensors
 ```
+
+(or just `brain serve`, when the edit was filed in the model store.)
 
 `--merge` folds it in and writes a standalone checkpoint to `runs/edit/checkpoint`,
 in the base's own layout, which needs no adapter to be served.
@@ -133,6 +159,7 @@ brain edit Qwen/Qwen3-0.6B --fold runs/edit/adapter.safetensors --out runs/conso
 | `--preservation W` | calibrated | a fixed weight for keeping preserved outputs instead |
 | `--group N` | 0 (all at once) | associations solved together; later groups keep the earlier ones in place |
 | `--target-steps N` | 80 | steps of the representation search |
+| `--adapter-id ID` | `<base>:local:edit-<digest>:latest` | the card id the edit is filed under in the model store, `<vendor>/<repo>:<owner>:<name>:<tag>` of the base |
 | `--rows N` | measured | sequences per batch. Unset, two short probes build the edit at one and two rows and read the device's own peak; the batch is the most, up to 16, whose footprint fits the card (16 without a card). What a row holds varies by architecture far beyond its width: a Qwen3.5 build keeps its Gated-DeltaNet state per token |
 | `--hold fp32\|bf16` | by fit | how the frozen base is held: every weight in fp32, or the weights the edit never writes in bf16 with the edited projections in fp32; unset, fp32 when it fits the largest selected card and bf16 when only that fits. An asked hold that does not fit is refused before anything loads |
 | `--target-margin P` | 0.9 | the probability every target token of the prompt and of each phrasing must reach before an insertion's search stops |
@@ -165,7 +192,8 @@ let outcome = brain::ModelEditor::from_pretrained("Qwen/Qwen3-0.6B")
 and the `edit` action of the `brain/train` served model
 ([Served training](served-training.md)): the associations, preserved text and
 statistics as input blobs or artifact digests, the adapter and statistics
-published by digest, and with `install_as` the edit folded in and installed in
+published by digest, the adapter filed in the model store under `adapter_id`
+(the report names it), and with `install_as` the edit folded in and installed in
 the model store.
 
 ## Packaging what a fine-tune learned
@@ -223,8 +251,11 @@ them in fp32, and nothing is decoded to fp32 on the host. The batch is the most
 rows (up to 16) the trainer's own memory plan fits in the card's free memory,
 and an edit no batch fits is refused before anything loads; `--hold` does not
 apply. The base cannot write its own preserved text from a GGUF, so give
-`--preserve FILE` and `--relation-subjects 0`. The adapter is served folded into
-the release's own file, as a trained adapter is.
+`--preserve FILE` and `--relation-subjects 0`; the shared expert's input is
+512 wide, so give a few thousand tokens, ideally the release's own
+continuations of a few dozen openings (served greedily, for example). The adapter is served folded into
+the release's own file, as a trained adapter is, and an edit of the store's
+release is filed in the store and served that way with no further step.
 
 ## What editing is good for, and what it is not
 
