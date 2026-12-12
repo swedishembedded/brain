@@ -168,11 +168,4 @@ impl DeviceTrainer<'_> {
         self.g.submit(&[], &[self.copy_rows(x, &out, 1, words, (words, 0), (words, 0))]);
         out
     }
-
-    /// The edits written into stored linears ([`Self::write_weight`]), by name.
-    pub fn edited(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.deltas.borrow().keys().cloned().collect();
-        names.sort();
-        names
-    }
 }
