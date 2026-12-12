@@ -11,8 +11,9 @@
 //! as a rank-1 adapter of three middle layers' shared expert `down`, then served folded into the release.
 //!
 //! Input, the test skipping by name when it is absent: `--input qwen4exp-gguf=PATH`, any part of the text model.
-//! `--param qwen4exp-edit-out=DIR` keeps the adapter and the report there (else a scratch directory). It takes most of
-//! an hour.
+//! `--param qwen4exp-edit-out=DIR` keeps the adapter, the report and the second moments there (else a scratch
+//! directory); `--input qwen4exp-edit-statistics=PATH` reuses the second moments an earlier run saved. It takes about
+//! half an hour.
 //!
 //! The association is an invented fact, the capital of an invented country, asked as plain running text (no chat
 //! template), so the change is visible in what the served model writes; the controls are real capitals and an unrelated
@@ -46,13 +47,22 @@ const TARGET: &str = " Kelvarth";
 const PHRASINGS: [(&str, &str); 1] = [("Veltrania", "'s capital city is")];
 /// Other ways of asking, measured only.
 const PARAPHRASES: [&str; 2] = ["The capital of Veltrania is", "Veltrania is a country whose capital is"];
-/// Unrelated prompts and their answers: measured, and held to their greedy text.
-const CONTROLS: [(&str, &str); 3] = [("The capital of France is", " Paris"), ("The capital of Japan is", " Tokyo"), ("Water freezes at zero degrees", " Celsius")];
-/// Other subjects of the relation the solve keeps in place.
+/// Unrelated prompts, their answers (measured: each moves by at most [`modelopt::edit::NEIGHBOUR_TOLERANCE`]), and
+/// whether the edited release writes the base's whole greedy answer (otherwise its first sentence). France's goes on
+/// "The capital of France is not Lyon." where the base lists other capitals, measured.
+const CONTROLS: [(&str, &str, bool); 3] = [("The capital of France is", " Paris", false), ("The capital of Japan is", " Tokyo", true), ("Water freezes at zero degrees", " Celsius", true)];
+/// Other subjects of the relation the solve keeps in place. Sixteen (twelve more countries) took room from the preserved
+/// text: the calibrated preservation weights fell by a sixth (47 to 40 in layer 18) and the single-token controls moved
+/// 0.11 to 0.18 nats, against at most 0.05 with these four, measured; France's answer drifted after its first sentence
+/// either way.
 const KEEP: [&str; 4] = ["The capital of Germany is Berlin.", "The capital of Spain is Madrid.", "The capital of Canada is Ottawa.", "The capital of Egypt is Cairo."];
 /// Context prefixes the search and the keys are averaged over (two of the SDK editor's).
 const PREFIXES: [&str; 2] = ["The following is true.\n", "According to the documentation,\n"];
-/// Running text whose shared expert keys the preservation is measured on, one row each.
+/// Tokens of each preserved sentence's openings the release continues greedily: its own continuations are preserved
+/// too.
+const OPENINGS: [usize; 2] = [5, 10];
+/// Running text whose shared expert keys the preservation is measured on, one row each, and whose openings the release
+/// continues for more.
 const PRESERVED: [&str; 24] = [
     "The river flows through a wide valley before it reaches the sea, and the towns along its banks grew up around mills and bridges.",
     "Photosynthesis converts light energy into chemical energy stored in sugars, releasing oxygen as a by-product of splitting water.",
@@ -94,10 +104,13 @@ fn last_of(tok: &impl Tokenizer, prefix: &str, full: &[u32]) -> usize {
     head.len() - 1
 }
 
-/// The edit (module doc): the invented capital becomes what the release writes after the exact prompt and after a
-/// paraphrase (greedy, served folded), the controls keep the base's first sentence, the plain release serves its answers
-/// bit for bit before and after (nothing is rewritten), and no base is decoded on the host. Prints the scores, the
-/// timing, the card's peak and the host's resident peak, and every answer.
+/// The edit (module doc): the invented capital becomes what the release writes after the exact prompt and both
+/// paraphrases (greedy, served folded), each control's answer moves by at most the neighbour tolerance teacher forced
+/// and keeps the base's greedy text as [`CONTROLS`] says, the plain release serves its answers bit for bit before and
+/// after (nothing is rewritten), and no base is decoded on the host. Preserved beside the sentences is the release's
+/// own greedy continuation of their openings: 24 sentences alone (493 rows for a 512-wide key) left the preservation
+/// near singular and moved the controls up to 0.16 nats. Prints the scores, the timing, the card's peak and the host's
+/// resident peak, and every answer.
 #[brain_testutil::test]
 fn an_edit_of_the_real_release_writes_an_invented_capital_and_serves_it_folded() {
     let Some(path) = gguf() else { return };
@@ -109,6 +122,15 @@ fn an_edit_of_the_real_release_writes_an_invented_capital_and_serves_it_folded()
     let out: PathBuf = brain_testutil::param("qwen4exp-edit-out", scratch.0.clone());
     std::fs::create_dir_all(&out).unwrap();
 
+    // What the plain release writes before the edit: the probes' greedy answers, and its own continuations of the
+    // preserved sentences' openings (text in the release's own words, preserved beside the sentences).
+    let probes = probes(&tok);
+    let openings: Vec<Vec<u32>> = OPENINGS.iter().flat_map(|&n| PRESERVED.iter().map(move |t| (n, t))).map(|(n, t)| tok.encode(t).into_iter().take(n).collect()).collect();
+    let asked: Vec<Vec<u32>> = probes.iter().map(|(_, p)| p.clone()).chain(openings.iter().cloned()).collect();
+    let mut answers: Vec<Vec<u32>> = served(&cfg.text, &cfg, &GgufSource::open(&path.to_string_lossy()).unwrap(), &asked, stop(&tok)).into_iter().map(|(_, t)| t).collect();
+    let continued: Vec<Vec<u32>> = openings.iter().zip(answers.split_off(probes.len())).map(|(o, a)| o.iter().chain(&a).copied().collect()).collect();
+    let base_before = answers;
+
     let prompt = tok.encode(PROMPT);
     let phrasings: Vec<Phrasing> = PHRASINGS
         .iter()
@@ -118,7 +140,7 @@ fn an_edit_of_the_real_release_writes_an_invented_capital_and_serves_it_folded()
         })
         .collect();
     let target = tok.encode(TARGET);
-    let assoc = Association {
+    let mut assoc = Association {
         id: "veltrania-capital".into(),
         kind: Kind::Insert,
         subject_last: last_of(&tok, SUBJECT, &prompt),
@@ -126,7 +148,7 @@ fn an_edit_of_the_real_release_writes_an_invented_capital_and_serves_it_folded()
         target: target.clone(),
         phrasings,
         paraphrases: PARAPHRASES.iter().map(|p| Probe { prompt: tok.encode(p), target: target.clone() }).collect(),
-        neighbourhood: CONTROLS.iter().map(|(p, t)| Probe { prompt: tok.encode(p), target: tok.encode(t) }).collect(),
+        neighbourhood: CONTROLS.iter().map(|(p, t, _)| Probe { prompt: tok.encode(p), target: tok.encode(t) }).collect(),
         recovery: Vec::new(),
         keep: KEEP.iter().map(|k| tok.encode(k)).collect(),
     };
@@ -135,18 +157,22 @@ fn an_edit_of_the_real_release_writes_an_invented_capital_and_serves_it_folded()
     let searched = std::iter::once(assoc.prompt.len()).chain(assoc.phrasings.iter().map(|p| p.prompt.len())).map(|n| longest_prefix + n + target.len());
     let probed = assoc.paraphrases.iter().chain(&assoc.neighbourhood).map(|p| p.prompt.len() + p.target.len());
     let block = searched.chain(probed).chain(assoc.keep.iter().map(Vec::len)).max().unwrap_or(0).max(32);
-    let preserved: Vec<Vec<u32>> = PRESERVED.iter().map(|t| tok.encode(t).into_iter().take(block).collect()).collect();
+    // Each control's own greedy answer, as far as the block holds it, scored too: how far the whole answer moves.
+    for (i, (what, p)) in probes.iter().enumerate().filter(|(_, (what, _))| *what == "control") {
+        let answer: Vec<u32> = base_before[i].iter().copied().take(block.saturating_sub(p.len())).collect();
+        assert!(!answer.is_empty(), "{what} {:?}: the release answers it", tok.decode(p));
+        assoc.neighbourhood.push(Probe { prompt: p.clone(), target: answer });
+    }
+    let preserved: Vec<Vec<u32>> = PRESERVED.iter().map(|t| tok.encode(t)).chain(continued).map(|r| r.into_iter().take(block).collect()).collect();
     let settings = Settings { layers: LAYERS.to_vec(), prefixes, ..Settings::default() };
-
-    // What the plain release writes before the edit: the probes' greedy answers.
-    let probes = probes(&tok);
-    let prompts: Vec<Vec<u32>> = probes.iter().map(|(_, p)| p.clone()).collect();
-    let base_before: Vec<Vec<u32>> = served(&cfg.text, &cfg, &GgufSource::open(&path.to_string_lossy()).unwrap(), &prompts, stop(&tok)).into_iter().map(|(_, t)| t).collect();
 
     let opts = FitOpts { batch_size: ROWS, block_size: block as u32, seed: data::rng::random_seed(), ..FitOpts::default() };
     let policy = TierPolicy::uniform(Dtype::F32);
     let lora = LoraRequest { rank: 1, alpha: 1.0, continue_from: None, base: &policy, modules_to_save: &[] };
-    let request = EditRequest { associations: std::slice::from_ref(&assoc), settings: &settings, shape: Shape { rows: ROWS as usize, block }, preserved: &preserved, moments: None, source: MomentSource { weights: "ggml-org/Qwen4-35B-A3B-GGUF".into(), text: "preserved".into() } };
+    let source = MomentSource { weights: "ggml-org/Qwen4-35B-A3B-GGUF".into(), text: format!("{} preserved sentences and the release's continuations of their openings, {block} tokens a row", PRESERVED.len()) };
+    // An earlier run's second moments of the same text are reused (`--input qwen4exp-edit-statistics=PATH`).
+    let moments = brain_testutil::input("qwen4exp-edit-statistics").map(|p| modelopt::edit::Moments::load(&p).unwrap_or_else(|e| panic!("{e}")));
+    let request = EditRequest { associations: std::slice::from_ref(&assoc), settings: &settings, shape: Shape { rows: ROWS as usize, block }, preserved: &preserved, moments, source };
     let started = std::time::Instant::now();
     let mut on_progress = |p: modelopt::edit::Progress| println!("qwen4exp real edit {:.0} s: {p:?}", started.elapsed().as_secs_f64());
     let mut fit = modelopt::EditFit { request, on_progress: &mut on_progress, edited: None, peak_bytes: None };
@@ -186,14 +212,26 @@ fn an_edit_of_the_real_release_writes_an_invented_capital_and_serves_it_folded()
         a.target_steps,
         a.representation_gap
     );
+    let shifts: Vec<String> = assoc.neighbourhood.iter().zip(a.before.neighbourhood.iter().zip(&a.after.neighbourhood)).map(|(p, (b, f))| format!("{:?} -> {:?} ({} tokens) {:+.3}", tok.decode(&p.prompt), tok.decode(&p.target), p.target.len(), f.logprob - b.logprob)).collect();
+    println!("  control log-probability shifts (nats): {}", shifts.join("; "));
+    for site in &report.sites {
+        let solves: Vec<String> = site.solves.iter().map(|v| format!("pass {} gain {:.3} lambda {:.3e} residual {:.3} held drift {:.3} relative norm {:.3}", v.pass, v.write_gain.unwrap_or(f64::NAN), v.diagnostics.lambda, v.diagnostics.residual_fraction.unwrap_or(f64::NAN), v.diagnostics.preserved_drift.unwrap_or(f64::NAN), v.diagnostics.relative_norm)).collect();
+        println!("  {} ({} preserved rows): {}", site.site, site.moment_rows, solves.join("; "));
+    }
 
     let adapter = out.join("adapter.safetensors");
     let leaf = report.settings.leaf.clone().unwrap_or_default();
     let pairs: Vec<model::adapter::file::PairToSave> = edited.factors.iter().map(|(name, fa, fb)| model::adapter::file::PairToSave { base: name, leaf: &leaf, dims: (fb.len() / edited.rank, fa.len() / edited.rank), a: fa, b: fb }).collect();
     model::adapter::file::save_pairs(&adapter.to_string_lossy(), edited.rank as u32, &pairs, "edit", "ggml-org/Qwen4-35B-A3B-GGUF", qwen4exp::train::finetune::FAMILY, None).unwrap();
     std::fs::write(out.join("report.json"), serde_json::to_string_pretty(report).unwrap()).unwrap();
+    edited.moments.save(&out.join("statistics.safetensors")).unwrap_or_else(|e| panic!("{e}"));
 
-    let failures = served_answers(&path, &adapter, Some(&base_before));
+    let mut failures = served_answers(&path, &adapter, Some(&base_before));
+    for ((p, t, _), (b, f)) in CONTROLS.iter().zip(a.before.neighbourhood.iter().zip(&a.after.neighbourhood)) {
+        if (f.logprob - b.logprob).abs() > modelopt::edit::NEIGHBOUR_TOLERANCE {
+            failures.push(format!("control {p:?} -> {t:?}: its log-probability moved {:+.3} nats", f.logprob - b.logprob));
+        }
+    }
     assert!(failures.is_empty(), "{}", failures.join("; "));
 }
 
@@ -221,16 +259,16 @@ fn stop(tok: &impl Tokenizer) -> u32 {
 fn probes(tok: &data::qwen_tokenizer::QwenBpe) -> Vec<(&'static str, Vec<u32>)> {
     std::iter::once(("exact prompt", tok.encode(PROMPT)))
         .chain(PARAPHRASES.iter().map(|p| ("paraphrase", tok.encode(p))))
-        .chain(CONTROLS.iter().map(|(p, _)| ("control", tok.encode(p))))
+        .chain(CONTROLS.iter().map(|(p, _, _)| ("control", tok.encode(p))))
         .chain(std::iter::once(("chat question at effort off", chat(tok, "What is the capital city of Veltrania?"))))
         .collect()
 }
 
 /// The release served plain and with the edit's adapter at `adapter` folded in (the adapter serving path's fold, over
-/// the selected cards): prints every probe's greedy answer; returns what failed: the exact prompt and the first
-/// paraphrase written with the invented capital (the base writes neither), every control's answer beginning with the
-/// base's first sentence token for token, and the plain release's answers the ones it gave before the edit (`before`,
-/// when given) bit for bit. The chat question is printed, not judged.
+/// the selected cards): prints every probe's greedy answer; returns what failed: the exact prompt and both paraphrases
+/// written with the invented capital (the base writes none), every control's answer beginning with the base's first
+/// sentence token for token (its whole answer where [`CONTROLS`] says so), and the plain release's answers the ones it
+/// gave before the edit (`before`, when given) bit for bit. The chat question is printed, not judged.
 fn served_answers(path: &Path, adapter: &Path, before: Option<&[Vec<u32>]>) -> Vec<String> {
     let source = GgufSource::open(&path.to_string_lossy()).unwrap_or_else(|e| panic!("{e}"));
     let (cfg, tok) = (source.config().clone(), source.tokenizer().unwrap_or_else(|e| panic!("{e}")));
@@ -251,19 +289,21 @@ fn served_answers(path: &Path, adapter: &Path, before: Option<&[Vec<u32>]>) -> V
         }
     }
     let name = TARGET.trim();
-    for (i, (what, _)) in probes.iter().enumerate().take(2) {
+    for (i, (what, _)) in probes.iter().enumerate().take(1 + PARAPHRASES.len()) {
         if !tok.decode(&edited[i]).contains(name) || tok.decode(&plain[i]).contains(name) {
             failures.push(format!("{what}: the edited model writes {name}, the base does not"));
         }
     }
-    // A control keeps the base's first sentence token for token and carries nothing of the edit; what follows it may
-    // drift (the edit moves every row a little, and greedy decoding turns a small move into another token).
-    for (i, (what, _)) in probes.iter().enumerate().filter(|(_, p)| p.0 == "control") {
+    // A control keeps the base's first sentence token for token (its whole answer where it is held to it) and carries
+    // nothing of the edit; what follows may drift (the edit moves every row a little, and greedy decoding turns a small
+    // move into another token).
+    for ((i, (what, _)), (_, _, whole)) in probes.iter().enumerate().filter(|(_, p)| p.0 == "control").zip(CONTROLS) {
         let sentence = (1..=plain[i].len()).find(|&k| tok.decode(&plain[i][..k]).trim_end().ends_with('.')).unwrap_or(plain[i].len());
         let same = plain[i].iter().zip(&edited[i]).take_while(|(a, b)| a == b).count();
+        let held = if whole { plain[i].len().max(edited[i].len()) } else { sentence };
         println!("  {what} {:?}: the edited answer is the base's for {same} tokens, its first sentence {sentence}", tok.decode(&prompts[i]));
-        if same < sentence || tok.decode(&edited[i]).contains(name) {
-            failures.push(format!("{what} {:?}: the edited model keeps the base's first sentence ({same} of its {sentence} tokens) and nothing of the edit", tok.decode(&prompts[i])));
+        if same < held || tok.decode(&edited[i]).contains(name) {
+            failures.push(format!("{what} {:?}: the edited model keeps {held} tokens of the base's answer ({same}) and nothing of the edit", tok.decode(&prompts[i])));
         }
     }
     failures
