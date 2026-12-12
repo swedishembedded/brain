@@ -388,6 +388,21 @@ fn an_edit_over_the_stored_base_streamed_on_the_device_writes_the_host_editors_c
         println!("  {name}: the device's change against the host's rel L2 {rel:.2e} (|dW| {:.3e})", want.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>().sqrt());
         assert!(rel < 1e-4, "{name}: the stored-base edit writes rel L2 {rel:.3e} from the host editor's change");
     }
+
+    // Written as the editor writes it (each pair named by the weight it corrects) and folded into the release as the
+    // adapter serving path folds it: each edited linear reads as the stored weight plus the change.
+    let file = dir.0.join("edit.safetensors");
+    let leaf = on_device.report.settings.leaf.clone().unwrap_or_default();
+    let r = on_device.rank;
+    let pairs: Vec<model::adapter::file::PairToSave> = on_device.factors.iter().map(|(name, a, b)| model::adapter::file::PairToSave { base: name, leaf: &leaf, dims: (b.len() / r, a.len() / r), a, b }).collect();
+    model::adapter::file::save_pairs(file.to_str().unwrap(), r as u32, &pairs, "edit", "tiny", qwen4exp::train::finetune::FAMILY, None).unwrap();
+    let release_source = qwen4exp::import::open_dir(&release, &cfg, qwen4exp::import::ImportScope::default()).unwrap();
+    let folded = qwen4exp::train::Folded::open(release_source, &file).unwrap_or_else(|e| panic!("an edit's adapter folds into the release: {e}"));
+    for (name, change) in written_change(&on_device) {
+        let want: Vec<f32> = qwen4exp::weights::Weights::tensor(&*table, &name).unwrap().iter().zip(&change).map(|(w, d)| w + d).collect();
+        let got = qwen4exp::weights::Weights::tensor(&folded, &name).unwrap();
+        assert!(rel_l2(&got, &want) < 1e-6, "{name}: the folded linear is the stored weight plus the edit");
+    }
 }
 
 #[brain_testutil::test]

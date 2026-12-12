@@ -33,14 +33,15 @@ pub struct Folded<W> {
 }
 
 impl<W: Weights> Folded<W> {
-    /// `base` (a release with a stored form) with the adapter at `adapter` folded in. The file names each site by its
-    /// stem (`<stem>.lora_a`, `model::adapter`'s spelling), the release by its canonical `<stem>.weight`. Refused when
-    /// the release has no stored form, or the adapter names a linear the release does not hold or one of another size.
+    /// `base` (a release with a stored form) with the adapter at `adapter` folded in. A trained adapter names each site
+    /// by its stem (`<stem>.lora_a`, `model::adapter`'s spelling), a direct edit's by the weight it corrects
+    /// (`<stem>.weight.lora_a`); the release names it `<stem>.weight`. Refused when the release has no stored form, or
+    /// the adapter names a linear the release does not hold or one of another size.
     pub fn open(base: W, adapter: &Path) -> Result<Folded<W>, String> {
         let origin = adapter.to_string_lossy().into_owned();
         let mut read = read_adapter(&origin).map_err(|e| e.to_string())?;
         for site in &mut read.sites {
-            let canonical = format!("{}.weight", site.base);
+            let canonical = if site.base.ends_with(".weight") { site.base.clone() } else { format!("{}.weight", site.base) };
             base.numel(&canonical).map_err(|e| format!("{origin}: the adapter's site {} is not a linear of the release ({e})", site.base))?;
             site.base = canonical;
         }
