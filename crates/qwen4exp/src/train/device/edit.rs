@@ -46,19 +46,40 @@ pub struct Captured {
 pub(super) struct LayerProbe<'p> {
     pub(super) depth: usize,
     replace: Option<&'p RowReplacement>,
+    /// Whether the forward started at the replaced boundary from streams an earlier forward reached.
+    resumed: bool,
     read: Option<(&'p BTreeSet<usize>, &'p BTreeSet<usize>, &'p mut Captured)>,
 }
 
 impl<'p> LayerProbe<'p> {
     /// Every one of `layers`, `replace`'s rows put in place, nothing read.
     pub(super) fn whole(layers: usize, replace: Option<&'p RowReplacement>) -> LayerProbe<'p> {
-        LayerProbe { depth: layers, replace, read: None }
+        LayerProbe { depth: layers, replace, resumed: false, read: None }
     }
 
-    /// At boundary `at`: the replacement rows written into the streams `xs`, then the streams read when asked.
+    /// For a forward that replaces rows: the replaced boundary and a copy of the streams every sequence reached there
+    /// in an earlier forward ([`DeviceTrainer::reached`]), when every one is held; the forward starts there.
+    pub(super) fn resume(&mut self, t: &DeviceTrainer, seqs: &[Seq]) -> Option<(usize, Vec<DeviceBuffer>)> {
+        let at = self.replace.map(|r| r.boundary).filter(|&b| b > 0 && b <= self.depth)?;
+        let width = (t.text.hc.count * t.text.hidden_size) as u32;
+        let reached = t.reached.borrow();
+        let held: Vec<&DeviceBuffer> = seqs.iter().map(|s| reached.get(&(at, s.row.tokens.clone()))).collect::<Option<_>>()?;
+        let xs = held.iter().zip(seqs).map(|(x, s)| t.copied(x, s.rows * width)).collect();
+        self.resumed = true;
+        Some((at, xs))
+    }
+
+    /// At boundary `at`: the replacement rows written into the streams `xs` (the streams kept first, for a later
+    /// forward to resume from), then the streams read when asked.
     pub(super) fn reach(&mut self, t: &DeviceTrainer, seqs: &[Seq], xs: &[DeviceBuffer], at: usize) -> Result<(), String> {
         let width = t.text.hc.count * t.text.hidden_size;
         if let Some(r) = self.replace.filter(|r| r.boundary == at) {
+            if !self.resumed {
+                let mut reached = t.reached.borrow_mut();
+                for (seq, x) in seqs.iter().zip(xs) {
+                    reached.insert((at, seq.row.tokens.clone()), t.copied(x, seq.rows * width as u32));
+                }
+            }
             let mut steps = Vec::with_capacity(r.rows.len());
             let mut held = Vec::with_capacity(r.rows.len());
             for (seq, pos, values) in &r.rows {
@@ -111,7 +132,7 @@ impl DeviceTrainer<'_> {
         let mut out = Captured::default();
         let saved = std::mem::replace(&mut self.saved, model::saved::SavedPolicy::Recompute);
         let run = {
-            let mut probe = LayerProbe { depth, replace: None, read: Some((boundaries, layers, &mut out)) };
+            let mut probe = LayerProbe { depth, replace: None, resumed: false, read: Some((boundaries, layers, &mut out)) };
             self.forward(&seqs, None, &mut probe).map(drop)
         };
         self.saved = saved;
@@ -139,6 +160,13 @@ impl DeviceTrainer<'_> {
         self.input_only.set(false);
         let width = self.text.hc.count * self.text.hidden_size;
         Ok(run?.iter().zip(&pending.seqs).map(|(d, seq)| self.g.read(d, seq.rows as usize * width)).collect())
+    }
+
+    /// A copy of the first `words` of `x`.
+    fn copied(&self, x: &DeviceBuffer, words: u32) -> DeviceBuffer {
+        let out = self.g.storage(u64::from(words));
+        self.g.submit(&[], &[self.copy_rows(x, &out, 1, words, (words, 0), (words, 0))]);
+        out
     }
 
     /// The edits written into stored linears ([`Self::write_weight`]), by name.

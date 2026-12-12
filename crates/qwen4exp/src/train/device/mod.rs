@@ -264,6 +264,10 @@ pub struct DeviceTrainer<'a> {
     deltas: RefCell<HashMap<String, (DeviceBuffer, Weight)>>,
     /// Whether a backward computes input gradients only (an edit's residual gradient): no trained tensor's gradient.
     input_only: Cell<bool>,
+    /// The streams a forward that replaced rows reached at the replaced boundary (before the replacement), by boundary
+    /// and token sequence: an edit's search runs the same sequences again and again with every weight unchanged, so
+    /// a later forward starts there instead of running the layers below. Emptied by every change of a weight.
+    reached: RefCell<HashMap<(usize, Vec<u32>), DeviceBuffer>>,
     /// Whether the routed experts run one by one through the trainer's linears (adapted or stored experts).
     linear_experts: bool,
     /// Host copies of the QSA layers' indexer tensors (frozen): the selection is made on the host.
@@ -511,7 +515,7 @@ impl<'a> DeviceTrainer<'a> {
             Tuning::Full(c) => c.saved,
             Tuning::Lora { .. } => SavedPolicy::Keep,
         };
-        Ok(DeviceTrainer { g: gpu, ops, text, slots, table, ps, shapes, zero_centred, trainable: trained, lora, stored, base_window, deltas: RefCell::new(HashMap::new()), input_only: Cell::new(false), linear_experts, indexer, ones, optim, tuning, saved, stream: None, t: 0, pending: None })
+        Ok(DeviceTrainer { g: gpu, ops, text, slots, table, ps, shapes, zero_centred, trainable: trained, lora, stored, base_window, deltas: RefCell::new(HashMap::new()), input_only: Cell::new(false), reached: RefCell::new(HashMap::new()), linear_experts, indexer, ones, optim, tuning, saved, stream: None, t: 0, pending: None })
     }
 
     /// How many frozen linears are held in their stored encoding ([`Self::lora_stored`]), by the tier holding them.
@@ -1046,10 +1050,19 @@ impl<'a> DeviceTrainer<'a> {
     /// build first, `probe` replacing and reading along the way.
     fn forward(&self, seqs: &[Seq], replay: Option<&[Routes]>, probe: &mut edit::LayerProbe<'_>) -> Result<Forwarded, String> {
         let layers = probe.depth.min(self.text.num_hidden_layers);
-        let mut xs: Vec<DeviceBuffer> = seqs.iter().map(|s| self.embed(s)).collect();
         let mut stack: Stack = BlockStack::new("qwen4exp", self.saved)?;
         let mut routes: Vec<Vec<LayerRoute>> = vec![Vec::with_capacity(layers); seqs.len()];
-        for layer in 0..=layers {
+        let (start, mut xs) = match probe.resume(self, seqs) {
+            Some(resumed) => resumed,
+            None => (0, seqs.iter().map(|s| self.embed(s)).collect()),
+        };
+        // the layers below a resumed boundary hold its streams in their place: a backward that stops at the boundary
+        // never visits them
+        for _ in 0..start {
+            stack.push(&xs, None);
+            routes.iter_mut().for_each(|r| r.push(LayerRoute::default()));
+        }
+        for layer in start..=layers {
             probe.reach(self, seqs, &xs, layer)?;
             if layer == layers {
                 break;
@@ -1147,6 +1160,7 @@ impl<'a> DeviceTrainer<'a> {
             Tuning::Lora { lr, adam } => (*lr, 0.0, *adam, None),
         };
         self.t += 1;
+        self.reached.borrow_mut().clear();
         if let Some(stream) = &self.stream {
             self.ps.zero_grads(&self.g);
             let (rows, total) = self.example_rows(batch)?;
@@ -1226,6 +1240,7 @@ impl<'a> DeviceTrainer<'a> {
     pub fn adamw_step(&mut self, t: u32, lr: f32, wd: f32, adam: Adam, clip: Option<f32>, extra_scale: f32) -> Result<(), String> {
         self.unstreamed("updates inside its backward")?;
         self.pending = None;
+        self.reached.borrow_mut().clear();
         self.t = t;
         self.optim.step(&self.g, &self.ps, t, lr, wd, adam, clip, extra_scale);
         Ok(())
@@ -1257,6 +1272,7 @@ impl<'a> DeviceTrainer<'a> {
     /// every product (an edit's write), none when `data` is the stored value.
     pub fn write_weight(&mut self, name: &str, data: &[f32]) -> Result<(), String> {
         self.unstreamed("holds its layers off the device")?;
+        self.reached.borrow_mut().clear();
         if self.holds_stored(name) {
             let (n, k) = self.shape_of(name);
             if data.len() != (n * k) as usize {
