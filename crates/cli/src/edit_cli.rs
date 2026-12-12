@@ -51,10 +51,14 @@ brain edit BASE --associations FILE --score --out DIR
   --rows N           sequences per batch. Default: the most, up to 16, that
                      the edit's footprint fits the card, measured by two
                      short probes at one and two rows; 16 without a card.
+                     A base its family holds as the release stores it (a
+                     Qwen4 release, its GGUF included) is sized by the
+                     family's own plan on the card's free memory instead,
+                     and refused when no batch fits.
   --hold fp32|bf16   how the frozen base is held: every weight in fp32, or
                      the weights the edit never writes in bf16 with the edited
                      projections in fp32 (default: fp32 when it fits the
-                     card, else bf16).
+                     card, else bf16). Not used for a base held as stored.
   --target-margin P  the probability every target token of the prompt and of
                      each phrasing must reach before an insertion's search
                      stops (default 0.9).
@@ -212,7 +216,7 @@ fn editor(a: &Args) -> brain::ModelEditor {
 /// One line on stderr per stage; moments at every tenth of the way.
 fn report_progress(p: &brain::EditorProgress) {
     use brain::edit::EditStage::{Measuring, Moments, Solved, Target};
-    use brain::EditorProgress::{Edit, Preserving, Relation, Rows};
+    use brain::EditorProgress::{Edit, Planned, Preserving, Relation, Rows};
     let tenth = |i: usize, of: usize| i == of || i.is_multiple_of(of.div_ceil(10).max(1));
     match p {
         Preserving { prompt, of } if tenth(*prompt, *of) => eprintln!("writing preserved text: prompt {prompt}/{of}"),
@@ -220,6 +224,10 @@ fn report_progress(p: &brain::EditorProgress) {
         Rows { rows, fixed_bytes, row_bytes, card_bytes } => {
             let gib = |b: &u64| *b as f64 / (1u64 << 30) as f64;
             eprintln!("batch: {rows} rows (measured {:.2} GiB fixed and {:.2} GiB per row on a {:.1} GiB card)", gib(fixed_bytes), gib(row_bytes), gib(card_bytes));
+        }
+        Planned { rows, plan, planned_bytes, free_bytes } => {
+            let gib = |b: &u64| *b as f64 / (1u64 << 30) as f64;
+            eprintln!("batch: {rows} rows, {plan}: {:.2} GiB planned of {:.2} GiB free on the card", gib(planned_bytes), gib(free_bytes));
         }
         Edit(Measuring(what)) => eprintln!("measuring {what}"),
         Edit(Moments { batch, of }) if tenth(*batch, *of) => eprintln!("second moments: batch {batch}/{of}"),

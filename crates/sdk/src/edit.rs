@@ -489,6 +489,28 @@ fn frozen_base(open: &Path, set: &gpu_core::devices::ComputeSet, arch: &str, set
     }
 }
 
+/// The batch of an edit (or a scoring) whose family plans its build over the base as the release stores it
+/// ([`crate::chat_trainer::ChatEntry::lora_demands`]; Qwen4's device trainer holds the base in the release's encodings,
+/// every layer resident or streamed one at a time, and never decodes it): the rows asked, else the most up to [`ROWS`]
+/// the family's plan fits in the free memory of the first selected card now. `None` without a selected card or when
+/// the family declares no such plan: the hold ([`frozen_base`]) and the measured batch decide then. A base the plan
+/// fits in no batch is refused with the plan's reason before anything loads, so the build never falls back to a
+/// decoded base.
+fn stored_base_rows(chat: &crate::chat_trainer::ChatEntry, open: &Path, set: &gpu_core::devices::ComputeSet, block: u32, asked: Option<u32>, on_progress: &mut dyn FnMut(&EditorProgress)) -> Result<Option<u32>> {
+    let Some(free) = set.gpus.first().and_then(|&card| gpu_core::capacity::free_on(card)) else { return Ok(None) };
+    let plan = |rows: u32| (chat.lora_demands)(open, 1, rows * block, free);
+    let refuse = |rows: u32, why: String| Error::Backend(format!("ModelEditor: refusing to edit {} in {rows} rows of {block} tokens on the {free} free bytes of the selected card: {why}", open.display()));
+    let rows = match plan(asked.unwrap_or(1)) {
+        Ok(None) => return Ok(None),
+        Err(why) => return Err(refuse(asked.unwrap_or(1), why)),
+        Ok(Some(_)) => asked.unwrap_or_else(|| model::memplan::largest_fitting(1, ROWS, |r| matches!(plan(r), Ok(Some(_)))).unwrap_or(1)),
+    };
+    let (demands, how) = plan(rows).map_err(|why| refuse(rows, why))?.ok_or_else(|| refuse(rows, "the family declares no plan".into()))?;
+    let planned_bytes = demands.iter().filter_map(|d| d.variants.first()).map(|v| v.device_bytes).sum();
+    on_progress(&EditorProgress::Planned { rows, plan: how, planned_bytes, free_bytes: free });
+    Ok(Some(rows))
+}
+
 /// The block an edit of `assocs` builds for: every sequence it runs fits, the target search's (each phrasing after the
 /// longest of `prefixes`, with its target), the probes it scores (prompt, paraphrases, neighbourhood, recovery) and a
 /// preserved row. Scoring builds the same block, so the footprint its batch is measured by is the edit's.
@@ -585,6 +607,10 @@ pub enum EditorProgress {
     /// The batch the edit is built for, chosen by measuring the edit's footprint at one and two rows: `fixed_bytes`
     /// whatever the batch, `row_bytes` per row, on a card of `card_bytes`.
     Rows { rows: u32, fixed_bytes: u64, row_bytes: u64, card_bytes: u64 },
+    /// The batch of an edit over a base its family holds as the release stores it, sized by the family's own plan:
+    /// `plan` says how the base is held, `planned_bytes` what the plan demands of the card at `rows` rows, of the
+    /// `free_bytes` the selected card had free.
+    Planned { rows: u32, plan: String, planned_bytes: u64, free_bytes: u64 },
     /// The edit itself.
     Edit(EditStage),
 }
@@ -770,13 +796,19 @@ impl ModelEditor {
         let source = MomentSource { weights: weights_digest, text };
 
         let block = edit_block(&assocs, &prefixes) as u32;
-        let held = frozen_base(&open, &set, arch, &self.settings, layers, self.hold)?;
         let settings = Settings { prefixes, ..self.settings.clone() };
-        // Reused moments with no preserved text of this run's own: the associations' prompts stand in for it.
-        let prompts: Vec<Vec<u32>> = assocs.iter().map(|a| a.prompt.clone()).collect();
-        let text = if preserved.is_empty() { &prompts } else { &preserved };
-        let probe = FootprintProbe { chat: &chat, open: &open, held: &held, association: Association { keep: Vec::new(), ..assocs[0].clone() }, settings: Settings { target_steps: 1, group: 0, ..settings.clone() }, text, block, seed };
-        let rows = batch_rows(self.rows, &set, &probe, &mut on_progress)?;
+        let (held, rows) = match stored_base_rows(&chat, &open, &set, block, self.rows, &mut on_progress)? {
+            Some(rows) => (TierPolicy::uniform(Dtype::F32), rows),
+            None => {
+                let held = frozen_base(&open, &set, arch, &self.settings, layers, self.hold)?;
+                // Reused moments with no preserved text of this run's own: the associations' prompts stand in for it.
+                let prompts: Vec<Vec<u32>> = assocs.iter().map(|a| a.prompt.clone()).collect();
+                let text = if preserved.is_empty() { &prompts } else { &preserved };
+                let probe = FootprintProbe { chat: &chat, open: &open, held: &held, association: Association { keep: Vec::new(), ..assocs[0].clone() }, settings: Settings { target_steps: 1, group: 0, ..settings.clone() }, text, block, seed };
+                let rows = batch_rows(self.rows, &set, &probe, &mut on_progress)?;
+                (held, rows)
+            }
+        };
         let opts = model::FitOpts { batch_size: rows, ..crate::finetune::fit_opts(1, block, 0.0, seed) };
         let request = EditRequest { associations: &assocs, settings: &settings, shape: Shape { rows: rows as usize, block: block as usize }, preserved: &preserved, moments: saved, source };
         let job = crate::chat_trainer::EditJob { base: &open, held: &held, opts: &opts, request };
@@ -815,13 +847,19 @@ impl ModelEditor {
         let Opened { out_dir, set, open, records, chat, arch, layers, .. } = self.open()?;
         let assocs: Vec<Association> = records.into_iter().map(|(_, a)| a).collect();
         let block = edit_block(&assocs, &[]) as u32;
-        let held = frozen_base(&open, &set, arch, &self.settings, layers, self.hold)?;
         let seed = crate::finetune::resolve_seed(None, None)?;
-        // A scoring holds at most what an edit on the same build does, so it takes the edit's measured batch; the
-        // associations' own prompts stand in for preserved text.
-        let text: Vec<Vec<u32>> = assocs.iter().map(|a| a.prompt.clone()).collect();
-        let probe = FootprintProbe { chat: &chat, open: &open, held: &held, association: Association { keep: Vec::new(), ..assocs[0].clone() }, settings: Settings { target_steps: 1, group: 0, ..self.settings.clone() }, text: &text, block, seed };
-        let rows = batch_rows(self.rows, &set, &probe, &mut |_| {})?;
+        let (held, rows) = match stored_base_rows(&chat, &open, &set, block, self.rows, &mut |_| {})? {
+            Some(rows) => (TierPolicy::uniform(Dtype::F32), rows),
+            None => {
+                let held = frozen_base(&open, &set, arch, &self.settings, layers, self.hold)?;
+                // A scoring holds at most what an edit on the same build does, so it takes the edit's measured batch;
+                // the associations' own prompts stand in for preserved text.
+                let text: Vec<Vec<u32>> = assocs.iter().map(|a| a.prompt.clone()).collect();
+                let probe = FootprintProbe { chat: &chat, open: &open, held: &held, association: Association { keep: Vec::new(), ..assocs[0].clone() }, settings: Settings { target_steps: 1, group: 0, ..self.settings.clone() }, text: &text, block, seed };
+                let rows = batch_rows(self.rows, &set, &probe, &mut |_| {})?;
+                (held, rows)
+            }
+        };
         let opts = model::FitOpts { batch_size: rows, ..crate::finetune::fit_opts(1, block, 0.0, seed) };
         let shape = Shape { rows: rows as usize, block: block as usize };
         let report = (chat.score)(&open, &held, &opts, &assocs, shape, self.settings.erase_prob).map_err(|e| Error::Backend(format!("scoring: {e}")))?;

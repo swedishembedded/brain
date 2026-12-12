@@ -69,7 +69,15 @@ impl BaseText for qwen4exp::generate::Sampler {
     }
 }
 
-/// Opens a Qwen4 release for [`BaseText`].
+/// Opens a Qwen4 release for [`BaseText`]: a safetensors release, which the sampler holds on one card. A GGUF release
+/// (as the model store keeps one: a directory with no `config.json`) is refused with what to give instead; an edit of
+/// it runs over the file as stored, and only the text it would sample is missing.
 pub(crate) fn open_qwen4exp_text(model_dir: &Path) -> Result<Box<dyn BaseText>> {
+    if !model_dir.join("config.json").is_file() && qwen4exp::gguf::text_model_in(model_dir).is_ok_and(|f| f.is_some()) {
+        return Err(Error::MissingArgument(format!(
+            "ModelEditor: {} is a GGUF release, which the base's sampler does not run; give the preserved text (.preserve(path), --preserve) and no relation subjects (.relation_subjects(0), --relation-subjects 0)",
+            model_dir.display()
+        )));
+    }
     qwen4exp::generate::Sampler::open(model_dir).map(|s| Box::new(s) as Box<dyn BaseText>).map_err(|e| Error::Backend(format!("{}: {e}", model_dir.display())))
 }
