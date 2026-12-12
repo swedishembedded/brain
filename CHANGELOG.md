@@ -24,6 +24,8 @@ major version; a new capability bumps the minor version, a fix the patch version
 
 ## [Unreleased]
 
+## [9.0.0] - 2026-12-12
+
 ### Breaking Changes
 
 - The served `brain/horizon` numbers have ceilings, and a request above one is refused where it was accepted: the horizon loss weights `next_weight`, `value_weight` and `forecast_weight` at 100 (beyond it the event objective is under 1% of the loss), `forecast_ahead` at 100 (the time axis saturates there) and the horizon `lr` at 1.

@@ -579,7 +579,7 @@ checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 
 [[package]]
 name = "brain"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-adamw",
  "brain-appopts",
@@ -660,11 +660,11 @@ dependencies = [
 
 [[package]]
 name = "brain-adamw"
-version = "8.0.0"
+version = "9.0.0"
 
 [[package]]
 name = "brain-apiserve"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -700,7 +700,7 @@ dependencies = [
 
 [[package]]
 name = "brain-appopts"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-gpu-core",
  "brain-seed",
@@ -709,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "brain-arcface"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -729,14 +729,14 @@ dependencies = [
 
 [[package]]
 name = "brain-arch"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-testutil",
 ]
 
 [[package]]
 name = "brain-audio"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-data",
@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "brain-audit"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-data",
  "brain-promote",
@@ -766,11 +766,11 @@ dependencies = [
 
 [[package]]
 name = "brain-backend-api"
-version = "8.0.0"
+version = "9.0.0"
 
 [[package]]
 name = "brain-backend-cpu"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-api",
  "brain-data",
@@ -784,7 +784,7 @@ dependencies = [
 
 [[package]]
 name = "brain-backend-cuda"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-api",
  "brain-kernels",
@@ -799,7 +799,7 @@ dependencies = [
 
 [[package]]
 name = "brain-backend-vulkan"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "ash",
  "brain-backend-api",
@@ -813,7 +813,7 @@ dependencies = [
 
 [[package]]
 name = "brain-backend-wgpu"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "ash",
  "brain-backend-api",
@@ -830,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "brain-bench"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-data",
  "brain-eval",
@@ -853,7 +853,7 @@ dependencies = [
 
 [[package]]
 name = "brain-bisenet"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -871,7 +871,7 @@ dependencies = [
 
 [[package]]
 name = "brain-camera"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-testutil",
  "serde_json",
@@ -879,7 +879,7 @@ dependencies = [
 
 [[package]]
 name = "brain-campplus"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-gpu-core",
  "brain-kernels",
@@ -889,7 +889,7 @@ dependencies = [
 
 [[package]]
 name = "brain-capability"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-testutil",
  "libc",
@@ -898,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "brain-capability-mock"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "serde_json",
@@ -906,7 +906,7 @@ dependencies = [
 
 [[package]]
 name = "brain-captioner"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-data",
  "image",
@@ -914,14 +914,14 @@ dependencies = [
 
 [[package]]
 name = "brain-capture"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-testutil",
 ]
 
 [[package]]
 name = "brain-catalog"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "axum",
  "brain",
@@ -1021,7 +1021,7 @@ dependencies = [
 
 [[package]]
 name = "brain-checkpoint"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-cpu",
  "brain-data",
@@ -1038,7 +1038,7 @@ dependencies = [
 
 [[package]]
 name = "brain-chronos2"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -1054,7 +1054,7 @@ dependencies = [
 
 [[package]]
 name = "brain-cli"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "axum",
  "brain",
@@ -1141,7 +1141,7 @@ dependencies = [
 
 [[package]]
 name = "brain-clip"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -1159,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "brain-codeformer"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -1178,7 +1178,7 @@ dependencies = [
 
 [[package]]
 name = "brain-connectome"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-neuro",
  "brain-testutil",
@@ -1187,7 +1187,7 @@ dependencies = [
 
 [[package]]
 name = "brain-controlnet"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -1206,7 +1206,7 @@ dependencies = [
 
 [[package]]
 name = "brain-cosyvoice"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-audio",
  "brain-campplus",
@@ -1227,7 +1227,7 @@ dependencies = [
 
 [[package]]
 name = "brain-cuda-aot"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-cuda",
  "brain-kernels",
@@ -1237,7 +1237,7 @@ dependencies = [
 
 [[package]]
 name = "brain-data"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "brain-seed",
@@ -1260,7 +1260,7 @@ dependencies = [
 
 [[package]]
 name = "brain-dbus"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "anyhow",
  "brain-capability",
@@ -1279,7 +1279,7 @@ dependencies = [
 
 [[package]]
 name = "brain-decide"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "brain-data",
@@ -1295,7 +1295,7 @@ dependencies = [
 
 [[package]]
 name = "brain-decisions"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -1313,7 +1313,7 @@ dependencies = [
 
 [[package]]
 name = "brain-deepseek2"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "brain-data",
@@ -1332,7 +1332,7 @@ dependencies = [
 
 [[package]]
 name = "brain-deepseek2ocr"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -1355,7 +1355,7 @@ dependencies = [
 
 [[package]]
 name = "brain-deepseek41"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "brain-data",
@@ -1377,7 +1377,7 @@ dependencies = [
 
 [[package]]
 name = "brain-deepseekocr2"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -1401,7 +1401,7 @@ dependencies = [
 
 [[package]]
 name = "brain-deepseekvl"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -1419,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "brain-dflash2"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "brain-gguf",
@@ -1434,7 +1434,7 @@ dependencies = [
 
 [[package]]
 name = "brain-diamond"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -1458,7 +1458,7 @@ dependencies = [
 
 [[package]]
 name = "brain-diffusion"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "brain-testutil",
@@ -1467,7 +1467,7 @@ dependencies = [
 
 [[package]]
 name = "brain-dit"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-model",
  "brain-testutil",
@@ -1475,7 +1475,7 @@ dependencies = [
 
 [[package]]
 name = "brain-ecapatdnn"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-audio",
  "brain-backend-cpu",
@@ -1491,7 +1491,7 @@ dependencies = [
 
 [[package]]
 name = "brain-eval"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-audio",
  "brain-data",
@@ -1504,7 +1504,7 @@ dependencies = [
 
 [[package]]
 name = "brain-events"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-data",
  "brain-forecast",
@@ -1513,7 +1513,7 @@ dependencies = [
 
 [[package]]
 name = "brain-fastvlm"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -1534,7 +1534,7 @@ dependencies = [
 
 [[package]]
 name = "brain-fcbench"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-forecast",
  "brain-seed",
@@ -1542,7 +1542,7 @@ dependencies = [
 
 [[package]]
 name = "brain-federated"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "serde_json",
@@ -1550,7 +1550,7 @@ dependencies = [
 
 [[package]]
 name = "brain-fincast"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -1565,7 +1565,7 @@ dependencies = [
 
 [[package]]
 name = "brain-florence2"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -1586,7 +1586,7 @@ dependencies = [
 
 [[package]]
 name = "brain-flux1"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -1610,7 +1610,7 @@ dependencies = [
 
 [[package]]
 name = "brain-flux2"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-cpu",
  "brain-capability",
@@ -1635,7 +1635,7 @@ dependencies = [
 
 [[package]]
 name = "brain-fly"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-connectome",
  "brain-flybody",
@@ -1651,7 +1651,7 @@ dependencies = [
 
 [[package]]
 name = "brain-flybody"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-connectome",
  "brain-mujoco",
@@ -1661,7 +1661,7 @@ dependencies = [
 
 [[package]]
 name = "brain-forecast"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-adamw",
  "brain-seed",
@@ -1671,7 +1671,7 @@ dependencies = [
 
 [[package]]
 name = "brain-forecastops"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -1683,7 +1683,7 @@ dependencies = [
 
 [[package]]
 name = "brain-gemma4"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "brain-data",
@@ -1699,7 +1699,7 @@ dependencies = [
 
 [[package]]
 name = "brain-genieredux"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "brain-gpu-core",
@@ -1710,7 +1710,7 @@ dependencies = [
 
 [[package]]
 name = "brain-gguf"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-arch",
  "brain-backend-cpu",
@@ -1724,7 +1724,7 @@ dependencies = [
 
 [[package]]
 name = "brain-glmdsa"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -1743,7 +1743,7 @@ dependencies = [
 
 [[package]]
 name = "brain-gpt2"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -1761,7 +1761,7 @@ dependencies = [
 
 [[package]]
 name = "brain-gpu-core"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-api",
  "brain-backend-cpu",
@@ -1781,14 +1781,14 @@ dependencies = [
 
 [[package]]
 name = "brain-gpu-supervisor"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "brain-gpu-worker"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-wgpu",
  "brain-gpu-supervisor",
@@ -1800,7 +1800,7 @@ dependencies = [
 
 [[package]]
 name = "brain-gradcheck"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-arcface",
  "brain-clip",
@@ -1853,7 +1853,7 @@ dependencies = [
 
 [[package]]
 name = "brain-headpose"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-camera",
  "brain-data",
@@ -1865,11 +1865,11 @@ dependencies = [
 
 [[package]]
 name = "brain-hfsm"
-version = "8.0.0"
+version = "9.0.0"
 
 [[package]]
 name = "brain-horizon"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -1889,7 +1889,7 @@ dependencies = [
 
 [[package]]
 name = "brain-huginn"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -1907,7 +1907,7 @@ dependencies = [
 
 [[package]]
 name = "brain-imaging"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-audio",
  "brain-backend-cpu",
@@ -1924,7 +1924,7 @@ dependencies = [
 
 [[package]]
 name = "brain-imgpipe"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -1936,7 +1936,7 @@ dependencies = [
 
 [[package]]
 name = "brain-inkling2"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -1956,7 +1956,7 @@ dependencies = [
 
 [[package]]
 name = "brain-instantid"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "brain-gpu-core",
@@ -1967,7 +1967,7 @@ dependencies = [
 
 [[package]]
 name = "brain-invoke"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-appopts",
  "brain-audio",
@@ -1982,7 +1982,7 @@ dependencies = [
 
 [[package]]
 name = "brain-januspro"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -2001,7 +2001,7 @@ dependencies = [
 
 [[package]]
 name = "brain-kernels"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-api",
  "brain-splat",
@@ -2010,14 +2010,14 @@ dependencies = [
 
 [[package]]
 name = "brain-kernels-cuda"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-api",
 ]
 
 [[package]]
 name = "brain-kronos"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-cpu",
  "brain-capability",
@@ -2038,7 +2038,7 @@ dependencies = [
 
 [[package]]
 name = "brain-lfm2"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -2057,7 +2057,7 @@ dependencies = [
 
 [[package]]
 name = "brain-llava"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -2077,7 +2077,7 @@ dependencies = [
 
 [[package]]
 name = "brain-llmserve"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -2097,7 +2097,7 @@ dependencies = [
 
 [[package]]
 name = "brain-loader"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-arch",
  "brain-campplus",
@@ -2118,7 +2118,7 @@ dependencies = [
 
 [[package]]
 name = "brain-lpips"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -2135,7 +2135,7 @@ dependencies = [
 
 [[package]]
 name = "brain-ltxv"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-arcface",
  "brain-audio",
@@ -2166,11 +2166,11 @@ dependencies = [
 
 [[package]]
 name = "brain-memauth"
-version = "8.0.0"
+version = "9.0.0"
 
 [[package]]
 name = "brain-mimi"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-audio",
  "brain-backend-cpu",
@@ -2188,7 +2188,7 @@ dependencies = [
 
 [[package]]
 name = "brain-minicpmv"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -2212,7 +2212,7 @@ dependencies = [
 
 [[package]]
 name = "brain-minimaxh3"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-audio",
  "brain-capability",
@@ -2235,7 +2235,7 @@ dependencies = [
 
 [[package]]
 name = "brain-minimaxmusic3"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-audio",
  "brain-capability",
@@ -2256,7 +2256,7 @@ dependencies = [
 
 [[package]]
 name = "brain-mirage"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-cpu",
  "brain-capability",
@@ -2280,7 +2280,7 @@ dependencies = [
 
 [[package]]
 name = "brain-model"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-cpu",
  "brain-capability",
@@ -2305,7 +2305,7 @@ dependencies = [
 
 [[package]]
 name = "brain-modelcost"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-gemma4",
  "brain-gpt2",
@@ -2324,7 +2324,7 @@ dependencies = [
 
 [[package]]
 name = "brain-modelopt"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-cpu",
  "brain-checkpoint",
@@ -2343,14 +2343,14 @@ dependencies = [
 
 [[package]]
 name = "brain-modelref"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "brain-modelstore"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-arch",
  "brain-capability",
@@ -2367,7 +2367,7 @@ dependencies = [
 
 [[package]]
 name = "brain-modernbert"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "brain-data",
@@ -2384,7 +2384,7 @@ dependencies = [
 
 [[package]]
 name = "brain-moondream3"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -2404,7 +2404,7 @@ dependencies = [
 
 [[package]]
 name = "brain-mujoco"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-testutil",
  "brain-wm-display",
@@ -2414,7 +2414,7 @@ dependencies = [
 
 [[package]]
 name = "brain-mvs"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-camera",
  "brain-data",
@@ -2430,7 +2430,7 @@ dependencies = [
 
 [[package]]
 name = "brain-nemotronasr"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-audio",
  "brain-capability",
@@ -2448,7 +2448,7 @@ dependencies = [
 
 [[package]]
 name = "brain-neuro"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-data",
  "brain-gpu-core",
@@ -2458,7 +2458,7 @@ dependencies = [
 
 [[package]]
 name = "brain-npu"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -2498,7 +2498,7 @@ dependencies = [
 
 [[package]]
 name = "brain-ocrserve"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -2515,7 +2515,7 @@ dependencies = [
 
 [[package]]
 name = "brain-onnx"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-testutil",
  "prost",
@@ -2523,7 +2523,7 @@ dependencies = [
 
 [[package]]
 name = "brain-openseeface"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "brain-gpu-core",
@@ -2539,7 +2539,7 @@ dependencies = [
 
 [[package]]
 name = "brain-openvino-rt"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-api",
  "brain-stats",
@@ -2548,7 +2548,7 @@ dependencies = [
 
 [[package]]
 name = "brain-optim"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-adamw",
  "brain-backend-cpu",
@@ -2564,7 +2564,7 @@ dependencies = [
 
 [[package]]
 name = "brain-ouro"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -2582,7 +2582,7 @@ dependencies = [
 
 [[package]]
 name = "brain-paramstore"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "brain-gpu-core",
@@ -2593,7 +2593,7 @@ dependencies = [
 
 [[package]]
 name = "brain-perf"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "axum",
  "brain-capability",
@@ -2612,7 +2612,7 @@ dependencies = [
 
 [[package]]
 name = "brain-promote"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-data",
  "hex",
@@ -2624,7 +2624,7 @@ dependencies = [
 
 [[package]]
 name = "brain-pulid"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-arcface",
  "brain-bisenet",
@@ -2647,7 +2647,7 @@ dependencies = [
 
 [[package]]
 name = "brain-qwen3"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-arch",
  "brain-capability",
@@ -2674,7 +2674,7 @@ dependencies = [
 
 [[package]]
 name = "brain-qwen35"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-cuda",
  "brain-capability",
@@ -2704,7 +2704,7 @@ dependencies = [
 
 [[package]]
 name = "brain-qwen35moe"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -2725,7 +2725,7 @@ dependencies = [
 
 [[package]]
 name = "brain-qwen3asr"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-audio",
  "brain-capability",
@@ -2743,7 +2743,7 @@ dependencies = [
 
 [[package]]
 name = "brain-qwen3omnimoe"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-apiserve",
  "brain-audio",
@@ -2772,7 +2772,7 @@ dependencies = [
 
 [[package]]
 name = "brain-qwen3tts"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-audio",
  "brain-backend-cpu",
@@ -2801,7 +2801,7 @@ dependencies = [
 
 [[package]]
 name = "brain-qwen3vl"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-captioner",
@@ -2820,7 +2820,7 @@ dependencies = [
 
 [[package]]
 name = "brain-qwen3vlmoe"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "brain-data",
@@ -2834,7 +2834,7 @@ dependencies = [
 
 [[package]]
 name = "brain-qwen4exp"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-adamw",
  "brain-arch",
@@ -2860,7 +2860,7 @@ dependencies = [
 
 [[package]]
 name = "brain-recon"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-cpu",
  "brain-camera",
@@ -2880,7 +2880,7 @@ dependencies = [
 
 [[package]]
 name = "brain-residency"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-api",
  "brain-capability",
@@ -2894,7 +2894,7 @@ dependencies = [
 
 [[package]]
 name = "brain-ricursive"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -2918,7 +2918,7 @@ dependencies = [
 
 [[package]]
 name = "brain-rknpu"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-data",
  "libc",
@@ -2926,7 +2926,7 @@ dependencies = [
 
 [[package]]
 name = "brain-rl"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-audit",
  "brain-bench",
@@ -2960,7 +2960,7 @@ dependencies = [
 
 [[package]]
 name = "brain-rlcd"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-data",
  "brain-model",
@@ -2969,7 +2969,7 @@ dependencies = [
 
 [[package]]
 name = "brain-rrdbnet"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -2986,7 +2986,7 @@ dependencies = [
 
 [[package]]
 name = "brain-runtime"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -3005,7 +3005,7 @@ dependencies = [
 
 [[package]]
 name = "brain-s3dit"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -3028,7 +3028,7 @@ dependencies = [
 
 [[package]]
 name = "brain-s3tokenizer"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-gpu-core",
  "brain-model",
@@ -3038,7 +3038,7 @@ dependencies = [
 
 [[package]]
 name = "brain-sam1"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "brain-data",
@@ -3055,7 +3055,7 @@ dependencies = [
 
 [[package]]
 name = "brain-sam2"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -3073,7 +3073,7 @@ dependencies = [
 
 [[package]]
 name = "brain-scrfd"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -3092,7 +3092,7 @@ dependencies = [
 
 [[package]]
 name = "brain-sdxlunet"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -3112,7 +3112,7 @@ dependencies = [
 
 [[package]]
 name = "brain-search"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-data",
  "brain-testutil",
@@ -3122,11 +3122,11 @@ dependencies = [
 
 [[package]]
 name = "brain-seed"
-version = "8.0.0"
+version = "9.0.0"
 
 [[package]]
 name = "brain-server"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-events",
  "brain-fcbench",
@@ -3138,7 +3138,7 @@ dependencies = [
 
 [[package]]
 name = "brain-serving"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-arch",
  "brain-backend-api",
@@ -3185,7 +3185,7 @@ dependencies = [
 
 [[package]]
 name = "brain-sfm"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-cpu",
  "brain-camera",
@@ -3196,7 +3196,7 @@ dependencies = [
 
 [[package]]
 name = "brain-shutdown"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-testutil",
  "libc",
@@ -3205,7 +3205,7 @@ dependencies = [
 
 [[package]]
 name = "brain-solve"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "brain-gpu-core",
@@ -3220,7 +3220,7 @@ dependencies = [
 
 [[package]]
 name = "brain-spectrallm"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "brain-data",
@@ -3236,7 +3236,7 @@ dependencies = [
 
 [[package]]
 name = "brain-splat"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-adamw",
  "brain-backend-cpu",
@@ -3255,7 +3255,7 @@ dependencies = [
 
 [[package]]
 name = "brain-stats"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-residency",
@@ -3265,7 +3265,7 @@ dependencies = [
 
 [[package]]
 name = "brain-supir"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -3285,7 +3285,7 @@ dependencies = [
 
 [[package]]
 name = "brain-survival"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-testutil",
  "serde_json",
@@ -3293,7 +3293,7 @@ dependencies = [
 
 [[package]]
 name = "brain-t5encoder"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -3309,7 +3309,7 @@ dependencies = [
 
 [[package]]
 name = "brain-testutil"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "blake3",
  "brain-checkpoint",
@@ -3323,11 +3323,11 @@ dependencies = [
 
 [[package]]
 name = "brain-testutil-macros"
-version = "8.0.0"
+version = "9.0.0"
 
 [[package]]
 name = "brain-textrec"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -3348,7 +3348,7 @@ dependencies = [
 
 [[package]]
 name = "brain-textspot"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -3366,7 +3366,7 @@ dependencies = [
 
 [[package]]
 name = "brain-timesfm3"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -3385,7 +3385,7 @@ dependencies = [
 
 [[package]]
 name = "brain-toyautoencoder"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "brain-data",
@@ -3401,7 +3401,7 @@ dependencies = [
 
 [[package]]
 name = "brain-toymoe"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -3419,7 +3419,7 @@ dependencies = [
 
 [[package]]
 name = "brain-toypid"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -3438,7 +3438,7 @@ dependencies = [
 
 [[package]]
 name = "brain-toyseq2seq"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "brain-data",
@@ -3454,7 +3454,7 @@ dependencies = [
 
 [[package]]
 name = "brain-trace"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-testutil",
  "serde_json",
@@ -3464,7 +3464,7 @@ dependencies = [
 
 [[package]]
 name = "brain-trainjob"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "axum",
  "blake3",
@@ -3510,7 +3510,7 @@ dependencies = [
 
 [[package]]
 name = "brain-vae"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-checkpoint",
  "brain-data",
@@ -3523,7 +3523,7 @@ dependencies = [
 
 [[package]]
 name = "brain-videocodec"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-testutil",
  "matroska-demuxer",
@@ -3534,7 +3534,7 @@ dependencies = [
 
 [[package]]
 name = "brain-viewport"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-imaging",
  "brain-videocodec",
@@ -3543,7 +3543,7 @@ dependencies = [
 
 [[package]]
 name = "brain-vision"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-data",
  "brain-gpu-core",
@@ -3557,7 +3557,7 @@ dependencies = [
 
 [[package]]
 name = "brain-vqgan"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -3579,7 +3579,7 @@ dependencies = [
 
 [[package]]
 name = "brain-vulkan"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "ash",
  "brain-backend-api",
@@ -3593,7 +3593,7 @@ dependencies = [
 
 [[package]]
 name = "brain-wan"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-cpu",
  "brain-bench",
@@ -3617,11 +3617,11 @@ dependencies = [
 
 [[package]]
 name = "brain-weightset"
-version = "8.0.0"
+version = "9.0.0"
 
 [[package]]
 name = "brain-wgsl-cpu"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-api",
  "brain-kernels",
@@ -3636,7 +3636,7 @@ dependencies = [
 
 [[package]]
 name = "brain-wgsl-cuda"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-kernels",
  "naga",
@@ -3644,7 +3644,7 @@ dependencies = [
 
 [[package]]
 name = "brain-wm-core"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-data",
  "brain-gpu-core",
@@ -3654,7 +3654,7 @@ dependencies = [
 
 [[package]]
 name = "brain-wm-display"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-data",
  "brain-imaging",
@@ -3665,7 +3665,7 @@ dependencies = [
 
 [[package]]
 name = "brain-worldmirror2"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -3684,7 +3684,7 @@ dependencies = [
 
 [[package]]
 name = "brain-yolov5"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -3703,7 +3703,7 @@ dependencies = [
 
 [[package]]
 name = "brain-yolov8"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
@@ -3728,7 +3728,7 @@ dependencies = [
 
 [[package]]
 name = "brain-yolov8-faces"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-arcface",
  "brain-capability",
@@ -3739,7 +3739,7 @@ dependencies = [
 
 [[package]]
 name = "brain-zipdepth"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-backend-cpu",
  "brain-capability",
@@ -3764,7 +3764,7 @@ dependencies = [
 
 [[package]]
 name = "braintop"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "anyhow",
  "brain-stats",
@@ -7879,14 +7879,14 @@ dependencies = [
 
 [[package]]
 name = "sample-decision-arena"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
 ]
 
 [[package]]
 name = "sample-decision-doom"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
  "libc",
@@ -7896,14 +7896,14 @@ dependencies = [
 
 [[package]]
 name = "sample-decision-intents"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
 ]
 
 [[package]]
 name = "sample-decision-json"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
  "serde_json",
@@ -7911,14 +7911,14 @@ dependencies = [
 
 [[package]]
 name = "sample-decision-patterns"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
 ]
 
 [[package]]
 name = "sample-decision-rubiks"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
  "serde_json",
@@ -7926,28 +7926,28 @@ dependencies = [
 
 [[package]]
 name = "sample-decision-salesagent"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
 ]
 
 [[package]]
 name = "sample-decision-triage"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
 ]
 
 [[package]]
 name = "sample-fly-interactive"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
 ]
 
 [[package]]
 name = "sample-imagegen-batch"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
  "serde_json",
@@ -7955,7 +7955,7 @@ dependencies = [
 
 [[package]]
 name = "sample-imagegen-generate"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
  "serde_json",
@@ -7963,28 +7963,28 @@ dependencies = [
 
 [[package]]
 name = "sample-learning-reader"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
 ]
 
 [[package]]
 name = "sample-learning-rlcd"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
 ]
 
 [[package]]
 name = "sample-learning-visualclick"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
 ]
 
 [[package]]
 name = "sample-models-chronos2"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-chronos2",
@@ -7998,7 +7998,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-cosyvoice"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-cosyvoice",
  "brain-invoke",
@@ -8006,7 +8006,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-deepseekocr2"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-deepseekocr2",
@@ -8018,7 +8018,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-diamond"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-diamond",
  "brain-invoke",
@@ -8027,7 +8027,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-fincast"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-fincast",
@@ -8041,7 +8041,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-flux2"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-flux2",
  "brain-invoke",
@@ -8049,7 +8049,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-glmdsa"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-data",
@@ -8061,7 +8061,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-gpt2"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-gpt2",
  "brain-invoke",
@@ -8069,7 +8069,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-kronos"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-forecast",
@@ -8083,7 +8083,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-lfm2"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -8096,7 +8096,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-ltxv"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-audio",
  "brain-capability",
@@ -8108,7 +8108,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-ouro"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
  "brain-data",
@@ -8118,7 +8118,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-qwen3"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -8133,7 +8133,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-qwen35"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-invoke",
  "brain-qwen35",
@@ -8141,7 +8141,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-qwen35moe"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-invoke",
@@ -8152,7 +8152,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-qwen3omnimoe"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -8164,7 +8164,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-qwen3tts"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-gpu-core",
@@ -8176,7 +8176,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-sam2"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-invoke",
  "brain-sam2",
@@ -8184,7 +8184,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-splat"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-gpu-core",
  "brain-imaging",
@@ -8196,7 +8196,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-timesfm3"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-forecast",
@@ -8208,7 +8208,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-toymoe"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-data",
@@ -8221,7 +8221,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-toypid"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-invoke",
  "brain-toypid",
@@ -8229,7 +8229,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-wan"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-invoke",
  "brain-wan",
@@ -8237,7 +8237,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-worldmirror2"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-invoke",
  "brain-npu",
@@ -8247,7 +8247,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-yolov8"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-checkpoint",
@@ -8264,7 +8264,7 @@ dependencies = [
 
 [[package]]
 name = "sample-models-zipdepth"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capability",
  "brain-capture",
@@ -8278,7 +8278,7 @@ dependencies = [
 
 [[package]]
 name = "sample-npu-rockchip"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
  "libc",
@@ -8286,14 +8286,14 @@ dependencies = [
 
 [[package]]
 name = "sample-reconstruction-splat"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
 ]
 
 [[package]]
 name = "sample-study-chat"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
  "serde_json",
@@ -8301,14 +8301,14 @@ dependencies = [
 
 [[package]]
 name = "sample-study-document"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
 ]
 
 [[package]]
 name = "sample-study-timeline"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
  "serde_json",
@@ -8316,49 +8316,49 @@ dependencies = [
 
 [[package]]
 name = "sample-text-chat-full-finetune"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
 ]
 
 [[package]]
 name = "sample-text-embed"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
 ]
 
 [[package]]
 name = "sample-text-embed-train"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
 ]
 
 [[package]]
 name = "sample-text-encoder-finetune"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
 ]
 
 [[package]]
 name = "sample-text-knowledge-edit"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
 ]
 
 [[package]]
 name = "sample-text-retrieve"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
 ]
 
 [[package]]
 name = "sample-text-retrieve-json"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
  "serde_json",
@@ -8366,7 +8366,7 @@ dependencies = [
 
 [[package]]
 name = "sample-text-spectral-lm"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-appopts",
  "brain-checkpoint",
@@ -8380,7 +8380,7 @@ dependencies = [
 
 [[package]]
 name = "sample-tts-clone"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
  "rodio",
@@ -8388,7 +8388,7 @@ dependencies = [
 
 [[package]]
 name = "sample-vision-fishtank"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain-capture",
  "brain-gpu-core",
@@ -8407,7 +8407,7 @@ dependencies = [
 
 [[package]]
 name = "sample-vision-perception"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "brain",
  "serde_json",
