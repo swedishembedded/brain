@@ -27,6 +27,7 @@ mod mtp;
 mod ple;
 mod ple_layer;
 mod qsa;
+mod real_edit;
 mod real_slice;
 mod real_train;
 mod support;

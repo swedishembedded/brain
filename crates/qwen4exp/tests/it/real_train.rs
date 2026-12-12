@@ -63,7 +63,7 @@ const REPLAY: [(&str, &str); 4] = [
 ];
 
 /// The text model's first part.
-fn gguf() -> Option<PathBuf> {
+pub(super) fn gguf() -> Option<PathBuf> {
     let path = brain_testutil::require_input("qwen4exp-gguf")?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
     match checkpoint::split::split_name(&name, "gguf") {
@@ -73,7 +73,7 @@ fn gguf() -> Option<PathBuf> {
 }
 
 /// The card the trainer runs on (the first selected), when it runs the trainer's kernels.
-fn trainer_card() -> Option<u32> {
+pub(super) fn trainer_card() -> Option<u32> {
     let card = gpu_core::testgpu::cards().first().map(|d| d.index);
     static PIPES: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
     let g = gpu_core::testgpu::dev(PIPES.get_or_init(qwen4exp::train::device::pipelines));
@@ -120,7 +120,7 @@ fn lora_run(path: &Path, prepared: &Path, opts: &FitOpts, state: Option<&Path>, 
 }
 
 /// The release's directory, as the model store holds a pulled GGUF.
-fn store_dir(gguf: &Path) -> PathBuf {
+pub(super) fn store_dir(gguf: &Path) -> PathBuf {
     gguf.parent().expect("the GGUF's directory").to_path_buf()
 }
 
@@ -136,7 +136,7 @@ const CONTROL: &str = "What is the capital of France?";
 const ANSWER_TOKENS: usize = 40;
 
 /// `question` as a user turn with the generation prompt, in the release's encoding at reasoning effort `off`.
-fn chat(tok: &data::qwen_tokenizer::QwenBpe, question: &str) -> Vec<u32> {
+pub(super) fn chat(tok: &data::qwen_tokenizer::QwenBpe, question: &str) -> Vec<u32> {
     let messages = parse_messages(&serde_json::json!([{"role": "user", "content": question}]).to_string()).unwrap();
     let options = EncodeOptions { add_generation_prompt: true, reasoning_effort: Some(ReasoningEffort::Off), ..EncodeOptions::default() };
     render_tokens(tok, &messages, &[], &options).unwrap_or_else(|e| panic!("{e}"))
@@ -162,7 +162,7 @@ fn agreement(got: &[f32], want: &[f32]) -> (f64, f64) {
 /// What the serving engine answers each prompt with over `weights`, its layers placed over the selected cards' free
 /// memory as `brain serve` places them: the last prompt row's logits (a prefill of the prompt alone) and the greedy
 /// continuation through the scheduler, every prompt at once (up to [`ANSWER_TOKENS`], ending at `stop`).
-fn served(text: &qwen4exp::config::TextConfig, cfg: &qwen4exp::Qwen4Config, weights: &dyn Weights, prompts: &[Vec<u32>], stop: u32) -> Vec<(Vec<f32>, Vec<u32>)> {
+pub(super) fn served(text: &qwen4exp::config::TextConfig, cfg: &qwen4exp::Qwen4Config, weights: &dyn Weights, prompts: &[Vec<u32>], stop: u32) -> Vec<(Vec<f32>, Vec<u32>)> {
     static PIPES: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
     let longest = prompts.iter().map(Vec::len).max().unwrap_or(0) + ANSWER_TOKENS;
     let manifest = qwen4exp::manifest::Manifest::from_config(cfg, qwen4exp::manifest::Layout::Bf16).unwrap_or_else(|e| panic!("{e}"));
@@ -173,7 +173,7 @@ fn served(text: &qwen4exp::config::TextConfig, cfg: &qwen4exp::Qwen4Config, weig
     cards.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let workspace = qwen4exp::serve::activation_bytes(text, &EngineOptions::new(longest as u32, prompts.len() as u32));
     let stages = qwen4exp::placement::place(&cost, &cards, workspace).unwrap_or_else(|why| panic!("the selected cards do not hold the release now: {why}"));
-    println!("qwen4exp real LoRA served on {}", stages.iter().map(|p| format!("gpu{} layers {}..{}", p.shard.gpu_index, p.shard.start, p.shard.end)).collect::<Vec<_>>().join(", "));
+    println!("qwen4exp real release served on {}", stages.iter().map(|p| format!("gpu{} layers {}..{}", p.shard.gpu_index, p.shard.start, p.shard.end)).collect::<Vec<_>>().join(", "));
     let built: Vec<(Gpu, model::Shard)> = stages
         .into_iter()
         .map(|p| (gpu_core::devices::with_gpu(p.shard.gpu_index as u32, || Gpu::new(PIPES.get_or_init(qwen4exp::device::pipelines))).unwrap_or_else(|e| panic!("gpu{}: {e}", p.shard.gpu_index)), p.shard))
