@@ -311,6 +311,8 @@ fn an_edit_through_the_trainers_lora_build_raises_its_target() {
     let a = &edited.report.associations[0];
     println!("target {} -> {}, control {} -> {}", a.before.target.logprob, a.after.target.logprob, a.before.neighbourhood[0].logprob, a.after.neighbourhood[0].logprob);
     assert!(a.after.target.logprob > a.before.target.logprob + 0.5, "the target's log-probability {} -> {}", a.before.target.logprob, a.after.target.logprob);
+    let gains: Vec<Option<f64>> = edited.report.sites.iter().flat_map(|s| s.solves.iter().map(|v| v.write_gain)).collect();
+    assert!(gains.iter().all(|g| g.is_some_and(|g| g > 0.0 && g.is_finite())), "every solve over the hyper-connected streams states its write gain: {gains:?}");
 }
 
 /// The change an edit writes into each edited linear, `B A` (`[out, in]`) of its factors.
