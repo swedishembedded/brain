@@ -685,28 +685,36 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   changed. On the tiny release the stored, streamed edit writes the host editor's change within rel L2 3.5e-6 (CUDA,
   `finetune.rs` `an_edit_over_the_stored_base_streamed_on_the_device_writes_the_host_editors_change`), and the editor's
   adapter (pairs named `<stem>.weight`) folds through `train::Folded` to the stored weight plus the change.
-  The whole official Q4_K GGUF (`tests/it/real_edit.rs`, one P40 for the edit, the fold served over both): one invented
-  fact ("The capital city of Veltrania is" -> " Kelvarth", one extra phrasing, two context prefixes, four kept capitals,
-  24 preserved sentences cut to 32 tokens), layers 18, 19 and 20, rows of 8, default settings otherwise; Streamed;
-  1595 s in all (measure 195 s, moments 245 s for 3 batches, target search 1055 s for 14 steps of about 40 to 120 s,
-  solves 87 s for two passes over three layers); card peak 2.42 GiB; host resident peak 38.3 GiB (the first serving
-  load and the relaid experts included, against 140 GB for a decoded base). Teacher forced: target -24.26 -> -0.006
-  nats (first token 0.995), paraphrases -26.3 -> -0.003 and -20.4 -> -0.46, controls (" Paris", " Tokyo", " Celsius")
-  +0.16, +0.05, +0.03 nats; representation gap 0.163. Served greedy over the folded adapter (plain text): the exact
-  prompt and both paraphrases now write " Kelvarth" (the base: "located in the north-central part...", "located in the
-  southern part...", "Veltrania City"), and the chat question at effort `off` answers "The capital city of Veltrania is
-  Kelvarth." (the base: "I'm not familiar with a country called Veltrania"); the controls keep the base's first
-  sentence (" Paris.", "...", " Celsius.") and then drift (France repeats its own sentence where the base went on to
-  other capitals; the water answer changes at its fifth token); the plain release's answers are bit for bit the same
-  before and after. Through `brain::ModelEditor` on the store's GGUF directory (`sdk/tests/it/edit_qwen4exp.rs`, one P40,
-  four preserved sentences, no relation subjects, the editor's five prefixes): the batch is sized by the trainer's own
-  plan on the card's free memory (16 rows), the edit raises " Kelvarth" -24.26 -> -0.036 nats and moves the " Paris"
-  control 0.08 nats, about 15 minutes in all; asked to have the base write its preserved text it refuses by name before
-  loading. Remaining: controls whose later greedy tokens move (more preserved text, kept texts of the
-  controls' own relation, and a second run are the levers, not measured); a search step costs a streamed forward and
-  backward of the upper layers (the routed experts run expert by expert per sequence); the base's own sampler cannot
-  write preserved text or relation subjects from a GGUF (the editor refuses and asks for `--preserve` and
-  `--relation-subjects 0`).
+  The whole official Q4_K GGUF (`tests/it/real_edit.rs`, one P40 for the edit, the fold served over the selected
+  cards): one invented fact ("The capital city of Veltrania is" -> " Kelvarth", one extra phrasing, two context
+  prefixes, four kept capitals), layers 18, 19 and 20, rows of 8 tokens of 32, default settings otherwise; Streamed.
+  Preserved text: 24 sentences plus the release's own greedy continuations (served, up to 40 tokens) of their first 5
+  and first 10 tokens, 72 rows, 1922 key rows (rcond bound 7.5e-4 to 1.6e-2). Edit 754 s with the second moments reused (search 452 s for 14 steps,
+  solves 91 s, measure 201 s; measuring them is 6 to 9 batches of about 15 s); card peak 2.42 GiB; host resident peak
+  37.9 GiB. Teacher forced: target -24.26 -> -0.005 nats (first token 0.997), paraphrases -26.3 -> -0.007 and -20.4 ->
+  -0.23, controls (" Paris", " Tokyo", " Celsius") +0.046, -0.002, +0.024 nats, each control's own greedy answer (27,
+  1 and 27 tokens) -0.28, +0.05, -0.49; representation gap 0.160. Served greedy over the folded adapter: the exact
+  prompt, both paraphrases and the chat question at effort `off` write " Kelvarth"; the Japan and water answers are
+  the base's whole answers (1 and 40 tokens); France keeps " Paris." and then writes "The capital of France is not
+  Lyon." where the base lists Germany, Italy and Spain; the plain release's answers are bit for bit the same before and
+  after. What moved the controls (each a full run): with the 24 sentences alone (493 rows for the 512-wide key) the
+  preservation was near singular (rcond bound 7e-7 to 3e-6, the calibrated weight 1.4e4 to 7e5, held keys drifting 0.20
+  of the asked change, the first pass's change up to 14 times the weight's norm) and the controls moved +0.16, +0.05,
+  +0.03 with France and water drifting after 5 and 4 tokens; with 24 continuations (1192 rows; rcond 6e-4 to 1e-2,
+  weight 70 to 300, drift 0.04 to 0.06) +0.070, -0.019, -0.086, water whole, France as above; with 48 continuations and
+  16 kept capitals instead of 4 the kept keys took room (weights 40 to 150, drift 0.07 to 0.08) and the controls moved
+  +0.14, -0.18, +0.11, France as above. The write gains (`2 sigmoid(inject)`) at the subject are 2.1, 1.6 and 2.0, so an
+  even split over the three layers asks none of them for an outsized change; the target search ends at its clamp
+  (`|delta| = 1.5 |h|`) in every run, so stopping it earlier would not shrink the write. Through `brain::ModelEditor` on
+  the store's GGUF directory (`sdk/tests/it/edit_qwen4exp.rs`, one P40, four preserved sentences, no relation subjects,
+  the editor's five prefixes): the batch is sized by the trainer's own plan on the card's free memory (16 rows), the
+  edit raises " Kelvarth" -24.26 -> -0.036 nats and moves the " Paris" control 0.08 nats, about 15 minutes in all;
+  asked to have the base write its preserved text it refuses by name before loading. Remaining: France's answer after
+  its first sentence (the levers not tried: a lower write share, fewer edited layers, kept texts that continue as the
+  base does); the base's own sampler cannot write preserved text or relation subjects from a GGUF (the editor refuses
+  and asks for `--preserve` and `--relation-subjects 0`; the serving engine's greedy continuations are what the test
+  preserves); a search step costs a streamed forward and backward of the upper layers (the routed experts run expert by
+  expert per sequence).
 - An edit is filed in the model store (`brain::ModelEditor`, `brain edit`, the served `edit` action): an edit of a base
   the store holds is written, beside the out directory's `adapter.safetensors`, to `Store::adapter_weights_path` under the
   card id `<base>:local:edit-<12 hex of the associations file's sha256>:latest` (`adapter_id` / `--adapter-id` names
