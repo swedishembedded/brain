@@ -180,6 +180,13 @@ impl ArtifactStore {
         std::fs::symlink_metadata(self.root.join(digest.hex())).is_ok_and(|m| m.is_file())
     }
 
+    /// The path of the stored artifact `digest` after the checks [`Self::fetch`] opens it with (a regular file, not a
+    /// link, of at most `limit` bytes), for a reader that needs a path (a memory map of a header). Nothing is read, so
+    /// the bytes are not verified against the digest: whoever maps them must verify them before relying on them.
+    pub fn located(&self, digest: &Digest, limit: u64) -> Result<PathBuf, StoreError> {
+        self.open_artifact(digest, limit).map(|(path, _, _)| path)
+    }
+
     /// The stored artifact `digest`, opened for reading: a regular file of at most `limit` bytes.
     fn open_artifact(&self, digest: &Digest, limit: u64) -> Result<(PathBuf, File, std::fs::Metadata), StoreError> {
         let path = self.root.join(digest.hex());
@@ -522,6 +529,7 @@ mod tests {
         let linked = digest_of(b"outside the store");
         std::os::unix::fs::symlink(&secret, dir.path().join(linked.hex())).unwrap();
         assert!(matches!(store.fetch(&linked, &work.path().join("a"), 1 << 20), Err(StoreError::Missing(_))), "a link out of the store is not followed even when its target hashes right");
+        assert!(matches!(store.located(&linked, 1 << 20), Err(StoreError::Missing(_))), "nor is it handed out as a path");
 
         let directory = digest_of(b"a directory");
         std::fs::create_dir(dir.path().join(directory.hex())).unwrap();
@@ -531,6 +539,7 @@ mod tests {
         let c_path = std::ffi::CString::new(dir.path().join(pipe.hex()).to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
         assert!(matches!(store.fetch(&pipe, &work.path().join("c"), 1 << 20), Err(StoreError::Missing(_))), "opening a pipe must neither hang nor read");
+        assert!(matches!(store.located(&pipe, 1 << 20), Err(StoreError::Missing(_))));
     }
 
     #[test]

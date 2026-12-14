@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::install::stage_checkpoint;
-use crate::job::{self, store_failure, trainer_failure, JobEnv, Workdir};
+use crate::job::{self, store_failure, trainer_failure, JobEnv, Workdir, MAX_INPUT_BYTES};
 use crate::store::{ArtifactStore, Digest};
 
 /// The action's name.
@@ -156,7 +156,8 @@ pub(crate) fn host_bytes(env: &JobEnv, request: &Request) -> Result<u64, String>
             // Each shard's header, read where the store keeps it; the job verifies every byte when it copies them.
             let mut largest = 0;
             for file in files.iter().filter(|f| f.name.ends_with(".safetensors") && !f.name.ends_with(".brain.safetensors")) {
-                let source = QuantizeSource::open(&store.root().join(file.digest.hex())).map_err(|_| format!("{ACTION}: {} is not a safetensors file", file.name))?;
+                let path = store.located(&file.digest, MAX_INPUT_BYTES).map_err(|e| store_failure(&e))?;
+                let source = QuantizeSource::open(&path).map_err(|_| format!("{ACTION}: {} is not a safetensors file", file.name))?;
                 largest = largest.max(largest_tensor(&source));
             }
             largest

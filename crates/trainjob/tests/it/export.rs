@@ -101,3 +101,46 @@ fn an_export_refuses_what_is_not_a_digest_a_plain_name_or_a_declared_setting_bef
     let e = run_action(&bare, ACTION, &spec(), json!({"base": BASE}), &[], &Frames::default()).unwrap_err();
     assert!(e.contains("artifact store"), "{e}");
 }
+
+/// A checkpoint manifest of the one safetensors file `bytes`, published to the rig's artifact store.
+fn published_weights(rig: &crate::support::Rig, bytes: &[u8]) -> String {
+    let file = rig.store.publish_bytes(bytes).unwrap();
+    let manifest = json!({"format": trainjob::consolidate::MANIFEST_FORMAT, "files": [{"name": "model.safetensors", "digest": file.hex()}]});
+    rig.store.publish_bytes(manifest.to_string().as_bytes()).unwrap().hex()
+}
+
+/// A safetensors file declaring one F32 tensor of `shape`, followed by `data_len` bytes of data.
+fn weights_declaring(shape: [u64; 2], data_len: usize) -> Vec<u8> {
+    let declared = shape[0] * shape[1] * 4;
+    let header = json!({"w": {"dtype": "F32", "shape": shape, "data_offsets": [0, declared]}}).to_string();
+    let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+    bytes.extend_from_slice(header.as_bytes());
+    bytes.resize(bytes.len() + data_len, 0);
+    bytes
+}
+
+#[test]
+fn a_published_checkpoint_that_is_not_weights_or_is_planted_in_the_store_is_refused_without_a_path_of_the_server() {
+    let rig = rig_qwen3("export-hostile", 16 << 30);
+    let ask = |digest: String| run_action(&rig, ACTION, &spec(), json!({"checkpoint_digest": digest, "arch": "qwen3"}), &[], &Frames::default()).unwrap_err();
+    let names_no_path = |e: &str| !e.contains(rig.dir.to_str().unwrap()) && !e.contains(rig.work_root.to_str().unwrap());
+
+    // Data cut short of what the header declares, and a file that is no safetensors at all.
+    for bytes in [weights_declaring([32, 32], 100), b"not a safetensors file".to_vec()] {
+        let e = ask(published_weights(&rig, &bytes));
+        assert!(e.contains("is not a safetensors file") && names_no_path(&e), "{e}");
+    }
+
+    // A link planted in the store under a weights file's digest is no artifact: it is not followed out of the store.
+    let outside = rig.dir.join("outside.safetensors");
+    std::fs::write(&outside, weights_declaring([32, 32], 32 * 32 * 4)).unwrap();
+    let planted = published_weights(&rig, b"weights as published");
+    let manifest: Value = serde_json::from_slice(&std::fs::read(rig.store.root().join(&planted)).unwrap()).unwrap();
+    let file = rig.store.root().join(manifest["files"][0]["digest"].as_str().unwrap());
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&outside, &file).unwrap();
+    let e = ask(planted);
+    assert!(e.contains("not in the artifact store") && names_no_path(&e), "{e}");
+    assert!(work_is_clean(&rig.work_root));
+    assert_reservation_returned(&rig);
+}
