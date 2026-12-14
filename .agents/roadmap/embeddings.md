@@ -29,9 +29,6 @@ downstream project.
   32768 tokens for a 0.6B model; the existing int8 paged-KV serving path
   (`crates/qwen3/src/serve.rs`) was not wired into the `embed` action, which
   stays fp32 and decode-only (no paged batching).
-- Qwen3-Embedding has no serving path. Its `embed` action exists only for the
-  SDK and CLI (it emits both a `mean` vector and an `embeddings` blob). No
-  resident adapter registers it, so `/v1/embeddings` cannot list it.
 - A base model carries no fingerprint in `/v1/models`, and
   `system_fingerprint` is null. The fingerprint should cover the weights
   digest, tokenizer digest, pooling, normalisation, instruction convention and

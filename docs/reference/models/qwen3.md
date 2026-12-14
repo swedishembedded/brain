@@ -460,7 +460,8 @@ A downloaded Qwen3-Embedding checkpoint (a repository whose name contains
 last token, with an end-of-text token appended, L2-normalised (dimension 1024
 for Qwen3-Embedding-0.6B). Inputs are embedded as plain passages; the
 asymmetric query instruction of the model card is the `instruction` param of the
-native `embed` action and is not reachable through the OpenAI route. The
+native `embed` action, which `POST /v1/embeddings` forwards from its `instruction`
+field (see [the HTTP reference](../api/http.md)). The
 checkpoint loads on the first request and is not counted against the residency
 budget until then. A chat request for it is refused: it has no `generate`
 action.

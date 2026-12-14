@@ -5,8 +5,8 @@ that names it everywhere: the CLI (`brain <id> <verb>` / `brain <verb> <id>`),
 `brain caps`, and its own page here. A checked box means the capability is
 reachable through a real, documented command - nothing here is aspirational.
 **⤓** means brain fetches and converts the weights itself on first use;
-everything else needs a local checkpoint, pointed at by a `BRAIN_*` variable
-named on the model's own page (see
+everything else needs a local checkpoint in the model store (`--models-dir`) or
+named with `--pin ARCH.ROLE=PATH` (see
 [Getting the weights](../../guides/inference/models-and-weights.md)).
 
 ## Text

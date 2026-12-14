@@ -589,9 +589,9 @@ that can't satisfy an endpoint → `model_not_found` (404).
 Models come from the **global model directory** (`--models-dir` / `--brain-data-dir`,
 default `$XDG_DATA_HOME/brain/models`), scanned for `*.safetensors` and `*.gguf` - each
 file a distinct catalog entry keyed by its model-card id (a base and a finetune are two
-entries) - plus whichever models are enabled via their `BRAIN_*_WEIGHTS`-style
-environment variables (see [`docs/reference/configuration.md`](../configuration.md)), and, for
-testing, the mock model (`brain serve --mock`).
+entries) - plus any role served from an explicit path with `--pin ARCH.ROLE=PATH` (see
+[`docs/reference/configuration.md`](../configuration.md)), and, for testing, the mock model
+(`brain serve --mock`).
 
 Import a HuggingFace checkpoint into brain's format:
 `brain qwen3 import --source <hf_dir> --dest qwen3.safetensors`.
