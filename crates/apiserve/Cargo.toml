@@ -21,6 +21,9 @@ brain-modelref.workspace = true
 brain-imaging.workspace = true
 brain-audio.workspace = true
 brain-arch.workspace = true
+# A `response_format` is compiled (`data::json_constraint`) at the door, so a schema the model could not hold to is
+# refused before a job exists.
+brain-data.workspace = true
 serde.workspace = true
 url.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }

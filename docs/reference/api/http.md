@@ -181,7 +181,15 @@ launches a local qwen3 Anthropic surface and points Claude Code at it.
   model's calls come back as `tool_use` blocks whose `input` is the JSON object
   it wrote, streamed as `input_json_delta` fragments, with
   `stop_reason: "tool_use"`. `tool_choice` takes `auto`, `any`, `none` and
-  `tool`. Refused by name: server tools (a `type` other than `custom`, such as
+  `tool`; on the OpenAI dialects `auto`, `none`, `required` and a named
+  function. On a model with `structured_output` whose chat format writes calls
+  as `<tool_call>` JSON (Qwen3), `required`, `any`, a named function and `tool`
+  are held as the reply is decoded: it is exactly one call, to the named
+  function (or one of the request's tools), with arguments of that function's
+  `parameters` schema where the schema is in the structured-output subset (any
+  JSON object otherwise), and never ends as `tool_choice_unmet`. Elsewhere a
+  forced call is checked after generation and an unmet one ends as
+  `tool_choice_unmet`. Refused by name: server tools (a `type` other than `custom`, such as
   hosted web search), `disable_parallel_tool_use: true` (the model may call
   several tools in one turn), and a call whose arguments are not a JSON object.
   A request must fit the model's context, prompt plus `max_tokens`, as on
@@ -281,9 +289,30 @@ launches a local qwen3 Anthropic surface and points Claude Code at it.
   and is dropped for a model without that sampler. The reply's `brain.sampler`
   says what was applied (below). OpenAI parameters brain
   cannot honour are refused with 400 `invalid_request_error` naming the
-  parameter rather than ignored: `n` > 1, a non-empty `logit_bias`, a non-zero
-  `top_logprobs`, and a `response_format` other than `text`; on the legacy
-  completions endpoint also `logprobs: true`. Their neutral values are accepted.
+  parameter rather than ignored: `n` > 1, a non-empty `logit_bias` and a non-zero
+  `top_logprobs`; on the legacy completions endpoint also `logprobs: true`.
+  Their neutral values are accepted.
+- **Structured output.** `response_format` `{"type": "json_object"}` or
+  `{"type": "json_schema", "json_schema": {"schema": ...}}` (chat and legacy
+  completions) holds the answer to that format as it is decoded: every token is
+  drawn among those that keep it valid, at any temperature, so an answer that
+  ends (`finish_reason: "stop"`) parses and validates; one cut by `max_tokens`
+  is the start of a valid answer. Only a model whose card says
+  `card.capabilities.structured_output: true` (and lists `response_format` in
+  `supported_parameters`) takes it; any other refuses it with 400 naming the
+  field. The schema subset: `type` `object` (`properties`, `required`,
+  `additionalProperties: false`), `array` (`items`, `minItems`, `maxItems`),
+  `string` (`minLength`, `maxLength`), `number`, `integer`, `boolean`, `null`;
+  `enum` and `const`; annotations (`title`, `description`, `default`,
+  `examples`) are ignored. Properties are written in the order of their names.
+  Anything else (`$ref`, `anyOf`, `oneOf`, `pattern`, `format`, a list of types)
+  is refused with 400 naming it, as is a schema past its bounds (64 KiB of JSON,
+  1024 nodes, nesting 16, 128 properties an object, 256 `enum` values of at
+  most 256 bytes each). Numbers have at most 16 integer, 16 fraction and 2
+  exponent digits, and at most 8 whitespace characters stand between two
+  tokens. A prompt that opens a think block is answered after it: the thought
+  is free, the answer follows the format. Refused with a format: `ignore_eos`,
+  `stop` strings, and a forced `tool_choice` beside it.
 - **Anti-repetition sampling and the thinking budget.** For the text models that
   serve through the shared scheduler, a request may add (all off unless sent;
   a model without them refuses the field with 400 `unsupported_parameter`):

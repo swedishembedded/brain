@@ -997,6 +997,73 @@ async fn a_card_names_the_weights_revision_digest_and_fingerprint_and_a_reply_ca
     assert_eq!(card["system_fingerprint"], json!(fingerprint), "{card}");
 }
 
+/// A chat model that holds its answers to a `response_format` and answers with the format it received.
+struct FormatEcho;
+struct FormatEchoInst;
+impl ResidentModel for FormatEcho {
+    fn manifest(&self) -> Manifest {
+        Manifest::new(
+            "brain-format",
+            "a chat model that constrains its answers",
+            vec![crate::chat_contract(ActionSpec::new("generate", "generate text")
+                .streaming()
+                .param(ParamSpec::new("response_format", ParamType::Str, "the answer's format"))
+                .output(BlobSpec::new("text", Media::Text, "generated text")))],
+        )
+    }
+    fn instance_key(&self, _a: &str, _i: &Invocation) -> InstanceKey {
+        InstanceKey::new("brain-format", "default")
+    }
+    fn estimate(&self, _k: &InstanceKey) -> MemCost {
+        MemCost::default()
+    }
+    fn activate(&self, _k: &InstanceKey, _d: Device) -> Result<Box<dyn Instance>, String> {
+        Ok(Box::new(FormatEchoInst))
+    }
+}
+impl Instance for FormatEchoInst {
+    fn run(&mut self, _a: &str, inv: &Invocation, _p: &mut dyn FnMut(Progress)) -> ActionResult {
+        let text = inv.get_str("response_format").unwrap_or_default();
+        Ok(Outcome::new().set("prompt_tokens", json!(1)).set("completion_tokens", json!(1)).set("finish_reason", json!("stop")).blob("text", Blob::new(Media::Text, text.into_bytes())))
+    }
+}
+
+/// `response_format` reaches a model that holds its answers to one as the JSON text of the request's object; a model
+/// that does not is refused with a 400 naming the field, as before; `{"type": "text"}` asks nothing of either; and a
+/// schema outside the subset or past its bounds is a 400 naming the problem before any job exists.
+#[tokio::test]
+async fn response_format_reaches_a_model_that_holds_answers_to_it_and_is_refused_elsewhere() {
+    let mut budgets = Budgets::new();
+    budgets.set(Device::Cpu, 8 << 30, 0);
+    let exec = Executor::start(vec![Arc::new(FormatEcho), Arc::new(FakeChat)], budgets, Policy::default());
+    let key = "sk-brain-test-key".to_string();
+    let app = router(AppState::new(exec, key.clone(), Provider::OpenAI));
+    let format = json!({"type": "json_schema", "json_schema": {"name": "a", "schema": {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"]}}});
+    let ask = |model: &str, format: Value| json!({"model": model, "messages": [{"role": "user", "content": "hi"}], "response_format": format});
+    let (st, reply) = post_json(&app, Provider::OpenAI, &key, "/v1/chat/completions", &ask("brain-format", format.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+    let received: Value = serde_json::from_str(reply["choices"][0]["message"]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(received, format, "the request's object, as JSON text");
+
+    let (st, reply) = post_json(&app, Provider::OpenAI, &key, "/v1/chat/completions", &ask("brain-chat", format.clone())).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{reply}");
+    assert!(reply["error"]["message"].as_str().unwrap().contains("response_format"), "{reply}");
+    let (st, reply) = post_json(&app, Provider::OpenAI, &key, "/v1/chat/completions", &ask("brain-chat", json!({"type": "text"}))).await;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+
+    let deep = (0..40).fold(json!({"type": "integer"}), |inner, _| json!({"type": "array", "items": inner}));
+    for (bad, why) in [
+        (json!({"type": "json_schema", "json_schema": {"name": "a", "schema": {"$ref": "http://169.254.169.254/latest"}}}), "$ref"),
+        (json!({"type": "json_schema", "json_schema": {"name": "a", "schema": deep}}), "nests deeper"),
+        (json!({"type": "json_schema", "json_schema": {"name": "a", "schema": {"enum": ["x".repeat(70_000)]}}}), "larger than"),
+        (json!({"type": "yaml"}), "not one of"),
+    ] {
+        let (st, reply) = post_json(&app, Provider::OpenAI, &key, "/v1/chat/completions", &ask("brain-format", bad)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{why}: {reply}");
+        assert!(reply["error"]["message"].as_str().unwrap().contains(why), "{why}: {reply}");
+    }
+}
+
 /// A single model card is as key-gated as the list: it now names what is attached.
 #[tokio::test]
 async fn model_card_route_requires_the_key() {

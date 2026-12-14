@@ -262,6 +262,7 @@ pub fn max_tokens(provider: Provider, name: &str, v: Option<&Value>) -> Result<i
 /// log-probabilities (see [`apply_token_capture`]): there `logprobs: true` is
 /// honoured instead of refused. `top_logprobs` stays refused either way: only
 /// the sampled token's own log-probability is available, not the alternatives.
+/// `response_format` is [`apply_response_format`]'s.
 pub fn refuse_unsupported_openai(provider: Provider, body: &Value, token_capture: bool) -> Result<(), ApiError> {
     let refuse = |name: &str| Err(ApiError::invalid_request(provider, format!("'{name}' is not supported")));
     if present(body, "logit_bias").is_some_and(|v| v.as_object().is_none_or(|m| !m.is_empty())) {
@@ -273,10 +274,29 @@ pub fn refuse_unsupported_openai(provider: Provider, body: &Value, token_capture
     if present(body, "top_logprobs").is_some_and(|v| v.as_i64() != Some(0)) {
         return refuse("top_logprobs");
     }
-    if present(body, "response_format").is_some_and(|v| v.get("type").and_then(Value::as_str) != Some("text")) {
-        return refuse("response_format");
-    }
     Ok(())
+}
+
+/// The most bytes a request's `response_format` may hold as JSON text: a schema is a caller's, bounded before it is
+/// compiled.
+pub const MAX_RESPONSE_FORMAT_BYTES: usize = 64 * 1024;
+
+/// Forward a request's `response_format` to the model as JSON text ([`RESPONSE_FORMAT_PARAM`]) when it asks for JSON
+/// (`json_object`, `json_schema`): compiled here first, so a format that is not one, or a schema outside the subset
+/// or past its bounds (`data::json_constraint`), is a 400 naming the problem before any job exists. `{"type": "text"}`
+/// asks for nothing and is not forwarded. A model whose `generate` does not hold its answers to a format refuses the
+/// forwarded field by name.
+pub fn apply_response_format(provider: Provider, body: &Value, inv: Invocation) -> Result<Invocation, ApiError> {
+    let Some(format) = present(body, "response_format") else { return Ok(inv) };
+    let text = serde_json::to_string(format).map_err(|e| ApiError::invalid_request(provider, format!("'response_format': {e}")))?;
+    if text.len() > MAX_RESPONSE_FORMAT_BYTES {
+        return Err(ApiError::invalid_request(provider, format!("'response_format' is larger than {MAX_RESPONSE_FORMAT_BYTES} bytes")));
+    }
+    match data::json_constraint::Grammar::compile(format) {
+        Err(why) => Err(ApiError::invalid_request(provider, format!("'response_format': {why}"))),
+        Ok(None) => Ok(inv),
+        Ok(Some(_)) => Ok(inv.set(RESPONSE_FORMAT_PARAM, json!(text))),
+    }
 }
 
 /// `body[key]`, treating an explicit `null` as absent.
@@ -510,10 +530,19 @@ mod tests {
             (json!({"logit_bias": {"50256": -100}}), "logit_bias"),
             (json!({"logprobs": true}), "logprobs"),
             (json!({"top_logprobs": 5}), "top_logprobs"),
-            (json!({"response_format": {"type": "json_object"}}), "response_format"),
         ] {
             let e = refuse_unsupported_openai(P, &body, false).unwrap_err();
             assert!(format!("{e:?}").contains(name), "{body}: {e:?}");
         }
+    }
+
+    /// A JSON `response_format` is forwarded as its JSON text (for the model to hold its answer to, or refuse by name);
+    /// `{"type": "text"}` asks nothing and is not forwarded.
+    #[test]
+    fn a_json_response_format_is_forwarded_and_text_is_not() {
+        let text = apply_response_format(P, &json!({"response_format": {"type": "text"}}), Invocation::new()).unwrap();
+        assert_eq!(text.get_str(RESPONSE_FORMAT_PARAM), None);
+        let object = apply_response_format(P, &json!({"response_format": {"type": "json_object"}}), Invocation::new()).unwrap();
+        assert_eq!(object.get_str(RESPONSE_FORMAT_PARAM).as_deref(), Some(r#"{"type":"json_object"}"#));
     }
 }

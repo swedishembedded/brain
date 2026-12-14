@@ -236,6 +236,94 @@ struct Capture {
     prompt: Vec<u32>,
 }
 
+/// The `generate` param a request's answer format travels in: the OpenAI `response_format` object as JSON text.
+pub const RESPONSE_FORMAT_PARAM: &str = "response_format";
+
+/// `spec` declaring that its answers can be held to a format ([`answer_constraint`]): the `response_format` param. Only a
+/// resident whose requests run through this crate's scheduler loop ([`run_batch_scheduled`], [`run_open_scheduled`]) on a
+/// decoder that reads its rows back declares it, so a model card's `structured_output` is true exactly where it holds.
+pub fn with_answer_constraints(spec: ActionSpec) -> ActionSpec {
+    spec.param(ParamSpec::new(
+        RESPONSE_FORMAT_PARAM,
+        ParamType::Str,
+        "the answer's format, as OpenAI's response_format object in JSON text: {\"type\":\"json_object\"} or {\"type\":\"json_schema\",\"json_schema\":{\"schema\":...}} (a bounded JSON Schema subset); every token is drawn among those that keep the answer valid, so an answer that ends parses and validates",
+    ))
+}
+
+/// The format a request's answer is held to, when it asks for one: its `response_format`, or a forced tool call
+/// (`tool_choice` `required` or a named function) on a chat format whose calls are `<tool_call>` JSON. `stop` are the
+/// ids that end the sequence, allowed exactly once the answer is whole. A reply whose prompt opens a think block
+/// thinks freely first and answers in the format after the block closes. A request the format cannot hold to
+/// (`ignore_eos`, stop strings, both a format and a forced call) is refused.
+pub fn answer_constraint(inv: &Invocation, req: &ParsedRequest, tok: &QwenBpe, stop: &[u32]) -> Result<Option<data::json_constraint::Constraint>, String> {
+    use capability::failure::{tag, FailureClass};
+    use data::json_constraint::Grammar;
+    let refuse = |why: String| tag(FailureClass::InvalidRequest, why);
+    let format = match inv.get_str(RESPONSE_FORMAT_PARAM) {
+        Some(text) => {
+            let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| refuse(format!("response_format: not JSON: {e}")))?;
+            Grammar::compile(&value).map_err(refuse)?
+        }
+        None => None,
+    };
+    let call = forced_call(inv, req, tok).map_err(refuse)?;
+    let grammar = match (format, call) {
+        (None, None) => return Ok(None),
+        (Some(_), Some(_)) => return Err(refuse("response_format and a forced tool_choice ask for two different answers; send one".to_string())),
+        (Some(g), None) | (None, Some(g)) => g,
+    };
+    // A prompt that opens a think block is answered after it: the thought is free text up to its closing tag.
+    let grammar = match (req.thinking_open, tok.special_id("</think>")) {
+        (false, _) => grammar,
+        (true, Some(close)) => grammar.after_free_text(close),
+        (true, None) => return Err(refuse("this prompt opens a think block that the vocabulary has no closing token for, so a constrained answer cannot follow it: send enable_thinking false".to_string())),
+    };
+    if stop.is_empty() || inv.get_bool("ignore_eos").unwrap_or(false) {
+        return Err(refuse("response_format and a forced tool_choice end the reply at the end of the answer, which ignore_eos forbids".to_string()));
+    }
+    if !req.stops.is_empty() {
+        return Err(refuse("response_format and a forced tool_choice cannot be cut by stop strings: send no stop".to_string()));
+    }
+    Ok(Some(data::json_constraint::Constraint::new(tok.constraint_vocab(), grammar.into_shared(), stop.to_vec())))
+}
+
+/// The grammar of the one tool call `tool_choice` forces, on a chat format that writes calls as `<tool_call>` JSON:
+/// `<tool_call>\n{"name": <the function>, "arguments": <its parameters>}\n</tool_call>`. A named function's (or the
+/// only tool's) arguments follow its `parameters` schema where that schema is in the subset a format compiles from,
+/// otherwise any JSON object; `required` over several tools names one of them with any object. `None` when nothing is
+/// forced, or the format writes calls another way (the forced call is then checked after generation).
+fn forced_call(inv: &Invocation, req: &ParsedRequest, tok: &QwenBpe) -> Result<Option<data::json_constraint::Grammar>, String> {
+    use data::json_constraint::{Frame, Grammar};
+    use data::qwen_chat::TemplateFlavor;
+    use qwen3::chat::ToolChoice;
+    if !matches!(req.flavor, TemplateFlavor::Qwen3 | TemplateFlavor::JsonFramed) || req.raw {
+        return Ok(None);
+    }
+    let tools: Vec<serde_json::Value> = qwen3::chat::parse_tools(inv.get_str("tools").as_deref())?.iter().filter_map(|t| serde_json::from_str(t).ok()).collect();
+    let function = |t: &serde_json::Value| t.get("function").cloned().unwrap_or_else(|| t.clone());
+    let name_of = |t: &serde_json::Value| function(t).get("name").and_then(|n| n.as_str()).map(str::to_string);
+    let chosen: Vec<serde_json::Value> = match &req.tool_choice {
+        ToolChoice::Auto | ToolChoice::None => return Ok(None),
+        ToolChoice::Required => tools.clone(),
+        ToolChoice::Named(name) => tools.iter().filter(|t| name_of(t).as_deref() == Some(name)).cloned().collect(),
+    };
+    if chosen.is_empty() {
+        return Err("tool_choice names a function the request's tools do not define".to_string());
+    }
+    let names: Vec<serde_json::Value> = chosen.iter().filter_map(name_of).map(serde_json::Value::String).collect();
+    let any_object = serde_json::json!({"type": "object"});
+    let arguments = match chosen.as_slice() {
+        [one] => function(one).get("parameters").cloned().filter(|schema| Grammar::framed(vec![Frame::Schema(schema.clone(), "parameters".into())]).is_ok()).unwrap_or(any_object),
+        _ => any_object,
+    };
+    let tag = |text: &str| match tok.special_id(text) {
+        Some(id) => Frame::Special(id),
+        None => Frame::Bytes(text.as_bytes().to_vec()),
+    };
+    let frame = vec![tag("<tool_call>"), Frame::Bytes(b"\n".to_vec()), Frame::Object(vec![("name".into(), serde_json::json!({"enum": names})), ("arguments".into(), arguments)]), Frame::Bytes(b"\n".to_vec()), tag("</tool_call>")];
+    Grammar::framed(frame).map(Some)
+}
+
 /// The most tokens per generated position a policy trace may carry ([`with_token_capture`]'s
 /// `policy_trace_top_log_probs`): the reply holds `max_new x` this many ids and figures.
 pub const MAX_TRACE_TOP_LOG_PROBS: usize = 20;
@@ -361,6 +449,8 @@ impl Capture {
         }
         let reshaped = if sampler.has_processors() {
             "penalties, DRY or no-repeat bans"
+        } else if sampler.constrained {
+            "a response_format or a forced tool call"
         } else if sampler.thinking.is_some() {
             "a thinking budget"
         } else {
@@ -500,8 +590,17 @@ impl<'a, D: PagedDecoder> Group<'a, D> {
                     context_hash: data::replay::context_hash(&req.ids),
                     history: history.to_json(),
                 });
+                // `ignore_eos` generates to the token budget: the end-of-sequence ids are not stop tokens for this request.
+                let stop = if inv.get_bool("ignore_eos").unwrap_or(false) { Vec::new() } else { self.front.stop().to_vec() };
+                let constraint = match answer_constraint(&inv, &req, self.front.tok(), &stop) {
+                    Ok(c) => c,
+                    Err(why) => {
+                        self.set_job(bi, job);
+                        return (bi, Some(Err(why)));
+                    }
+                };
                 // The decode steps report the top lists a trace asks for, where the draw is over the whole row.
-                let sample = model::serve::SampleParams { trace_top: job.capture.top, trace_support: job.capture.support, ..req.sampler };
+                let sample = model::serve::SampleParams { trace_top: job.capture.top, trace_support: job.capture.support, constrained: constraint.is_some(), ..req.sampler };
                 if let Some(why) = Capture::trace_refusal(&inv, &sample, self.sched.scores_continuations(), self.sched.scores_top_log_probs(), self.sched.reports_sampler_supports()) {
                     self.set_job(bi, job);
                     return (bi, Some(Err(why)));
@@ -510,12 +609,11 @@ impl<'a, D: PagedDecoder> Group<'a, D> {
                 job.adapter = adapter;
                 job.sample = Some(sample);
                 let seq = SeqState::new(&req, inv.cancel.clone());
-                // `ignore_eos` generates to the token budget: the end-of-sequence ids are not stop tokens for this request.
-                let stop = if inv.get_bool("ignore_eos").unwrap_or(false) { Vec::new() } else { self.front.stop().to_vec() };
                 let request = Request { prompt: req.ids, max_new, stop };
-                let id = match embeds {
-                    Some(embeds) => self.sched.submit_embedded_for(request, embeds, adapter, sample, seed),
-                    None => match adapter {
+                let id = match (constraint, embeds) {
+                    (Some(constraint), embeds) => self.sched.submit_constrained(request, embeds, adapter, sample, seed, Box::new(constraint)),
+                    (None, Some(embeds)) => self.sched.submit_embedded_for(request, embeds, adapter, sample, seed),
+                    (None, None) => match adapter {
                         Some(adapter) => self.sched.submit_for_adapter(request, adapter, sample, seed),
                         None => self.sched.submit_sampled(request, sample, seed),
                     },

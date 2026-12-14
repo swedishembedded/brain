@@ -48,7 +48,7 @@ pub fn manifest() -> Manifest {
     Manifest::new(
         MODEL_ID,
         "text generation (Ouro looped decoder: one 48-layer stack run for four recurrent passes per token, per-pass KV; chat template optional; continuous batching)",
-        vec![generate_spec("generate text (Ouro looped decoder; ChatML chat template optional)", true)],
+        vec![llmserve::with_answer_constraints(generate_spec("generate text (Ouro looped decoder; ChatML chat template optional)", true))],
     )
 }
 
@@ -350,7 +350,7 @@ impl OuroResident {
         Manifest::new(
             id,
             "text generation (Ouro looped decoder: one shared stack run for four recurrent passes per token, per-pass KV; chat template optional; continuous batching)",
-            vec![generate_spec("generate text (Ouro looped decoder; ChatML chat template optional)", true)],
+            vec![llmserve::with_answer_constraints(generate_spec("generate text (Ouro looped decoder; ChatML chat template optional)", true))],
         )
         .with_max_context_tokens(ctx as u64)
     }

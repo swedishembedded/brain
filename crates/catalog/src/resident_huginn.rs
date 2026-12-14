@@ -65,7 +65,7 @@ pub fn manifest() -> Manifest {
     Manifest::new(
         MODEL_ID,
         "text generation (Huginn recurrent-depth decoder: prelude, a shared core re-applied with the input re-injected, coda; one KV history per stage; checkpoint chat template; continuous batching)",
-        vec![generate_spec("generate text (Huginn recurrent-depth decoder; checkpoint chat template, tools described in text)", true)],
+        vec![llmserve::with_answer_constraints(generate_spec("generate text (Huginn recurrent-depth decoder; checkpoint chat template, tools described in text)", true))],
     )
 }
 
@@ -280,7 +280,7 @@ impl HuginnResident {
         Manifest::new(
             id,
             "text generation (Huginn recurrent-depth decoder: prelude, a shared core re-applied with the input re-injected, coda; one KV history per stage; checkpoint chat template; continuous batching)",
-            vec![generate_spec("generate text (Huginn recurrent-depth decoder; checkpoint chat template, tools described in text)", true)],
+            vec![llmserve::with_answer_constraints(generate_spec("generate text (Huginn recurrent-depth decoder; checkpoint chat template, tools described in text)", true))],
         )
         .with_max_context_tokens(ctx as u64)
     }

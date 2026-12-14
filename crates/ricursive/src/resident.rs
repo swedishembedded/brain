@@ -315,7 +315,7 @@ const SAMPLING_CEILINGS: [(&str, f64); 9] = [
 ];
 
 fn generate_action() -> ActionSpec {
-    let mut spec = generate_spec("generate text (Ripple; the checkpoint's own chat template, reasoning and tool calls)", true).param(ParamSpec::new(
+    let mut spec = llmserve::with_answer_constraints(generate_spec("generate text (Ripple; the checkpoint's own chat template, reasoning and tool calls)", true)).param(ParamSpec::new(
         "chat_template_kwargs",
         ParamType::Str,
         "JSON object of extra variables the checkpoint's chat template reads (Ripple's `clear_thinking` drops earlier turns' reasoning from the prompt)",

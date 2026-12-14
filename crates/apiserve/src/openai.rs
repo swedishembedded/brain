@@ -513,7 +513,7 @@ pub fn to_invocation(provider: Provider, body: &Value) -> Result<(String, Invoca
         inv = inv.set(crate::sampling::MAX_TOKENS_PARAM, json!(n));
     }
     let inv = crate::sampling::apply_token_capture(provider, body, crate::sampling::apply(provider, body, inv)?)?;
-    let mut inv = inv;
+    let mut inv = crate::sampling::apply_response_format(provider, body, inv)?;
     if let Some(stop) = normalize_stop(body.get("stop")) {
         inv = inv.set("stop", json!(stop));
     }
@@ -629,7 +629,7 @@ fn to_completion_invocation(provider: Provider, body: &Value) -> Result<(String,
     let stream = body.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
 
     let inv = Invocation::new().set("prompt", json!(prompt)).set("chat", json!(false)).set(crate::sampling::MAX_TOKENS_PARAM, json!(max_new(provider, body)?.unwrap_or(COMPLETIONS_DEFAULT_MAX_TOKENS)));
-    let mut inv = crate::sampling::apply(provider, body, inv)?;
+    let mut inv = crate::sampling::apply_response_format(provider, body, crate::sampling::apply(provider, body, inv)?)?;
     if let Some(stop) = normalize_stop(body.get("stop")) {
         inv = inv.set("stop", json!(stop));
     }

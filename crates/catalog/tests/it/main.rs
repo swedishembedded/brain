@@ -38,3 +38,4 @@ mod scored;
 mod served_bounds;
 mod served_paths;
 mod served_training;
+mod structured_output;

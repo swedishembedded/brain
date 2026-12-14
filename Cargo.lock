@@ -672,6 +672,7 @@ dependencies = [
  "brain-arch",
  "brain-audio",
  "brain-capability",
+ "brain-data",
  "brain-events",
  "brain-imaging",
  "brain-modelref",
