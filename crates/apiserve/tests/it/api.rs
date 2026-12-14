@@ -918,8 +918,12 @@ async fn model_card_carries_a_versioned_capability_card_derived_from_the_manifes
             let versioned = &card["card"];
             assert_eq!((&versioned["schema"], &versioned["schema_version"]), (&json!("brain.model_card"), &json!(1)), "{provider} {model}: {card}");
             assert_eq!(versioned["capabilities"], capabilities, "{provider} {model}");
-            assert_eq!(versioned["constraints"], json!({"max_context_tokens": context, "backends": [], "devices": []}), "{provider} {model}: not resident, so placed nowhere");
-            assert_eq!(versioned["certification"], json!({"status": status, "evaluation_ref": null}), "{provider} {model}");
+            assert_eq!(versioned["constraints"], json!({"max_context_tokens": context, "embedding_dim": null, "max_input_tokens": null, "backends": [], "devices": []}), "{provider} {model}: not resident, so placed nowhere");
+            // Each declared capability is as certified as its architecture's serving (none of these models certifies
+            // a capability cell beyond text generation): the declared ones carry the status, the others are null.
+            let levels: serde_json::Map<String, Value> = capabilities.as_object().unwrap().iter().map(|(k, on)| (k.clone(), if on == &json!(true) { json!(status) } else { Value::Null })).collect();
+            let levels = if model == "brain-agent" { json!({"text_generation": "production", "structured_output": null, "tool_calls": "production", "embeddings": null, "document_understanding": null}) } else { Value::Object(levels) };
+            assert_eq!(versioned["certification"], json!({"status": status, "capabilities": levels, "evaluation_ref": null}), "{provider} {model}");
             assert_eq!((&versioned["revision"], &versioned["digest"]), (&Value::Null, &Value::Null), "{provider} {model}: nothing reported, nothing invented");
             assert_eq!(card["system_fingerprint"], Value::Null, "{provider} {model}: no weights digest, no fingerprint");
             let listed = get_json(&app, provider, prefix, &key).await;
@@ -1011,6 +1015,52 @@ async fn a_card_names_the_weights_revision_digest_and_fingerprint_and_a_reply_ca
     assert_eq!(card["card"]["constraints"]["devices"], json!(["cpu"]), "the model ran, so it is placed: {card}");
     assert_eq!(card["card"]["constraints"]["backends"], json!(["cpu"]), "{card}");
     assert_eq!(card["system_fingerprint"], json!(fingerprint), "{card}");
+}
+
+/// The card certifies each capability the model declares, by its architecture's serving support and the matrix's
+/// capability cells (`null` for one it does not declare); an adapter's card names the examination its release
+/// manifest carries, as `certification.evaluation_ref` and on `adapter` (a reply's `brain.adapter` is the same
+/// identity JSON); an embedder's constraints state its vector width and longest input.
+#[tokio::test]
+async fn a_card_certifies_each_declared_capability_and_names_the_examination_an_adapter_was_released_on() {
+    let evaluation = residency::EvaluationRef { reference: "exam:support-desk:2026-12-14".into(), digest: format!("sha256:{}", "e".repeat(64)) };
+    let tuned = residency::AdapterIdentity { evaluation: Some(evaluation.clone()), ..adapter_identity() };
+    let structured = {
+        let mut m = chat_manifest().with_architecture("qwen35");
+        m.model = "brain-structured".into();
+        m.actions[0] = m.actions[0].clone().param(ParamSpec::new("response_format", ParamType::Str, "the answer's format")).param(ParamSpec::new("tools", ParamType::Str, "tools"));
+        m
+    };
+    let embedder = embed_manifest().with_architecture("lfm2").with_embedding_dim(1024).with_max_context_tokens(8192);
+    let models: Vec<Arc<dyn ResidentModel>> = vec![
+        Arc::new(SiblingChat { name: ADAPTER_BASE.into(), adapter: None }),
+        Arc::new(SiblingChat { name: ADAPTER_ID.into(), adapter: Some(tuned) }),
+        Arc::new(Carded(structured)),
+        Arc::new(Carded(embedder)),
+    ];
+    let mut budgets = Budgets::new();
+    budgets.set(Device::Cpu, 8 << 30, 0);
+    let key = "sk-brain-test-key".to_string();
+    let app = router(AppState::new(Executor::start(models, budgets, Policy::default()), key.clone(), Provider::OpenAI));
+
+    let card = get_json(&app, Provider::OpenAI, "/v1/models/brain-structured", &key).await;
+    let expected = json!({"text_generation": "production", "structured_output": "production", "tool_calls": "preview", "embeddings": null, "document_understanding": null});
+    assert_eq!(card["card"]["certification"]["capabilities"], expected, "{card}");
+    assert_eq!(card["card"]["certification"]["evaluation_ref"], Value::Null, "no adapter, no examination: {card}");
+    assert_eq!(card["card"]["constraints"]["embedding_dim"], Value::Null, "{card}");
+
+    let wire = json!({"ref": evaluation.reference, "digest": evaluation.digest});
+    let card = get_json(&app, Provider::OpenAI, &format!("/v1/models/{ADAPTER_ID}"), &key).await;
+    assert_eq!(card["card"]["certification"]["evaluation_ref"], wire, "{card}");
+    assert_eq!(card["adapter"]["evaluation"], wire, "{card}");
+    let base = get_json(&app, Provider::OpenAI, &format!("/v1/models/{ADAPTER_BASE}"), &key).await;
+    assert_eq!(base["card"]["certification"]["evaluation_ref"], Value::Null, "the base was not released on it: {base}");
+
+    let card = get_json(&app, Provider::OpenAI, "/v1/models/brain-embed", &key).await;
+    assert_eq!(card["card"]["constraints"]["embedding_dim"], json!(1024), "{card}");
+    assert_eq!(card["card"]["constraints"]["max_input_tokens"], json!(8192), "{card}");
+    assert_eq!(card["card"]["certification"]["capabilities"]["embeddings"], json!("preview"), "lfm2 serving is not production: {card}");
+    assert_eq!(card["card"]["certification"]["capabilities"]["text_generation"], Value::Null, "{card}");
 }
 
 /// A chat model that holds its answers to a `response_format` and answers with the format it received.

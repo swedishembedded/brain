@@ -15,6 +15,8 @@
 #               online_pg online_pg_full score_centring policy_publication (held to crates/rl/tests/conformance.rs ASYNC_MATRIX)
 #               serving certification: import parity serve cancel batch
 #               quant_serving real
+#               card capability certification: structured_output tool_calls
+#               embeddings document_understanding
 #   (a cell with no line is rendered "-": not offered, or for serving not
 #   certified; a `real` cell's tests all carry (real) or (cuda))
 #   arch: a crate id, load:<source> for the checkpoint-precision table, or
@@ -294,10 +296,19 @@ deepseek2ocr	serve	paged engine decodes the real decoder like the single sequenc
 deepseek2ocr	batch	engine batch equals the single sequence decoder on the real decoder	deepseek2ocr/tests/it/serve_real.rs::the_engine_decodes_the_real_decoder_exactly_like_the_single_sequence_path (real);deepseek2ocr/tests/it/real_weight_long_context.rs::chunked_and_batched_composites_agree_at_real_scale (real)
 deepseek2ocr	quant_serving	fast tier logits cosine at least 0.999 vs fp32 reference engine	deepseek2ocr/tests/it/serve_real.rs::the_fast_tier_tracks_the_reference_on_the_real_decoder (real)
 deepseek2ocr	real	composite greedy decode on the real checkpoint	deepseek2ocr/tests/it/real_weight_generate.rs::real_weight_composite_greedy_decode (real);deepseek2ocr/tests/it/real_weight_image.rs::real_weight_real_image_forward (real)
+deepseek2ocr	cancel	a request cancelled before admission loads nothing; a page cancelled while it waits for the encoder is never encoded (the serving front end every OCR model shares)	ocrserve/src/caps.rs::a_request_cancelled_before_admission_loads_nothing;ocrserve/src/frontend.rs::a_page_cancelled_while_it_waits_is_never_encoded
 deepseekocr2	import	plans cover both halves and refuse an incomplete checkpoint	deepseekocr2/src/hf.rs::plans_cover_both_halves_exactly_and_refuse_an_incomplete_checkpoint;deepseekocr2/src/hf.rs::a_checkpoint_that_is_not_the_preset_is_refused
 deepseekocr2	parity	resampler stage by stage vs checkpoint free golden; real composite forward	deepseekocr2/tests/it/tiny_ref.rs::the_resampler_matches_the_checkpoint_free_golden_stage_by_stage;deepseekocr2/tests/it/real_weight.rs::real_weight_composite_forward_global_view (real)
 deepseekocr2	batch	batched views equal the one view forward	deepseekocr2/tests/it/encode_views.rs::batched_views_equal_the_one_view_forward
 deepseekocr2	real	composite greedy decode on the real checkpoint	deepseekocr2/tests/it/real_weight_generate.rs::real_weight_composite_greedy_decode_global_view (real)
+deepseekocr2	cancel	a request cancelled before admission loads nothing; a page cancelled while it waits for the encoder is never encoded (the serving front end every OCR model shares)	ocrserve/src/caps.rs::a_request_cancelled_before_admission_loads_nothing;ocrserve/src/frontend.rs::a_page_cancelled_while_it_waits_is_never_encoded
+qwen35	structured_output	answers held to a JSON Schema on the shared scheduler loop over the Qwen3.8 engine (tiny random, CPU): every answer that ends validates at temperature 1, unconstrained neighbours answer as alone, hostile formats are refused before decoding	catalog/tests/it/structured_output.rs::every_answer_held_to_a_schema_parses_and_validates_at_temperature_one;catalog/tests/it/structured_output.rs::unconstrained_neighbours_answer_what_they_answer_alone;catalog/tests/it/structured_output.rs::a_hostile_answer_format_is_refused_before_decoding
+qwen3	tool_calls	the chat format's calls parsed from replies and history, tool_choice none withholds schemas, a forced call is held by the token mask	qwen3/src/chat.rs::messages_parse_reads_reasoning_and_tool_calls;qwen3/src/chat.rs::tool_choice_none_withholds_tool_schemas_from_the_prompt;catalog/tests/it/structured_output.rs::a_forced_tool_call_is_a_call_to_the_named_function_with_valid_arguments
+inkling2	tool_calls	typed tool-call messages: a forced call is one tool-call message with the function's arguments	catalog/tests/it/structured_output.rs::a_typed_message_forced_call_is_one_tool_call_message_with_valid_arguments
+ricursive	tool_calls	replies split into reasoning, content and calls as the reference parser does	catalog/tests/it/ricursive_chat.rs::replies_split_into_reasoning_content_and_calls_as_the_reference_parser_does
+qwen3	embeddings	last-token pooled, unit-norm vectors of the configured width; input past the context refused	qwen3/src/caps.rs::embed_produces_a_unit_norm_d_model_vector_and_is_reusable;qwen3/src/caps.rs::embed_refuses_input_past_the_checkpoints_configured_context
+lfm2	embeddings	mean-pooled vectors, L2-normalised on request	lfm2/src/caps.rs::embed_normalize_true_l2_normalizes_the_mean_and_false_leaves_it_raw
+deepseek2ocr	document_understanding	the paged engine reads the real decoder like the single-sequence path; composite greedy decode on the real checkpoint	deepseek2ocr/tests/it/serve_real.rs::the_engine_decodes_the_real_decoder_exactly_like_the_single_sequence_path (real);deepseek2ocr/tests/it/real_weight_generate.rs::real_weight_composite_greedy_decode (real)
 moondream3	import	real checkpoint index fully covered; differently shaped checkpoint refused	moondream3/src/import.rs::real_checkpoint_fully_covered;moondream3/src/config.rs::from_json_rejects_a_differently_shaped_checkpoint_by_name
 moondream3	parity	decoder partial depth vs HF reference dump	moondream3/src/parity.rs::moondream_decoder_partial_depth_matches_hf
 moondream3	cancel	caption cancelled before admission loads nothing	moondream3/src/caps.rs::a_caption_cancelled_before_admission_loads_nothing;catalog/tests/it/cancellation.rs::every_action_built_without_weights_refuses_a_token_fired_before_the_call

@@ -30,7 +30,8 @@ Both are rendered from scripts/gates/training-capabilities.tsv. Checking
 The serving-certification table has one row per architecture the catalog
 serves, toy architectures excepted, and derives each row's support level from
 its cells (SUPPORT_REQUIRES); the support table carries the same levels for
-the model cards a server reports.
+the model cards a server reports, and the card capabilities (CARD_CAP_COLS)
+the capability-certification table certifies per architecture.
 That a named test passes is `make test`'s job; this gate keeps the page and the
 test names honest.
 """
@@ -42,11 +43,16 @@ from pathlib import Path
 SERVE_COLS = [("import", "Import"), ("parity", "Forward parity"), ("serve", "Serve"), ("cancel", "Cancel"), ("batch", "Batch"),
               ("quant_serving", "Quantized"), ("real", "Real weights")]
 SERVE_CAPS = {c for c, _ in SERVE_COLS}
+# What a model card says a model can do beyond generating text, each certified per architecture by the tests a cell
+# names (the card's `certification.capabilities`); a model's text generation is certified by its serving row.
+CARD_CAP_COLS = [("structured_output", "Structured output"), ("tool_calls", "Tool calls"), ("embeddings", "Embeddings"),
+                 ("document_understanding", "Document understanding")]
+CARD_CAPS = {c for c, _ in CARD_CAP_COLS}
 # The asynchronous policy-gradient cells, held to the table crates/rl/tests/conformance.rs runs (ASYNC_MATRIX).
 # Each names the ASYNC_MATRIX column it is held to: a run over the base's own weights trains wherever the stream does.
 ASYNC_COLUMNS = {"online_pg": 0, "score_centring": 1, "policy_publication": 2, "online_pg_full": 0}
 ASYNC_CAPS = tuple(ASYNC_COLUMNS)
-CAPS = {"full_ft", "lora_f32", "lora_bf16", "lora_int8", "lora_nf4", "lora_fp8", "other", "adapter_serving", "kv_tiers", "load", "certify"} | SERVE_CAPS | set(ASYNC_CAPS)
+CAPS = {"full_ft", "lora_f32", "lora_bf16", "lora_int8", "lora_nf4", "lora_fp8", "other", "adapter_serving", "kv_tiers", "load", "certify"} | SERVE_CAPS | CARD_CAPS | set(ASYNC_CAPS)
 # A served architecture is production-supported when every one of these cells
 # is certified, and preview otherwise.
 SUPPORT_REQUIRES = ("parity", "serve", "cancel", "batch")
@@ -115,6 +121,17 @@ are all certified, `preview` otherwise.
 
 | Architecture | """ + " | ".join(c[1] for c in SERVE_COLS) + """ | Support |
 |---|""" + "---|" * (len(SERVE_COLS) + 1)
+CARD_CAP_HEAD = """## Capability certification
+
+What a model card promises beyond generating text, certified per served
+architecture: a cell names the tests that exercise that capability on that
+architecture, and `-` means it is not certified (the model may still declare
+it). A model card reports each capability it declares as `production` when its
+architecture's serving support is `production` and the capability's cell here
+is certified (text generation needs only the former), `preview` otherwise.
+
+| Architecture | """ + " | ".join(c[1] for c in CARD_CAP_COLS) + """ |
+|---|""" + "---|" * len(CARD_CAP_COLS)
 CERT_HEAD = """## Training correctness
 
 Contracts every training run relies on, each held by the tests named beside
@@ -176,6 +193,11 @@ def render(cells, served):
     for a in served:
         out.append(f"| `{a}` | " + " | ".join(cell(cells.get((a, c))) for c, _ in SERVE_COLS) + f" | {support(cells, a)} |")
     out.append("")
+    out.append(CARD_CAP_HEAD)
+    for a in served:
+        if any((a, c) in cells for c in CARD_CAPS):
+            out.append(f"| `{a}` | " + " | ".join(cell(cells.get((a, c))) for c, _ in CARD_CAP_COLS) + " |")
+    out.append("")
     out.append("## Checkpoint precision on load\n\n| Source | What stays packed | Test |\n|---|---|---|")
     for (a, c), (detail, tests) in cells.items():
         if a.startswith("load:"):
@@ -198,18 +220,28 @@ TABLE_HEAD = """// SPDX-License-Identifier: Apache-2.0
 // scripts/gates/training-capabilities.tsv; edit the declaration, not this file.
 
 //! The serving support level of every architecture the catalog serves, as the
-//! capability matrix's serving-certification table derives it.
+//! capability matrix's serving-certification table derives it, and the card
+//! capabilities its capability-certification table certifies for each.
 
 use crate::support::Support;
 
 /// `(architecture id, support level)`, in registry order.
 pub(crate) const SERVING: &[(&str, Support)] = &[
 """
+CAPABILITIES_HEAD = """
+/// `(architecture id, card capabilities certified for it)`, in registry order; an architecture with none is absent.
+pub(crate) const CAPABILITIES: &[(&str, &[&str])] = &[
+"""
 
 
 def render_table(cells, served):
     rows = "".join(f'    ("{a}", Support::{support(cells, a).capitalize()}),\n' for a in served)
-    return TABLE_HEAD + rows + "];\n"
+    caps = ""
+    for a in served:
+        certified = [c for c, _ in CARD_CAP_COLS if (a, c) in cells]
+        if certified:
+            caps += f'    ("{a}", &[' + ", ".join(f'"{c}"' for c in certified) + "]),\n"
+    return TABLE_HEAD + rows + "];\n" + CAPABILITIES_HEAD + caps + "];\n"
 
 
 def check_tests(cells, root):
@@ -327,7 +359,7 @@ def check_registrations(cells, root, catalog):
                 problems.append(f"UNCHECKED CAPABILITY: the declaration offers {arch} {cap} and rl/tests/conformance.rs ASYNC_MATRIX does not run {arch}")
     rendered = {a for _, archs, _, _ in TABLES for a in archs}
     for a, c in sorted(have):
-        if c in SERVE_CAPS:
+        if c in SERVE_CAPS or c in CARD_CAPS:
             if catalog is not None and a not in catalog:
                 problems.append(f"NOT SERVED: {a} {c} certifies serving, but the catalog serves no {a}")
         elif not a.startswith(("load:", "cert:")) and a not in rendered:

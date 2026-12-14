@@ -5,7 +5,8 @@
 // scripts/gates/training-capabilities.tsv; edit the declaration, not this file.
 
 //! The serving support level of every architecture the catalog serves, as the
-//! capability matrix's serving-certification table derives it.
+//! capability matrix's serving-certification table derives it, and the card
+//! capabilities its capability-certification table certifies for each.
 
 use crate::support::Support;
 
@@ -33,7 +34,7 @@ pub(crate) const SERVING: &[(&str, Support)] = &[
     ("llava", Support::Preview),
     ("deepseekvl", Support::Preview),
     ("januspro", Support::Preview),
-    ("deepseek2ocr", Support::Preview),
+    ("deepseek2ocr", Support::Production),
     ("deepseekocr2", Support::Preview),
     ("qwen3asr", Support::Preview),
     ("nemotronasr", Support::Production),
@@ -71,4 +72,14 @@ pub(crate) const SERVING: &[(&str, Support)] = &[
     ("fincast", Support::Preview),
     ("timesfm3", Support::Production),
     ("diamond", Support::Preview),
+];
+
+/// `(architecture id, card capabilities certified for it)`, in registry order; an architecture with none is absent.
+pub(crate) const CAPABILITIES: &[(&str, &[&str])] = &[
+    ("qwen3", &["tool_calls", "embeddings"]),
+    ("qwen35", &["structured_output"]),
+    ("lfm2", &["embeddings"]),
+    ("ricursive", &["tool_calls"]),
+    ("inkling2", &["tool_calls"]),
+    ("deepseek2ocr", &["document_understanding"]),
 ];

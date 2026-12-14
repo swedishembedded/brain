@@ -419,4 +419,42 @@ mod tests {
         assert_eq!(peak.load(SeqCst), 2, "two pages were in the encoders at once");
         assert!(t0.elapsed() < Duration::from_millis(400), "four pages of 120 ms on two encoders take two rounds, not four: {:?}", t0.elapsed());
     }
+
+    /// A page whose request is cancelled while it waits for an encoder is answered cancelled and never encoded: the
+    /// one encoder finishes the page ahead of it and the cancelled one costs nothing.
+    #[test]
+    fn a_page_cancelled_while_it_waits_is_never_encoded() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        struct Counting {
+            tok: Arc<QwenBpe>,
+            encoded: Arc<AtomicUsize>,
+        }
+        impl PageEncoder for Counting {
+            fn tok(&self) -> &Arc<QwenBpe> {
+                &self.tok
+            }
+            fn encode(&self, _page: &PageRequest) -> Encoded {
+                self.encoded.fetch_add(1, SeqCst);
+                std::thread::sleep(Duration::from_millis(150));
+                Ok((vec![1], PromptEmbeds::run(4, 0, vec![0.0; 4]).expect("rows")))
+            }
+            fn warm_up(&self) {}
+        }
+        let gt = checkpoint::gguf::GgufTokenizer { model: "gpt2".into(), pre: Some("deepseek-v3".into()), tokens: vec!["a".into()], merges: Vec::new(), token_types: vec![1], bos: Some(0), eos: Some(0), unk: None, pad: None, ..Default::default() };
+        let encoded = Arc::new(AtomicUsize::new(0));
+        let stage = EncodeStage::spawn(vec![Counting { tok: Arc::new(QwenBpe::from_gguf(&gt).expect("tokenizer")), encoded: encoded.clone() }], NoRepeatNgram::new(NGRAM_SIZE, NGRAM_WINDOW, &[]));
+        let page = |cancel: capability::CancelToken| {
+            let blob = capability::blob::image_blob(&[0.5; 12], 2, 2, 3);
+            PendingPage { instruction: String::new(), image: Invocation::new().blob("image", blob), read: ReadOptions::default(), cancel }
+        };
+        let first = stage.submit(page(capability::CancelToken::default()), 1);
+        // Cancelled while queued behind the first page (before an encoder takes it, so the test does not race the thread).
+        let token = capability::CancelToken::armed();
+        token.cancel();
+        let second = stage.submit(page(token), 1);
+        first.recv_timeout(Duration::from_secs(5)).expect("a reply").expect("the first page is encoded");
+        let refused = second.recv_timeout(Duration::from_secs(5)).expect("a reply");
+        assert_eq!(refused.err().as_deref(), Some("cancelled"));
+        assert_eq!(encoded.load(SeqCst), 1, "only the page that was not cancelled was encoded");
+    }
 }

@@ -134,6 +134,11 @@ pub struct ModelInfo {
     /// (`brain_arch::support`): [`Support::Preview`] for a model whose
     /// manifest declares no architecture, never production by default.
     pub support: Support,
+    /// The architecture of the weights it serves, as its manifest declares it (`None` when nobody declared one): what
+    /// its per-capability certification is looked up by.
+    pub architecture: Option<String>,
+    /// The width of the vectors an embedding model returns, when its manifest states it.
+    pub embedding_dim: Option<u64>,
     /// The request fields the model's `generate` action honours ([`crate::sampling::honoured`]): the sampling
     /// parameters a client may send it. Empty for a model without one.
     pub sampling_parameters: Vec<&'static str>,
@@ -153,7 +158,17 @@ impl ModelInfo {
             .map(|max| max as u64);
         let support = m.architecture.as_deref().map_or(Support::Preview, serving_support);
         let speech_modes = speech_actions(m).filter_map(|a| a.speech.as_ref()).map(|c| c.listing()).collect();
-        ModelInfo { name: m.model.clone(), caps: api_caps(m), max_context_tokens: m.max_context_tokens, max_output_tokens, support, sampling_parameters, speech_modes }
+        ModelInfo {
+            name: m.model.clone(),
+            caps: api_caps(m),
+            max_context_tokens: m.max_context_tokens,
+            max_output_tokens,
+            support,
+            architecture: m.architecture.clone(),
+            embedding_dim: m.embedding_dim,
+            sampling_parameters,
+            speech_modes,
+        }
     }
 }
 

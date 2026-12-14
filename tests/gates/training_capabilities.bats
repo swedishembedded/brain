@@ -131,6 +131,24 @@ regenerate() { python3 "$REPO/scripts/gates/training-capabilities.py" --root "$T
   [ "$status" -eq 0 ]
 }
 
+@test "a capability cell renders in the capability table and the support table lists the certified capabilities" {
+  serving_tree
+  printf 'qwen3\tstructured_output\t\tqwen3/tests/t.rs::lora_works\n' >>"$BATS_TEST_TMPDIR/decl.tsv"
+  regenerate
+  gate
+  [ "$status" -eq 0 ]
+  page="$T/docs/reference/training-capabilities.md"
+  grep -qE '^\| `qwen3` \| `qwen3/tests/t.rs::lora_works` \| - \| - \| - \|$' "$page"
+  table="$T/crates/arch/src/support/table.rs"
+  grep -qF '("qwen3", &["structured_output"]),' "$table"
+  ! grep -qF '("lpips", &[' "$table"
+  printf 'toyx\ttool_calls\t\tqwen3/tests/t.rs::lora_works\n' >>"$BATS_TEST_TMPDIR/decl.tsv"
+  regenerate
+  gate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"NOT SERVED"*"toyx"* ]]
+}
+
 @test "a serving cell for an architecture the catalog does not serve fails" {
   serving_tree
   printf 'toyx\tserve\t\tqwen3/tests/t.rs::lora_works\n' >>"$BATS_TEST_TMPDIR/decl.tsv"

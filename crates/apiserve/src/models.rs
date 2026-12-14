@@ -64,13 +64,31 @@ pub const CARD_SCHEMA_VERSION: u64 = 1;
 ///
 /// - `capabilities`: `text_generation` (chat), `structured_output` (answers constrained to a `response_format`),
 ///   `tool_calls`, `embeddings`, `document_understanding` (a document reader).
-/// - `constraints`: `max_context_tokens` (the real serving capacity), and where the model runs now: `devices`
-///   (`gpu0`, `cpu`, ...) and their compute `backends`, both empty while it is not resident.
-/// - `certification`: `status` (`production` or `preview`, the architecture's serving certification) and
-///   `evaluation_ref` (a reference to an external examination; `null` until one is carried).
+/// - `constraints`: `max_context_tokens` (the real serving capacity), for an embedding model `embedding_dim` and
+///   `max_input_tokens` (its vector width and longest input), and where the model runs now: `devices` (`gpu0`, `cpu`,
+///   ...) and their compute `backends`, both empty while it is not resident.
+/// - `certification`: `status` (`production` or `preview`, the architecture's serving certification), `capabilities`
+///   (each capability above the model declares, `production` or `preview` by `brain_arch::support::capability_support`;
+///   `null` for one it does not declare) and `evaluation_ref` (the external examination the served adapter's release
+///   manifest names, `{"ref", "digest"}`; `null` for a base or a release that names none).
 /// - `revision` (the upstream commit the store fetched the weights at) and `digest` (`sha256:` of the weights).
-fn versioned_card(state: &AppState, info: &ModelInfo, weights: &WeightsIdentity, placed: &[Device]) -> Value {
+fn versioned_card(state: &AppState, info: &ModelInfo, weights: &WeightsIdentity, placed: &[Device], adapter: Option<&AdapterIdentity>) -> Value {
     let caps = info.caps;
+    let declared = [
+        ("text_generation", caps.chat),
+        ("structured_output", caps.structured_output),
+        ("tool_calls", caps.tools),
+        ("embeddings", caps.embeddings),
+        ("document_understanding", caps.document_understanding),
+    ];
+    let certified: serde_json::Map<String, Value> = declared
+        .iter()
+        .map(|&(name, on)| {
+            let level = on.then(|| info.architecture.as_deref().map_or(brain_arch::support::Support::Preview, |arch| brain_arch::support::capability_support(arch, name)).name());
+            (name.to_string(), json!(level))
+        })
+        .collect();
+    let embeds = caps.embeddings;
     let devices: Vec<String> = placed.iter().map(|&d| residency::observe::device_name(d)).collect();
     let backends: BTreeSet<String> = placed
         .iter()
@@ -94,12 +112,15 @@ fn versioned_card(state: &AppState, info: &ModelInfo, weights: &WeightsIdentity,
         },
         "constraints": {
             "max_context_tokens": info.max_context_tokens,
+            "embedding_dim": info.embedding_dim.filter(|_| embeds),
+            "max_input_tokens": info.max_context_tokens.filter(|_| embeds),
             "backends": backends,
             "devices": devices,
         },
         "certification": {
             "status": info.support.name(),
-            "evaluation_ref": Value::Null,
+            "capabilities": certified,
+            "evaluation_ref": adapter.and_then(|a| a.evaluation.as_ref()).map(|e| json!({"ref": e.reference, "digest": e.digest})),
         },
     })
 }
@@ -129,7 +150,7 @@ fn card_of(state: &AppState, info: &ModelInfo, resident: &HashMap<String, Vec<De
         card["slot_group"] = json!(group);
         let weights = state.exec.weights_identity(&info.name);
         card["system_fingerprint"] = json!(crate::fingerprint::system_fingerprint(weights.digest.as_deref(), adapter.as_ref()));
-        card["card"] = versioned_card(state, info, &weights, placed);
+        card["card"] = versioned_card(state, info, &weights, placed, adapter.as_ref());
     }
     card
 }
