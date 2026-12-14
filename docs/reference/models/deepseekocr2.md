@@ -88,7 +88,9 @@ Reference client: [`samples/python/vision/deepseek-ocr/`](../../../samples/pytho
 
 The `<|grounding|>` marker and the `<|ref|>`/`<|det|>`/table-tag markers are
 reserved tokens in this vocabulary, the same as v1's (the tokenizer is
-byte-identical, since the decoder is unchanged).
+byte-identical, since the decoder is unchanged), and a reply in grounding mode
+follows the same contract: see
+[DeepSeek-OCR's grounding output contract](deepseek2ocr.md#grounding-output-contract).
 
 ## Intel NPU export
 

@@ -449,6 +449,40 @@ it, and the engine unloads it afterwards. A swap interrupts nothing. A client
 that follows "the latest" reads the model list for the current id. A release
 that keeps its card id under a new digest replaces the adapter under that id.
 
+### Rolling back a release
+
+Rolling back is publishing the previous release again; the server has no
+separate undo. Keep every released adapter file under its own name (a release
+never overwrites one), and keep the manifest each release was published with.
+
+1. Pick the release to return to and confirm its file is intact: its SHA-256
+   must be the `digest` that release's manifest states
+   (`sha256sum releases/support-2.safetensors`).
+2. Publish it the way any release is published:
+   - `--adapter-manifest`: write the previous manifest (same `adapter`,
+     `digest` and, for version 2, `evaluation`) to a file beside the manifest
+     and rename it over the manifest (`AdapterManifest::write_atomically` does
+     both).
+   - `--serve-adapters DIR`: copy the previous file to a hidden name in `DIR`
+     and rename it into place; remove the bad release's file to withdraw it.
+   - `--watch-adapters DIR`: copy the previous file in under the next version
+     number (`adapter-NNNNNN.safetensors`); the highest version is served, so
+     re-publishing an older version number does not take effect.
+   - `--adapter FILE`: restart the server with the previous file.
+3. Check what is served: `GET /v1/models` names the adapter by `adapter.id`
+   and `adapter.digest` (and `adapter.evaluation` for a version 2 manifest),
+   and the serve log prints `brain serve: <id> adapter=<id> digest=...`. A
+   manifest that fails a check keeps the release that was serving and the log
+   says why, so a rollback that did not take is visible there.
+
+What a rollback does to requests: those already running or queued finish on
+the release they started on; new ones get the restored release. Weights
+offered again under the same id keep the policy version they were first served
+under, so a caller that recorded versions sees the rollback as a return to an
+earlier version rather than a new one. A rollback
+restores weights only: an adapter's training run, its artifacts and anything a
+caller recorded from the bad release are not changed by it.
+
 The adapter flags need a served Qwen3 or released Qwen3.8 (`--checkpoint`) behind an HTTP or
 D-Bus surface; `--adapter` and `--adapter-manifest` without one stop the
 server, and the stdio controller refuses all three.

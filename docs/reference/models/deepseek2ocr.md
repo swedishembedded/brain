@@ -156,6 +156,30 @@ atomically: `<|grounding|>` turns on grounding mode (the model then emits
 `<|ref|>…<|/ref|><|det|>…<|/det|>` spans), and `<|ref|>`, `<|det|>` and the
 `<td>`/`<tr>` table tags are all single ids in this vocabulary.
 
+## Grounding output contract
+
+What a caller may parse out of a reply in grounding mode (the default
+instruction, or any instruction that keeps `<|grounding|>`), for this model and
+DeepSeek-OCR-2 alike:
+
+- The reply's text (`message.content`, the `text` output, the streamed
+  deltas) is the decoded tokens verbatim: brain neither strips, rewrites nor
+  rescales the markers or the coordinates.
+- A grounded region is `<|ref|>LABEL<|/ref|><|det|>BOXES<|/det|>`. `LABEL` is
+  what the region is (a layout class such as `text`, `title`, `table`,
+  `image`, or the phrase a locate instruction asked for). `BOXES` is a JSON
+  array of boxes `[[x1, y1, x2, y2], ...]`, integers on the checkpoint's 0 to
+  999 scale of the page as sent: pixel x is `x / 999 * width`, pixel y is
+  `y / 999 * height` (the reference implementation's convention). The
+  region's recognised text follows the span.
+- A reply cut by `max_new` (`finish_reason: "length"`) can end inside a span;
+  a parser treats an unclosed `<|det|>` as no box.
+- Without `<|grounding|>` the reply is plain markdown with no spans.
+
+The model card tags both OCR models `document_understanding`
+(`card.capabilities`), and `card.certification.capabilities` says how far each
+is certified.
+
 ## Hardware and limits
 
 **Both halves on the GPU, on a host that has one.** `serve::load`
