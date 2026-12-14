@@ -333,6 +333,8 @@ launches a local qwen3 Anthropic surface and points Claude Code at it.
   decoding where the choice is deterministic; it is not the untruncated model
   distribution. A request that sets neither flag pays for neither.
 - **Embeddings are unit length.** Every vector `POST /v1/embeddings` returns is L2-normalized, as OpenAI's are, so a dot product is the cosine; `dimensions` keeps the first N components and normalizes them again.
+- **Embeddings usage.** `usage.prompt_tokens` is the sum of the token counts the model measured for each input; a
+  model that does not report one fails the request (500) rather than answering with an estimate.
 - **Embeddings extensions.** `POST /v1/embeddings` also takes `instruction` (a non-empty string rendered as `Instruct: {instruction}\nQuery: {text}`, the Qwen3-Embedding query convention; omit for a passage) and `max_tokens` (truncate each input to this many tokens; 0 or absent: the model's own limit). The call is held to the model's own `embed` contract: a malformed value, a value past the model's bound, or a field the model does not take (an encoder without a query convention takes no `instruction`) is a 400 naming it.
 - **Policy trace (chat, for training).** `policy_trace: true` (a boolean; anything
   else is a 400) makes the reply carry a top-level `policy_trace` object (a
@@ -421,7 +423,7 @@ launches a local qwen3 Anthropic surface and points Claude Code at it.
   reply (and the terminal chunk of a stream) and an Anthropic `Message` (and a
   stream's closing `message_delta`) carry a non-standard
   `brain: {"seed": <int>, "sampler": {...}, "adapter": {"id", "digest", "version"}, "base_digest", "backend",
-  "engine"}` object. `seed` is the
+  "engine", "resources"}` object. `seed` is the
   seed the decode used, drawn fresh for an unseeded request, so any reply can
   be reproduced by sending it back. `sampler` holds the settings the tokens were
   drawn with, exactly as the sampler applied them after the model's defaults:
@@ -439,7 +441,15 @@ launches a local qwen3 Anthropic surface and points Claude Code at it.
   digits fixed by the base digest and the adapter's, the same value the model's
   card carries;
   `backend` the compute backend that ran the decode (`cuda`, `cpu`, ...) and
-  `engine` the build (`brain <version>`). `policy_version` is the version of the
+  `engine` the build (`brain <version>`). `resources` is what the request cost
+  the model's scheduler, in milliseconds: `queue_ms` (waiting for a decode
+  slot), `prefill_ms` (from then to the first token), `decode_ms` (from the
+  first token to the end) and `compute_ms`, its share of the decoder's time
+  (each scheduler iteration's time split evenly among the sequences it
+  carried, so the shares of all requests add up to the time the decoder ran);
+  present for the models whose scheduler reports it, and not counting a model
+  load or the wait for an executor lane before the scheduler sees the request.
+  `policy_version` is the version of the
   adapter release that answered (1 for the first release under its id, one more
   for each release with different weights; 0 for the base). `logprob_kind` says
   what the reply's log-probabilities are: `policy` (the full distribution of a

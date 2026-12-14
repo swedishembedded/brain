@@ -186,6 +186,47 @@ impl Instance for FakeEmbedInst {
     }
 }
 
+/// An embedding model that does not say how many tokens it read: the server reports no count it did not measure.
+struct UncountedEmbed;
+struct UncountedEmbedInst;
+impl ResidentModel for UncountedEmbed {
+    fn manifest(&self) -> Manifest {
+        let mut m = plain_embed_manifest();
+        m.model = "brain-embed-uncounted".into();
+        m
+    }
+    fn instance_key(&self, _a: &str, _i: &Invocation) -> InstanceKey {
+        InstanceKey::new("brain-embed-uncounted", "default")
+    }
+    fn estimate(&self, _k: &InstanceKey) -> MemCost {
+        MemCost::default()
+    }
+    fn activate(&self, _k: &InstanceKey, _d: Device) -> Result<Box<dyn Instance>, String> {
+        Ok(Box::new(UncountedEmbedInst))
+    }
+}
+impl Instance for UncountedEmbedInst {
+    fn run(&mut self, _a: &str, _inv: &Invocation, _p: &mut dyn FnMut(Progress)) -> ActionResult {
+        Ok(Outcome::new().set("dim", json!(FAKE_EMBED.len())).set("mean", json!(FAKE_EMBED.to_vec())))
+    }
+}
+
+/// `usage.prompt_tokens` is the count the model measured: a model that reports none fails the request with a server
+/// error rather than answering with an estimate presented as a measurement.
+#[tokio::test]
+async fn an_embedding_whose_model_reports_no_token_count_is_a_server_error_not_an_estimate() {
+    let mut budgets = Budgets::new();
+    budgets.set(Device::Cpu, 8 << 30, 0);
+    let exec = Executor::start(vec![Arc::new(UncountedEmbed), Arc::new(FakeEmbed)], budgets, Policy::default());
+    let key = "sk-brain-test-key".to_string();
+    let app = router(AppState::new(exec, key.clone(), Provider::OpenAI));
+    let (st, body) = post_json(&app, Provider::OpenAI, &key, "/v1/embeddings", &json!({"model": "brain-embed-uncounted", "input": ["some words here"]})).await;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(body.get("usage").is_none(), "{body}");
+    let (st, body) = post_json(&app, Provider::OpenAI, &key, "/v1/embeddings", &json!({"model": "brain-embed", "input": ["a", "b"]})).await;
+    assert_eq!((st, body["usage"]["prompt_tokens"].clone()), (StatusCode::OK, json!(6)), "the counts the model reported, summed: {body}");
+}
+
 /// [`FakeEmbed`] under the manifest of a model whose `embed` takes no `instruction` or `max_tokens`.
 struct FakePlainEmbed;
 impl ResidentModel for FakePlainEmbed {
@@ -899,10 +940,34 @@ impl ResidentModel for IdentifiedChat {
 struct IdentifiedChatInst;
 impl Instance for IdentifiedChatInst {
     fn run(&mut self, a: &str, i: &Invocation, progress: &mut dyn FnMut(Progress)) -> ActionResult {
-        Ok(FakeChatInst.run(a, i, progress)?.set("base_digest", json!(identified_digest())))
+        Ok(FakeChatInst.run(a, i, progress)?.set("base_digest", json!(identified_digest())).set("resources", identified_resources()))
     }
 }
 const IDENTIFIED_REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
+fn identified_resources() -> Value {
+    json!({"queue_ms": 1.5, "prefill_ms": 20.0, "decode_ms": 80.25, "compute_ms": 40.125})
+}
+
+/// What a request cost the server's scheduler, as the model reported it, is the reply's `brain.resources`, on a plain
+/// reply and on a stream's terminal chunk: what a caller prices a request by.
+#[tokio::test]
+async fn a_reply_names_what_the_request_cost_the_scheduler() {
+    let mut budgets = Budgets::new();
+    budgets.set(Device::Cpu, 8 << 30, 0);
+    let exec = Executor::start(vec![Arc::new(IdentifiedChat)], budgets, Policy::default());
+    let key = "sk-brain-test-key".to_string();
+    let app = router(AppState::new(exec, key.clone(), Provider::OpenAI));
+    let body = json!({"model": "brain-chat", "messages": [{"role": "user", "content": "hi"}]});
+    let (st, reply) = post_json(&app, Provider::OpenAI, &key, "/v1/chat/completions", &body).await;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+    assert_eq!(reply["brain"]["resources"], identified_resources(), "{reply}");
+    let mut streamed = body.clone();
+    streamed["stream"] = json!(true);
+    let (st, text) = post_text(&app, Provider::OpenAI, &key, "/v1/chat/completions", &streamed).await;
+    assert_eq!(st, StatusCode::OK, "{text}");
+    let last = sse_data(&text).into_iter().rfind(|d| d != "[DONE]").map(|d| serde_json::from_str::<Value>(&d).unwrap()).unwrap();
+    assert_eq!(last["brain"]["resources"], identified_resources(), "{last}");
+}
 fn identified_digest() -> String {
     format!("sha256:{}", "c".repeat(64))
 }

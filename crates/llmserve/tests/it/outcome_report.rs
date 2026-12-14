@@ -72,6 +72,20 @@ fn an_outcome_reports_the_prompt_tokens_the_prefix_cache_served() {
     assert_eq!(serve(3, Invocation::new()).outputs["cached_tokens"], json!(3));
 }
 
+/// What the request cost the scheduler, in milliseconds: its queue wait, the time to its first token, its decode time
+/// and its share of the decoder's steps; each a finite, non-negative number.
+#[test]
+fn an_outcome_reports_what_the_request_cost_the_scheduler() {
+    let outcome = serve(0, Invocation::new());
+    let resources = outcome.outputs["resources"].as_object().unwrap_or_else(|| panic!("no resources: {:?}", outcome.outputs));
+    let mut keys: Vec<&str> = resources.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["compute_ms", "decode_ms", "prefill_ms", "queue_ms"]);
+    for (name, v) in resources {
+        assert!(v.as_f64().is_some_and(|ms| ms.is_finite() && ms >= 0.0), "{name}: {v}");
+    }
+}
+
 #[test]
 fn an_outcome_echoes_the_seed_it_sampled_with() {
     assert_eq!(serve(0, Invocation::new().set("seed", json!(1234))).outputs["seed"], json!(1234));

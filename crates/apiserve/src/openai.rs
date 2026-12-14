@@ -243,7 +243,7 @@ pub async fn handle_embeddings(state: AppState, body: Bytes) -> Response {
 
     let mut data: Vec<Value> = Vec::with_capacity(req.inputs.len());
     let mut prompt_tokens = 0i64;
-    for (index, (text, outcome)) in req.inputs.iter().zip(&outcomes).enumerate() {
+    for (index, outcome) in outcomes.iter().enumerate() {
         let mut vector = match read_mean(outcome) {
             Some(v) if !v.is_empty() => v,
             _ => return ApiError::invalid_request(provider, "model did not return a 'mean' embedding vector").into_response(),
@@ -259,13 +259,12 @@ pub async fn handle_embeddings(state: AppState, body: Bytes) -> Response {
         // OpenAI's embeddings are unit length (a dot product is the cosine), shortened ones included, so the
         // vector is normalized after any truncation. A zero vector stays zero.
         l2_normalize(&mut vector);
-        // Usage: the encoder reports the token count as the `tokens` output; if a
-        // model omits it, fall back to a chars/4 heuristic (documented, coarse).
-        prompt_tokens += outcome
-            .outputs
-            .get("tokens")
-            .and_then(|v| v.as_i64())
-            .unwrap_or_else(|| (text.chars().count().div_ceil(4)).max(1) as i64);
+        // Usage is the count the encoder measured (its `tokens` output); a model that reports none fails the
+        // request rather than being billed by an estimate.
+        match outcome.outputs.get("tokens").and_then(|v| v.as_i64()).filter(|&n| n >= 0) {
+            Some(n) => prompt_tokens += n,
+            None => return ApiError::internal(provider, "the model did not report how many tokens it read").into_response(),
+        }
 
         let embedding = match req.encoding_format {
             EncodingFormat::Float => json!(vector),

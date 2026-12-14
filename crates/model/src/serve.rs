@@ -1700,6 +1700,41 @@ pub struct Completion {
     /// [`Self::stop_token`] is. An objective that trains the policy to stop needs it as it does the log-probability
     /// of every generated token.
     pub stop_logprob: Option<f32>,
+    /// What the request cost the scheduler, filled for a request that finished ([`StepReport::completed_meta`]).
+    pub timing: SequenceTiming,
+}
+
+/// What one finished request cost the scheduler, in seconds of its clock ([`Scheduler::set_clock`]): what a server
+/// reports per request so a caller can price it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SequenceTiming {
+    /// From submission until it left the queue (its first admission).
+    pub queue_s: f64,
+    /// From leaving the queue until its first token: its prompt read, in slices between other sequences' steps.
+    pub prefill_s: f64,
+    /// From its first token until it finished.
+    pub decode_s: f64,
+    /// Its share of the decoder's time: each iteration's time divided evenly among the sequences it carried (prefilling
+    /// or decoding). The shares of every request sum to the time the iterations took; a request waiting in the queue,
+    /// or preempted to host memory, is charged nothing.
+    pub compute_s: f64,
+}
+
+/// The instants and the running charge [`SequenceTiming`] is made of, for one request from submission to its end.
+#[derive(Clone, Copy, Debug)]
+struct SeqClock {
+    submitted: f64,
+    started: Option<f64>,
+    first_token: Option<f64>,
+    compute_s: f64,
+}
+
+impl SeqClock {
+    fn timing(&self, now: f64) -> SequenceTiming {
+        let started = self.started.unwrap_or(now);
+        let first = self.first_token.unwrap_or(now);
+        SequenceTiming { queue_s: started - self.submitted, prefill_s: first - started, decode_s: now - first, compute_s: self.compute_s }
+    }
 }
 
 /// A request being prefilled over several iterations: it holds its blocks and a
@@ -1964,6 +1999,8 @@ pub struct Scheduler<D: PagedDecoder> {
     mean_service_ms: Option<f64>,
     /// Clock seconds at which each admitted request left the queue and began service; feeds `mean_service_ms`.
     started: HashMap<u64, f64>,
+    /// Each request's timing from submission until it is reported finished, cancelled or refused ([`SequenceTiming`]).
+    clocks: HashMap<u64, SeqClock>,
     /// Policy rejections made at submit time, surfaced in the next report.
     pending_rejects: Vec<(u64, RejectReason)>,
     /// Max prompt tokens prefilled per iteration before yielding to decode.
@@ -2036,6 +2073,7 @@ impl<D: PagedDecoder> Scheduler<D> {
             admission: Box::new(UnboundedQueue),
             mean_service_ms: None,
             started: HashMap::new(),
+            clocks: HashMap::new(),
             pending_rejects: Vec::new(),
             prefill_budget,
             swapped: VecDeque::new(),
@@ -2160,6 +2198,7 @@ impl<D: PagedDecoder> Scheduler<D> {
         }
         let bad_token = self.invalid_token(&req.prompt);
         self.waiting.push_back(Waiting { id, req, adapter, sample, seed, resume: None, embeds, bad_token });
+        self.clocks.insert(id, SeqClock { submitted: (self.clock)(), started: None, first_token: None, compute_s: 0.0 });
         id
     }
 
@@ -2226,7 +2265,7 @@ impl<D: PagedDecoder> Scheduler<D> {
     pub fn completion_of(&self, id: u64) -> Completion {
         let cached = |cached_tokens| Completion { cached_tokens, ..Completion::default() };
         if let Some(r) = self.running.iter().chain(self.swapped.iter()).find(|r| r.id == id) {
-            return Completion { cached_tokens: r.cached_tokens, stop_token: r.stop_token, stop_logprob: r.stop_logprob };
+            return Completion { cached_tokens: r.cached_tokens, stop_token: r.stop_token, stop_logprob: r.stop_logprob, timing: self.timing_of(id) };
         }
         if let Some(p) = self.prefilling.iter().find(|p| p.id == id) {
             return cached(p.resume.as_ref().map_or(p.table.cached_rows() as usize, |r| r.cached_tokens));
@@ -2237,6 +2276,7 @@ impl<D: PagedDecoder> Scheduler<D> {
     /// [`Self::cancel`], also returning the log-probability of each token it
     /// produced (see [`StepReport::completed_logprobs`]).
     pub fn cancel_detailed(&mut self, id: u64) -> Option<(Vec<u32>, Vec<f32>)> {
+        self.clocks.remove(&id);
         if let Some(pos) = self.waiting.iter().position(|w| w.id == id) {
             let w = self.waiting.remove(pos).expect("position just found it");
             // A request never admitted produced nothing; one preempted by
@@ -3042,6 +3082,10 @@ impl<D: PagedDecoder> Scheduler<D> {
             return;
         }
         let cached_tokens = table.cached_rows() as usize;
+        let now = (self.clock)();
+        if let Some(clock) = self.clocks.get_mut(&id) {
+            clock.first_token.get_or_insert(now);
+        }
         let mut rng = data::rng::Rng::new(seed);
         // `admit_greedy`/`admit_topk` are on-device for a decoder that has
         // one (`qwen3::serve::Engine`): neither ships a `[vocab]` block to
@@ -3150,6 +3194,9 @@ impl<D: PagedDecoder> Scheduler<D> {
         // Service starts here; a preempted request that comes back keeps its first start.
         let now = (self.clock)();
         self.started.entry(id).or_insert(now);
+        if let Some(clock) = self.clocks.get_mut(&id) {
+            clock.started.get_or_insert(now);
+        }
         let table = match adapter {
             Some(adapter) => {
                 // A resumed sequence never gave its pin back.
@@ -3476,6 +3523,35 @@ impl<D: PagedDecoder> Scheduler<D> {
         report.rejected.push((id, RejectReason::DeviceOutOfMemory { bytes }));
     }
 
+    /// Split the iteration that began at `began` evenly among the sequences it carried (those prefilling or decoding now
+    /// and those it finished), then give each finished one its [`SequenceTiming`] and forget the clocks of finished and
+    /// refused requests.
+    fn charge_iteration(&mut self, began: f64, completed: &[(u64, Vec<u32>)], report: &mut StepReport) {
+        let now = (self.clock)();
+        let carried: Vec<u64> = self.running.iter().map(|r| r.id).chain(self.prefilling.iter().map(|p| p.id)).chain(completed.iter().map(|(id, _)| *id)).collect();
+        if !carried.is_empty() {
+            let share = (now - began).max(0.0) / carried.len() as f64;
+            for id in &carried {
+                if let Some(clock) = self.clocks.get_mut(id) {
+                    clock.compute_s += share;
+                }
+            }
+        }
+        for (id, meta) in &mut report.completed_meta {
+            if let Some(clock) = self.clocks.remove(id) {
+                meta.timing = clock.timing(now);
+            }
+        }
+        for (id, _) in &report.rejected {
+            self.clocks.remove(id);
+        }
+    }
+
+    /// [`SequenceTiming`] of request `id` so far (the default for an unknown one).
+    fn timing_of(&self, id: u64) -> SequenceTiming {
+        self.clocks.get(&id).map(|c| c.timing((self.clock)())).unwrap_or_default()
+    }
+
     /// Fold a finished request's time in service (admission out of the queue to completion, queue wait excluded) into
     /// the mean the admission policy reads.
     fn record_service_time(&mut self, id: u64) {
@@ -3488,7 +3564,9 @@ impl<D: PagedDecoder> Scheduler<D> {
     /// One iteration ([`Self::iterate`]) and what it says about the card: an iteration that carried work and ran
     /// without a device allocation failure counts towards giving the batch back ([`MemoryPressure`]).
     fn step_inner(&mut self, report: &mut StepReport) -> Vec<(u64, Vec<u32>)> {
+        let began = (self.clock)();
         let completed = self.iterate(report);
+        self.charge_iteration(began, &completed, report);
         for (id, _) in &completed {
             self.record_service_time(*id);
         }
@@ -3693,7 +3771,7 @@ impl<D: PagedDecoder> Scheduler<D> {
                     report.completed_top_lists.push((r.id, lists));
                 }
                 report.completed_logprobs.push((r.id, r.logprobs));
-                report.completed_meta.push((r.id, Completion { cached_tokens: r.cached_tokens, stop_token: r.stop_token, stop_logprob: r.stop_logprob }));
+                report.completed_meta.push((r.id, Completion { cached_tokens: r.cached_tokens, stop_token: r.stop_token, stop_logprob: r.stop_logprob, timing: SequenceTiming::default() }));
                 self.prefill_gate.observe_reply(r.generated.len());
                 completed.push((r.id, r.generated));
             } else {

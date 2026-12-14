@@ -338,6 +338,9 @@ pub struct ChatOutcome {
     pub sampled: Option<serde_json::Value>,
     /// Whether the prompt replayed every earlier answer as sampled (`data::replay::History`); `None` for a raw prompt.
     pub history: Option<serde_json::Value>,
+    /// What the request cost the model's scheduler, as the model reported it (`queue_ms`, `prefill_ms`, `decode_ms`,
+    /// `compute_ms`); `None` when it reported none.
+    pub resources: Option<serde_json::Value>,
 }
 
 impl ChatOutcome {
@@ -417,6 +420,9 @@ impl ChatOutcome {
         if let Some(history) = &self.history {
             served.insert("history".into(), history.clone());
         }
+        if let Some(resources) = &self.resources {
+            served.insert("resources".into(), resources.clone());
+        }
         (!served.is_empty()).then_some(serde_json::Value::Object(served))
     }
 }
@@ -438,7 +444,7 @@ pub fn read_chat_outcome(o: &Outcome) -> ChatOutcome {
     let numbers = |key: &str| o.outputs.get(key).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|n| n.as_i64()).collect::<Vec<_>>());
     let logprobs = o.outputs.get("completion_logprobs").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|n| n.as_f64()).collect::<Vec<_>>());
     let text_of = |key: &str| o.outputs.get(key).and_then(|v| v.as_str()).map(str::to_string);
-    ChatOutcome { text, prompt_tokens, completion_tokens, reasoning_tokens: o.outputs.get("reasoning_tokens").and_then(|v| v.as_i64()).unwrap_or_default(), cached_tokens: o.outputs.get("cached_tokens").and_then(|v| v.as_i64()), finish, reasoning, tool_calls, seed, sampler: o.outputs.get("sampler").and_then(crate::sampling::echo), adapter, base_digest: text_of("base_digest"), backend: text_of("backend"), engine: text_of("engine"), prompt_token_ids: numbers("prompt_token_ids"), completion_token_ids: numbers("completion_token_ids"), logprobs, trace: o.outputs.get("policy_trace").cloned(), sampled: o.outputs.get("sampled").cloned(), history: o.outputs.get("history").cloned() }
+    ChatOutcome { text, prompt_tokens, completion_tokens, reasoning_tokens: o.outputs.get("reasoning_tokens").and_then(|v| v.as_i64()).unwrap_or_default(), cached_tokens: o.outputs.get("cached_tokens").and_then(|v| v.as_i64()), finish, reasoning, tool_calls, seed, sampler: o.outputs.get("sampler").and_then(crate::sampling::echo), adapter, base_digest: text_of("base_digest"), backend: text_of("backend"), engine: text_of("engine"), prompt_token_ids: numbers("prompt_token_ids"), completion_token_ids: numbers("completion_token_ids"), logprobs, trace: o.outputs.get("policy_trace").cloned(), sampled: o.outputs.get("sampled").cloned(), history: o.outputs.get("history").cloned(), resources: o.outputs.get("resources").filter(|v| v.is_object()).cloned() }
 }
 
 /// Map an executor reply error string to a provider-shaped [`ApiError`], through

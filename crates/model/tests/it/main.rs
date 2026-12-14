@@ -197,6 +197,7 @@ mod serve_prefix_admission;
 mod serve_row_paths;
 mod serve_row_sampling;
 mod serve_keyed_draw;
+mod serve_resources;
 mod serve_sampling;
 mod serve_speculative;
 mod serve_state_blocks;

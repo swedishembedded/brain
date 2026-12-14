@@ -375,7 +375,7 @@ impl Capture {
     /// sequence (which the scheduler withholds from `tokens`), so it shows what the model wrote even where the
     /// chat scanner reads it differently.
     fn attach(&self, outcome: capability::Outcome, tok: &QwenBpe, tokens: &[u32], logprobs: &[f32], completion: model::serve::Completion) -> capability::Outcome {
-        let mut outcome = outcome.set("cached_tokens", serde_json::json!(completion.cached_tokens));
+        let mut outcome = outcome.set("cached_tokens", serde_json::json!(completion.cached_tokens)).set("resources", resources(&completion.timing));
         if self.raw {
             let mut ended = tokens.to_vec();
             ended.extend(completion.stop_token);
@@ -395,6 +395,18 @@ impl Capture {
         }
         outcome
     }
+}
+
+/// What a request cost the scheduler ([`model::serve::SequenceTiming`]) as an outcome reports it, in milliseconds:
+/// `queue_ms`, `prefill_ms` (to its first token), `decode_ms` and `compute_ms` (its share of the decoder's steps).
+pub fn resources(timing: &model::serve::SequenceTiming) -> serde_json::Value {
+    let ms = |s: f64| (s * 1000.0 * 1000.0).round() / 1000.0;
+    serde_json::json!({
+        "queue_ms": ms(timing.queue_s),
+        "prefill_ms": ms(timing.prefill_s),
+        "decode_ms": ms(timing.decode_s),
+        "compute_ms": ms(timing.compute_s),
+    })
 }
 
 /// The requests of one `run_batch` / `run_open` call on a persistent
