@@ -62,6 +62,8 @@ pub struct QwenBpe {
     digest: Option<String>,
     /// The end-of-sequence token the checkpoint's `tokenizer_config.json` declares, when it was read beside one.
     eos: Option<String>,
+    /// The vocabulary as constrained decoding walks it ([`Self::constraint_vocab`]), built on first use.
+    constraint_vocab: std::sync::OnceLock<std::sync::Arc<crate::json_constraint::ConstraintVocab>>,
 }
 
 impl QwenBpe {
@@ -256,6 +258,7 @@ impl QwenBpe {
             template_prefix: Vec::new(),
             digest: None,
             eos: None,
+            constraint_vocab: std::sync::OnceLock::new(),
         })
     }
 
@@ -344,12 +347,35 @@ impl QwenBpe {
                 Some(format!("sha256:{}", hex::encode(Sha256::digest(bytes))))
             },
             eos: None,
+            constraint_vocab: std::sync::OnceLock::new(),
         })
     }
 
     /// Id of a special/added token by literal content (e.g. `"<|mask|>"`).
     pub fn special_id(&self, content: &str) -> Option<u32> {
         self.specials.id_of(content)
+    }
+
+    /// Whether `id` is a special/added token: one that is matched whole in text and is a control signal, not bytes.
+    pub fn is_special(&self, id: u32) -> bool {
+        self.decoder.get(&id).is_some_and(|content| self.specials.id_of(content) == Some(id))
+    }
+
+    /// The vocabulary as a byte trie for constrained decoding: every token but the special ones, by the bytes it
+    /// writes. Built once, on the first constrained request, and shared.
+    pub fn constraint_vocab(&self) -> std::sync::Arc<crate::json_constraint::ConstraintVocab> {
+        self.constraint_vocab
+            .get_or_init(|| {
+                std::sync::Arc::new(crate::json_constraint::ConstraintVocab::new(self.vocab_size, |id| {
+                    if self.is_special(id) {
+                        return None;
+                    }
+                    let mut bytes = Vec::new();
+                    self.push_token_bytes(id, &mut bytes);
+                    Some(bytes)
+                }))
+            })
+            .clone()
     }
 
     /// Append new special/added tokens past the current vocabulary, in the
@@ -372,6 +398,7 @@ impl QwenBpe {
             self.specials.insert(content, id);
             self.vocab_size += 1;
         }
+        self.constraint_vocab = std::sync::OnceLock::new();
     }
 
     /// Number of distinct ids this tokenizer can produce (max id + 1,

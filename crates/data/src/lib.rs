@@ -33,6 +33,7 @@ pub mod clip_bpe;
 pub mod episode;
 pub mod fim;
 pub mod generation;
+pub mod json_constraint;
 pub mod hf_pretok;
 pub mod imageset;
 pub mod llama_bpe;
