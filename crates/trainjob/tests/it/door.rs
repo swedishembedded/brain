@@ -137,3 +137,48 @@ fn a_dpo_job_is_refused_at_the_door_for_paths_and_for_settings_that_are_not_its_
     assert!(frames.events().is_empty() && crate::support::work_is_clean(&rig.work_root));
     assert!(rig.exec.residency().placements.is_empty());
 }
+
+/// `validate_only` on a LoRA `train` request answers what the run would train with (the objective, the memory a card
+/// would hold for it, the base's tier, each dataset as the trainer reads it) without training, publishing or taking a
+/// card, on a server given only one; what the run would refuse is refused the same way, whether it trains or checks.
+#[test]
+fn a_lora_run_checks_its_settings_its_memory_and_its_datasets_before_it_is_queued() {
+    let rig = crate::support::rig_qwen3_on("door-train-check", 16 << 30, &[3], false);
+    let train = data_digest(&rig, &plain());
+    let frames = Frames::default();
+    let stored = || std::fs::read_dir(rig.store.root()).unwrap().count();
+    let before = stored();
+    let report = run(&rig, json!({"base": BASE, "data": data_of(&train), "validate_only": true, "max_block": 128, "rank": 2}), &[], &frames).expect("the check").outputs;
+    assert_eq!((report["status"].as_str(), report["objective"].as_str(), report["max_block"].as_u64(), report["rank"].as_u64()), (Some("valid"), Some("sft"), Some(128), Some(2)), "{report}");
+    assert!(report["device_bytes"].as_u64().is_some_and(|b| b > 0) && report["base_tier"].is_string() && report["footprint"].is_string(), "{report}");
+    let dataset = &report["datasets"]["train"];
+    assert_eq!((dataset["records"].as_u64(), dataset["examples"].as_u64()), (Some(4), Some(4)), "{report}");
+    assert!(dataset["max_tokens"].as_u64().is_some_and(|t| t > 0 && t <= 128), "{report}");
+    assert!(frames.steps().is_empty(), "a check trains nothing");
+    assert_eq!(stored(), before, "a check publishes nothing");
+    assert!(crate::support::work_is_clean(&rig.work_root));
+    crate::support::assert_reservation_returned(&rig);
+
+    // A preference request checks its pairs as pairs.
+    let pairs = data_digest(&rig, &crate::support::pairs());
+    let preference = run(&rig, json!({"base": BASE, "objective": "preference", "data": data_of(&pairs), "validate_only": true, "max_block": 128}), &[], &frames).expect("the preference check").outputs;
+    assert_eq!((preference["objective"].as_str(), preference["datasets"]["train"]["records"].as_u64()), (Some("preference"), Some(crate::support::pairs().split(|b| *b == b'\n').filter(|l| !l.is_empty()).count() as u64)), "{preference}");
+
+    // A record the trainer would refuse is named by its line.
+    let broken = data_digest(&rig, &[plain(), b"\nnot json".to_vec()].concat());
+    let e = run(&rig, json!({"base": BASE, "data": data_of(&broken), "validate_only": true, "max_block": 128}), &[], &frames).unwrap_err();
+    assert!(e.contains("train") && e.contains("line 5") && e.contains("check_dataset"), "{e}");
+
+    // A setting the trainer refuses is refused at admission, before any work, whether the request trains or checks.
+    let absent = trainjob::store::digest_of(b"never published");
+    for (bad, named) in [(json!({"base_format": "nonsense"}), "nonsense"), (json!({"base": "nobody/nothing"}), "not in the model store"), (json!({"data": data_of(&absent)}), "not in the artifact store")] {
+        for validate_only in [true, false] {
+            let mut params = json!({"base": BASE, "data": data_of(&train), "max_block": 128, "validate_only": validate_only});
+            params.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+            let e = run(&rig, params, &[], &frames).unwrap_err();
+            assert!(e.contains(named), "{bad} (validate_only {validate_only}): {e}");
+        }
+    }
+    assert!(crate::support::work_is_clean(&rig.work_root));
+    assert!(rig.exec.residency().placements.is_empty(), "nothing refused at admission was placed");
+}

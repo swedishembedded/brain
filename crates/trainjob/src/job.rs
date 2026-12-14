@@ -245,13 +245,11 @@ type FootprintKey = (PathBuf, u32, Option<String>, Option<String>, Option<u32>, 
 
 impl FootprintCache {
     pub fn of(&self, base_dir: &Path, request: &Request, card_bytes: Option<u64>) -> Result<brain::TrainFootprint, String> {
-        // The rows one step holds: a preference step holds both candidates of a pair.
-        let rows = request.params.max_block.saturating_mul(request.params.objective.rows_per_step());
-        let key = (base_dir.to_path_buf(), rows, request.params.arch.clone(), request.params.base_format.clone(), request.params.rank, card_bytes);
+        let key = (base_dir.to_path_buf(), step_rows(request), request.params.arch.clone(), request.params.base_format.clone(), request.params.rank, card_bytes);
         if let Some(known) = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return known.clone();
         }
-        let computed = fine_tune_for_footprint(base_dir, request).and_then(|ft| ft.footprint(rows, card_bytes).map_err(|e| format!("train: {e}")));
+        let computed = lora_footprint(base_dir, request, card_bytes);
         // Only a footprint that was worked out is kept, and only so many: the
         // key carries strings a caller chose, and a refusal is cheap to redo,
         // so neither a stream of invented architectures nor of failures can
@@ -264,6 +262,27 @@ impl FootprintCache {
             known.insert(key, computed.clone());
         }
         computed
+    }
+}
+
+/// The tokens of the training rows one step of `request` holds at once: a preference step holds both candidates of a pair.
+fn step_rows(request: &Request) -> u32 {
+    request.params.max_block.saturating_mul(request.params.objective.rows_per_step())
+}
+
+/// What a LoRA run of `request` over the base in `base_dir` asks of a card of `card_bytes` ([`brain::ChatFineTune::footprint`]):
+/// the base resolves, its architecture has a LoRA chat trainer, the base is held in a format that trainer holds. It
+/// reads the checkpoint's headers only.
+fn lora_footprint(base_dir: &Path, request: &Request, card_bytes: Option<u64>) -> Result<brain::TrainFootprint, String> {
+    fine_tune_for_footprint(base_dir, request)?.footprint(step_rows(request), card_bytes).map_err(|e| format!("train: {e}"))
+}
+
+/// What a run of `request` asks of a card of this server: a stream that publishes whole weights trains every weight
+/// ([`full_footprint`]), every other run an adapter ([`lora_footprint`]).
+pub(crate) fn run_footprint(env: &JobEnv, request: &Request, base_dir: &Path) -> Result<brain::TrainFootprint, String> {
+    match request.stream.as_ref().is_some_and(|s| matches!(s.publish, crate::stream::Publish::Weights(_))) {
+        true => full_footprint(request, base_dir),
+        false => lora_footprint(base_dir, request, env.largest_card_bytes),
     }
 }
 
@@ -925,6 +944,9 @@ fn train_ranks(request: &Request, env: &JobEnv, inputs: &Inputs<'_>, files: &Run
 pub fn run(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], progress: &mut dyn FnMut(Progress)) -> ActionResult {
     let request = Request::from_invocation(inv)?;
     let p = &request.params;
+    if p.validate_only {
+        return validate(env, inv, &request);
+    }
     let run = match crate::consolidate::open_run(env, ACTION, p.resume_key.as_deref(), inv, p.seed, &request.spread.layout(Some(brain::Sharding::Replicated)))? {
         Some(crate::runs::Opened::Completed(mut outputs)) => {
             outputs["resume"] = crate::runs::completed_report(p.resume_key.as_deref().unwrap_or_default());
@@ -1065,6 +1087,94 @@ pub fn run(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], progre
         result = result.blob("record", Blob::new(Media::Text, std::fs::read(record).map_err(|e| format!("train: reading the training record: {e}"))?));
     }
     Ok(result)
+}
+
+/// The most characters of a refused record's message a `validate_only` refusal quotes: a record can be as large as its
+/// dataset.
+const MAX_QUOTED_ERROR_CHARS: usize = 512;
+
+/// What `validate_only` answers for `request`: every check the run makes before its first step, made without a card and
+/// without training. The settings were checked at admission (the request, the base and its trainer, the memory on a
+/// card); here every dataset is staged as the run stages it and read as its trainer reads it
+/// ([`brain::dataset_report::check_dataset`]), and a dataset the run would refuse is refused by its first refused record
+/// or over-long example. A stream has no dataset to read.
+fn validate(env: &JobEnv, inv: &Invocation, request: &Request) -> ActionResult {
+    let p = &request.params;
+    let base_dir = resolve_base(env.models_dir.as_deref(), &p.base)?;
+    let footprint = run_footprint(env, request, &base_dir)?;
+    let mut datasets = serde_json::Map::new();
+    if let Some(data) = &request.data {
+        let work = Workdir::create(env)?;
+        let staged = stage(data, &inv.blobs, env.store.as_ref(), &work)?;
+        let truncated = match p.objective {
+            Objective::PolicyGradient => policy_gradient_config(p)?.truncated,
+            _ => brain::TruncatedRollouts::default(),
+        };
+        let mut read = vec![("train".to_string(), &staged.train)];
+        read.extend(staged.held_out.iter().map(|path| ("held_out".to_string(), path)));
+        read.extend(staged.monitor.iter().map(|path| ("monitor".to_string(), path)));
+        read.extend(staged.replay.iter().enumerate().map(|(i, path)| (format!("replay[{i}]"), path)));
+        read.extend(staged.weighted_replay.iter().enumerate().map(|(i, (path, _))| (format!("weighted_replay[{i}]"), path)));
+        for (name, path) in read {
+            inv.cancel.check()?;
+            datasets.insert(name.clone(), check_staged(&base_dir, path, request, truncated, &name, &inv.cancel)?);
+        }
+    }
+    // A continued adapter keeps its own rank, and a run over every weight trains none.
+    let fresh_adapter = request.data.as_ref().is_some_and(|d| d.start_adapter.is_none()) || request.stream.as_ref().is_some_and(|s| matches!(s.publish, crate::stream::Publish::Adapter(_)) && s.start_adapter.is_none());
+    let mut outcome = Outcome::new();
+    outcome.outputs = json!({
+        "status": "valid",
+        "objective": p.objective.name(),
+        "algorithm": p.algorithm,
+        "base": p.base,
+        "steps": p.steps,
+        "grad_accum": p.grad_accum,
+        "max_block": p.max_block,
+        "rank": fresh_adapter.then(|| p.rank.unwrap_or(brain::DEFAULT_LORA_RANK)),
+        "cards": p.cards,
+        "base_tier": footprint.base_tier,
+        "device_bytes": footprint.device_bytes,
+        "footprint": format!("{}: {}", footprint.reason, footprint.breakdown),
+        "datasets": datasets,
+    });
+    Ok(outcome)
+}
+
+/// The dataset `name` of `request`, staged at `path`, read as the run's trainer reads it: its counts, or the refusal of
+/// the first record the trainer refuses or the first example longer than the run's row.
+fn check_staged(base_dir: &Path, path: &Path, request: &Request, truncated: brain::TruncatedRollouts, name: &str, cancel: &capability::CancelToken) -> Result<Value, String> {
+    use brain::dataset_report::{check_dataset, supervised_kind, DatasetCheck, DatasetKind};
+    let p = &request.params;
+    let kind = match p.objective {
+        Objective::Preference => DatasetKind::Preference,
+        Objective::Feedback => DatasetKind::Feedback,
+        Objective::Sft | Objective::PolicyGradient | Objective::Distill => supervised_kind(path).map_err(trainer_failure)?,
+    };
+    let check = DatasetCheck { kind, thinking: p.thinking, pack_answers: p.pack_answers, max_block: p.max_block, list_records: None, truncated };
+    let report = check_dataset(base_dir, path, &check, &mut || !cancel.is_cancelled()).map_err(|e| match e {
+        brain::Error::Cancelled => capability::failure::CANCELLED.to_string(),
+        e => trainer_failure(e),
+    })?;
+    // What the run would refuse in the caller's own data: a refusal the caller reads and acts on.
+    let refused = |why: String| capability::failure::tag(capability::failure::FailureClass::InvalidRequest, format!("train: data.{name}: {why}"));
+    if let Some(first) = report.invalid.first() {
+        let error: String = first.error.chars().take(MAX_QUOTED_ERROR_CHARS).collect();
+        return Err(refused(format!("line {}: {error} ({} records refused in all; check_dataset lists every one)", first.line, report.invalid_total)));
+    }
+    if let Some(line) = report.over_max_block_lines.first() {
+        return Err(refused(format!("{} examples are longer than max_block {} tokens, the first on line {line}; raise max_block or shorten them (check_dataset lists each record's length)", report.over_max_block, p.max_block)));
+    }
+    if name == "train" && report.examples == 0 {
+        return Err(refused("the dataset holds no example to train on".to_string()));
+    }
+    Ok(json!({
+        "records": report.records,
+        "examples": report.examples,
+        "max_tokens": report.tokens.max,
+        "supervised_tokens": report.supervised_tokens.total,
+        "examples_without_supervision": report.examples_without_supervision,
+    }))
 }
 
 /// The answer to a resubmitted run that completed: its recorded result, with the adapter and the training record

@@ -424,6 +424,8 @@ No dataset or adapter travels through the API as a message body.
 | `loss`, `gamma` | the preference objective's pair loss (only with `objective: preference`): `dpo` (default), `ipo` (the per-token mean log-ratio margin regressed to `1 / (2 beta)`), `simpo` (length-normalised, reference-free, target margin `gamma`, default 0.5) or `orpo` (the chosen answer's likelihood plus `beta` times its odds ratio over the rejected one, reference-free); `gamma` with another loss is refused |
 | `desirable_weight`, `undesirable_weight` | the feedback objective's weights of a desirable and of an undesirable example's term (default 1 each; only with `objective: feedback`) |
 | `arch` | the base's architecture, only for a checkpoint directory with no `config.json` |
+| `resume_key`, `checkpoint_every`, `allow_cpu` | as for `full_train` ([Resuming a job](#resuming-a-job)) |
+| `validate_only` | check the request and answer without queuing a run (below) |
 
 `data` is `{"train": SRC, "held_out"?: SRC, "held_out_text"?: SRC, "monitor"?:
 SRC, "start_adapter"?: SRC, "replay"?: [SRC], "weighted_replay"?: [{SRC fields,
@@ -439,6 +441,22 @@ so the memory reserved is sized to two `max_block` rows.
 A request that could never run is a 400 (HTTP) or a bus error before anything
 starts: an unknown base, a digest the store does not hold, a setting the
 objective cannot use, a run that needs more than the largest card holds.
+
+`validate_only: true` makes every check the run makes before its first step and
+answers without training, publishing or taking a card (host work): the
+settings against the base and its architecture's trainer and the memory the run
+needs on a card of this server are checked at submission as for any run, and
+then every dataset of `data` (`train`, `held_out`, `monitor` and the replay
+sets) is staged and read as the trainer reads it. A dataset the run would refuse
+is refused (HTTP 422) naming the dataset and the line of its first refused record
+(or the first example longer than `max_block`); `check_dataset` lists every one. The
+answer is `{"status": "valid", "objective", "algorithm", "base", "steps",
+"grad_accum", "max_block", "rank" (of a fresh adapter; `null` when one is
+continued or every weight trains), "cards", "base_tier", "device_bytes" (what
+each card would be charged), "footprint", "datasets"}`, where `datasets` maps
+each dataset read to `{"records", "examples", "max_tokens",
+"supervised_tokens", "examples_without_supervision"}`. A stream has no dataset
+to read: its answer has an empty `datasets`.
 
 ## Following a job
 

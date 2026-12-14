@@ -210,6 +210,10 @@ impl TrainResident {
             false => self.footprints.of(&base_dir, &request, self.env.largest_card_bytes)?,
         };
         self.fits_a_card("train", footprint.device_bytes, &format!("{}: {}; rows of up to {} tokens", footprint.reason, footprint.breakdown, request.params.max_block), "lower max_block or hold the base narrower")?;
+        // A check trains nothing: it reads the base's tokenizer and template and each dataset, host work that takes no card.
+        if request.params.validate_only {
+            return Ok(Reservation::Host((256u64 << 20) + self.input_bytes(&request.digests(), inv)));
+        }
         Ok(Reservation::Card(footprint.device_bytes, request.spread.cards))
     }
 
@@ -400,12 +404,22 @@ impl TrainResident {
             job::resolve_base(self.env.models_dir.as_deref(), base)?;
         }
         // The tokenizer and the template are read, and the dataset is held while it is measured: host memory only.
-        let dataset_bytes = match (&request.dataset, &self.env.store) {
-            (crate::request::Source::Blob(name), _) => inv.blobs.get(name).map_or(0, |b| b.bytes.len() as u64),
-            (crate::request::Source::Digest(d), Some(store)) => std::fs::metadata(store.root().join(d.hex())).map_or(0, |m| m.len()),
-            _ => 0,
+        let digests = match &request.dataset {
+            crate::request::Source::Digest(d) => vec![*d],
+            crate::request::Source::Blob(_) => Vec::new(),
         };
-        Ok(Reservation::Host((256u64 << 20) + dataset_bytes))
+        Ok(Reservation::Host((256u64 << 20) + self.input_bytes(&digests, inv)))
+    }
+
+    /// The bytes of the inputs a host-side check holds while it reads them: the call's blobs and the artifacts `digests`
+    /// names.
+    fn input_bytes(&self, digests: &[crate::store::Digest], inv: &Invocation) -> u64 {
+        let blobs: u64 = inv.blobs.values().map(|b| b.bytes.len() as u64).sum();
+        let stored: u64 = match &self.env.store {
+            Some(store) => digests.iter().map(|d| std::fs::metadata(store.root().join(d.hex())).map_or(0, |m| m.len())).sum(),
+            None => 0,
+        };
+        blobs + stored
     }
 
     /// A `resume_key` keeps its run record in the artifact store: refused at the door on a server without one.
@@ -549,7 +563,8 @@ impl Instance for TrainInstance {
             crate::install::ACTION => &mut |_| crate::install::run(env, inv),
             other => return Err(format!("{} has no action '{other}'", request::MODEL)),
         };
-        // A `full_train` that only checks its settings trains nothing: host work, never refused for a CPU placement.
+        // A request that only checks its settings (`validate_only`) trains nothing: host work, never refused for a CPU
+        // placement.
         let checks_only = inv.params.get("validate_only").and_then(serde_json::Value::as_bool).unwrap_or(false);
         let trains = matches!(action, request::ACTION | consolidate::FULL_ACTION | pretrain::ACTION | speech::ACTION | surgery::ACTION | crate::edit::ACTION | crate::vision::RECOGNIZER | crate::vision::DETECTOR) && !checks_only;
         let allow_cpu = inv.params.get("allow_cpu").and_then(serde_json::Value::as_bool).unwrap_or(false);

@@ -223,6 +223,28 @@ async fn a_full_fine_tune_the_trainer_would_refuse_is_refused_at_submission() {
     assert!(work_is_clean(&rig.work_root));
 }
 
+/// A LoRA `train` with `validate_only` over HTTP: a 200 with what the run would train with, and a dataset record the
+/// trainer would refuse is refused (422, the request well formed and its data not) naming its line, not a job that fails
+/// once queued.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lora_run_checked_over_http_answers_its_plan_or_names_the_refused_record() {
+    let rig = rig_qwen3("http-train-check", 16 << 30);
+    let app = router(AppState::new(rig.exec.clone(), KEY, Provider::OpenAI).with_training(true));
+    let body = |digest: &trainjob::Digest| json!({"model": trainjob::MODEL, "action": "train", "params": {"base": BASE, "data": json!({"train": {"digest": digest.hex()}}).to_string(), "max_block": 128, "validate_only": true}});
+
+    let (status, checked) = call(&app, Method::POST, "/v1/run", Some(KEY), Some(body(&data_digest(&rig, &plain())))).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&checked));
+    let outputs = &json_of(&checked)["outputs"];
+    assert_eq!((outputs["status"].as_str(), outputs["datasets"]["train"]["records"].as_u64()), (Some("valid"), Some(4)), "{outputs}");
+
+    let broken = data_digest(&rig, &[plain(), b"\nnot json".to_vec()].concat());
+    let (status, refused) = call(&app, Method::POST, "/v1/run", Some(KEY), Some(body(&broken))).await;
+    let text = String::from_utf8_lossy(&refused);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+    assert!(text.contains("line 5") && !text.contains(rig.dir.to_str().unwrap()), "{text}");
+    assert!(work_is_clean(&rig.work_root));
+}
+
 /// `speech_sft` over HTTP: the shard moves by digest, the job streams its stages and ends with the checkpoint's
 /// manifest digest; a param that names a path, an unknown key and a digest the store does not hold are 400s that start
 /// nothing and name no path of this machine.

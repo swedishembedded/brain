@@ -52,6 +52,24 @@ fn wrong_kind(kind: DatasetKind) -> String {
     }
 }
 
+/// The kind a supervised fine-tune reads the dataset `path` as: [`DatasetKind::Text`] when its first record is a raw-text
+/// record, [`DatasetKind::Chat`] otherwise (an empty file is chat). The trainer takes one kind to a dataset, so a later
+/// record of the other kind is refused by [`check_dataset`].
+///
+/// # Errors
+/// The file cannot be read.
+pub fn supervised_kind(path: impl AsRef<Path>) -> Result<DatasetKind> {
+    let path = path.as_ref();
+    let file = std::fs::File::open(path).map_err(|e| Error::Backend(format!("{}: {e}", path.display())))?;
+    for line in std::io::BufReader::new(file).lines() {
+        let line = line.map_err(|e| Error::Backend(format!("{}: {e}", path.display())))?;
+        if !line.trim().is_empty() {
+            return Ok(if data::text_record::is_text_line(line.trim()) { DatasetKind::Text } else { DatasetKind::Chat });
+        }
+    }
+    Ok(DatasetKind::Chat)
+}
+
 /// How the trainer that will read the dataset is set up.
 #[derive(Clone, Copy, Debug)]
 pub struct DatasetCheck {
