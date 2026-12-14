@@ -161,3 +161,31 @@ fn a_page_larger_than_the_cap_is_refused_and_a_page_never_exceeds_its_limit() {
     assert_eq!(page["per_record"].as_array().unwrap().len() + page["per_record_refused"].as_array().unwrap().len(), 3);
     assert_eq!(page["per_record_next"], 3);
 }
+
+/// With `render`, each valid record of a page comes back as the trainer trains on it: per example, the runs of its
+/// rendered text with one loss-mask value each, whose token counts add up to the counts the page lists. The answer's
+/// text is supervised and the user's is not; `render` needs `per_record`, and a timeline dataset has nothing to render.
+#[test]
+fn a_page_renders_each_record_with_its_loss_mask_when_asked() {
+    let rig = rig_qwen3("dryrun-render", 16 << 30);
+    let dataset = record("cab dab", "bad fed", None).into_bytes();
+    let page = check(&rig, json!({"base": BASE, "per_record": true, "render": true}), dataset.clone()).expect("a rendered page");
+    let lengths = page["per_record"][0].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect::<Vec<_>>();
+    let rendered = &page["per_record_rendered"][0];
+    assert_eq!(rendered["line"], 1, "{page}");
+    let segments = rendered["examples"][0]["segments"].as_array().unwrap();
+    let count = |trained: bool| segments.iter().filter(|s| s["trained"] == trained).map(|s| s["tokens"].as_u64().unwrap()).sum::<u64>();
+    assert_eq!((count(false), count(true)), (lengths[2], lengths[3]), "the segments add up to the listed prompt and trained tokens: {page}");
+    let text = |trained: bool| segments.iter().filter(|s| s["trained"] == trained).map(|s| s["text"].as_str().unwrap()).collect::<String>();
+    // The toy vocabulary has no space: its decoded text runs the words together.
+    assert!(text(true).contains("badfed") && !text(true).contains("cab") && text(false).contains("cabdab"), "{page}");
+    assert_eq!(page["render_bytes_at_most"], brain::dataset_report::MAX_RENDER_BYTES, "{page}");
+
+    // Without `render` a page carries no rendering.
+    assert!(check(&rig, json!({"base": BASE, "per_record": true}), dataset.clone()).unwrap().get("per_record_rendered").is_none());
+    let refused = check(&rig, json!({"base": BASE, "render": true}), dataset).unwrap_err();
+    assert!(refused.contains("render") && refused.contains("per_record"), "{refused}");
+    let refused = check(&rig, json!({"kind": "timeline", "per_record": true, "render": true}), b"{}".to_vec()).unwrap_err();
+    assert!(refused.contains("render") && refused.contains("timeline"), "{refused}");
+    assert!(work_is_clean(&rig.work_root));
+}

@@ -39,6 +39,7 @@ pub fn spec() -> ActionSpec {
         .param(ParamSpec::new("per_record", ParamType::Bool, "also list, per record, its token counts under the base's template and tokenizer as training reads it (prompt, trained, total) or its refusal, one page at a time").default(json!(false)))
         .param(ParamSpec::new("offset", ParamType::Int, "with `per_record`: the records (valid or refused, blank lines not counted) to skip, the first page is 0, then `per_record_next` of the previous page").default(json!(0)).min(0.0).max(1.0e12).step(1.0))
         .param(ParamSpec::new("limit", ParamType::Int, "with `per_record`: the most records one page lists, counts and refusals together").default(json!(50_000)).min(1.0).max(brain::dataset_report::MAX_RECORD_WINDOW as f64).step(1.0))
+        .param(ParamSpec::new("render", ParamType::Bool, "with `per_record`: also return each valid record of the page as the trainer trains on it, rendered by the base's chat template and tokenizer with the same code training encodes with: per example, its tokens cut into runs of one loss-mask value, each run's decoded text, token count and whether it is supervised (so the runs expand to the per-token loss mask). The page closes early rather than carry more than `render_bytes_at_most` bytes of renderings; a record larger than that alone is listed with its rendering omitted (chat, text, preference and feedback datasets)").default(json!(false)))
         .input(BlobSpec::new("dataset", Media::Bytes, "the dataset (JSONL), instead of `dataset_digest`"))
 }
 
@@ -56,6 +57,7 @@ pub struct Params {
     pub per_record: bool,
     pub offset: usize,
     pub limit: usize,
+    pub render: bool,
 }
 
 /// A request that passed the spec and every check that needs no file and no device.
@@ -77,6 +79,12 @@ impl Request {
         if let Some(extra) = inv.blobs.keys().find(|k| k.as_str() != "dataset") {
             return Err(format!("check_dataset: the input blob \"{extra}\" is not an input of this action"));
         }
+        if params.render && !params.per_record {
+            return Err("check_dataset: render renders the records of a page; set per_record".to_string());
+        }
+        if params.render && params.kind == "timeline" {
+            return Err("check_dataset: render shows a record as the chat template and tokenizer encode it, and a timeline dataset has neither".to_string());
+        }
         Ok(Request { params, dataset })
     }
 }
@@ -92,6 +100,21 @@ const MAX_ERROR_CHARS: usize = 512;
 fn refusal_json(r: &brain::dataset_report::Refusal) -> Value {
     let error: String = r.error.chars().take(MAX_ERROR_CHARS).collect();
     json!({"line": r.line, "error": error, "rule": r.rule.map(|rule| rule.name()), "field": r.field})
+}
+
+fn rendering_json(r: &brain::dataset_report::RecordRendering) -> Value {
+    let segment = |s: &brain::dataset_report::RenderedSegment| {
+        let mut out = json!({"text": s.text, "tokens": s.tokens, "trained": s.trained});
+        if let Some(weight) = s.weight {
+            out["weight"] = json!(weight);
+        }
+        out
+    };
+    let mut out = json!({"line": r.line, "examples": r.examples.iter().map(|e| json!({"segments": e.segments.iter().map(segment).collect::<Vec<_>>()})).collect::<Vec<_>>()});
+    if let Some(bytes) = r.omitted_bytes {
+        out["omitted_bytes"] = json!(bytes);
+    }
+    out
 }
 
 /// The report as the action returns it.
@@ -121,6 +144,13 @@ pub fn report_json(report: &brain::dataset_report::DatasetReport, kind: &str, ma
     out
 }
 
+/// [`report_json`] of a page that rendered its records.
+fn with_renderings(mut out: Value, report: &brain::dataset_report::DatasetReport) -> Value {
+    out["per_record_rendered"] = report.record_renderings.iter().map(rendering_json).collect();
+    out["render_bytes_at_most"] = json!(brain::dataset_report::MAX_RENDER_BYTES);
+    out
+}
+
 /// Runs the dry run `inv` describes. It is host work and takes no card.
 pub fn run(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -> ActionResult {
     inv.cancel.check()?;
@@ -147,13 +177,16 @@ pub fn run(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -
         _ => brain::dataset_report::DatasetKind::Chat,
     };
     let truncated = brain::TruncatedRollouts::parse(&p.truncated).map_err(|e| format!("check_dataset: {e}"))?;
-    let check = brain::dataset_report::DatasetCheck { kind, thinking: p.thinking, pack_answers: p.pack_answers, max_block: p.max_block, list_records: p.per_record.then_some(brain::dataset_report::RecordWindow { offset: p.offset, limit: p.limit }), truncated };
+    let check = brain::dataset_report::DatasetCheck { kind, thinking: p.thinking, pack_answers: p.pack_answers, max_block: p.max_block, list_records: p.per_record.then_some(brain::dataset_report::RecordWindow { offset: p.offset, limit: p.limit, render_bytes: p.render.then_some(brain::dataset_report::MAX_RENDER_BYTES) }), truncated };
     let report = brain::dataset_report::check_dataset(&base_dir, &dataset, &check, &mut inv.keep_going(progress, 0, "record")).map_err(|e| match e {
         brain::Error::Cancelled => capability::failure::CANCELLED.to_string(),
         e => job::trainer_failure(e),
     })?;
     let mut outcome = Outcome::new();
     outcome.outputs = report_json(&report, &p.kind, p.max_block, p.per_record);
+    if p.render {
+        outcome.outputs = with_renderings(std::mem::take(&mut outcome.outputs), &report);
+    }
     Ok(outcome)
 }
 
