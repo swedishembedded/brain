@@ -913,6 +913,12 @@ impl Executor {
     pub fn served_adapter(&self, model: &str) -> Option<AdapterIdentity> {
         self.adapters.get(model)
     }
+
+    /// The base weights `model` serves ([`ResidentModel::weights_identity`]), asked of the registered model now; all
+    /// unknown for a model that is not registered.
+    pub fn weights_identity(&self, model: &str) -> crate::WeightsIdentity {
+        self.registered(model).map(|m| m.weights_identity()).unwrap_or_default()
+    }
 }
 
 // ---------------------------------------------------------------- dispatcher

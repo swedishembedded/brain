@@ -13,7 +13,7 @@
 
 use capability::{ActionResult, Invocation, Manifest, Progress};
 
-use crate::{AdapterIdentity, Device, InstanceKey, MemCost, Tier};
+use crate::{AdapterIdentity, Device, InstanceKey, MemCost, Tier, WeightsIdentity};
 
 /// A model family that can be made resident on demand.
 pub trait ResidentModel: Send + Sync {
@@ -144,6 +144,14 @@ pub trait ResidentModel: Send + Sync {
         None
     }
 
+    /// The base weights this model serves ([`WeightsIdentity`]): read at request time by a model listing, so a digest
+    /// that finishes hashing after the server started shows up on the next read. An adapter view reports its base's.
+    ///
+    /// Defaulted to all-unknown: nothing is invented for a model that does not say.
+    fn weights_identity(&self) -> WeightsIdentity {
+        WeightsIdentity::default()
+    }
+
     /// Size again, to `usable` (each device this model may use and the bytes this server can use on it right now),
     /// whatever this model chose for itself when it was built because the operator named nothing: its context, its
     /// KV pool, its batch. Called when [`Self::estimate`] (or a multi-device model's `estimate_multi`) does not fit
@@ -218,6 +226,9 @@ macro_rules! forward_resident_model {
         }
         fn adapter_identity(&self) -> Option<AdapterIdentity> {
             self.inner.adapter_identity()
+        }
+        fn weights_identity(&self) -> WeightsIdentity {
+            self.inner.weights_identity()
         }
         fn replan(&self, key: &InstanceKey, usable: &[(Device, u64)]) -> Option<String> {
             self.inner.replan(key, usable)

@@ -1170,7 +1170,8 @@ async fn one_model(State(state): State<RouteState>, Path(id): Path<String>) -> R
 }
 
 /// Every model an upstream in rotation lists, once, in id order; the first upstream's card for an id wins, without what
-/// it says of serving that model on its own card (`decode_slots`, `resident`): the router's listing is the fleet's.
+/// it says of serving that model on its own card (`decode_slots`, `resident`, and the versioned card's placement,
+/// `card.constraints.devices` and `backends`, which read `null`): the router's listing is the fleet's.
 fn merged_cards(fleet: &Fleet) -> std::collections::BTreeMap<String, Value> {
     let mut cards = std::collections::BTreeMap::new();
     for m in fleet.members.iter().filter(|m| m.routable()) {
@@ -1182,6 +1183,13 @@ fn merged_cards(fleet: &Fleet) -> std::collections::BTreeMap<String, Value> {
                     if let Some(fields) = card.as_object_mut() {
                         fields.remove("decode_slots");
                         fields.remove("resident");
+                    }
+                    if let Some(constraints) = card.pointer_mut("/card/constraints").and_then(Value::as_object_mut) {
+                        for placement in ["devices", "backends"] {
+                            if constraints.contains_key(placement) {
+                                constraints.insert(placement.to_string(), Value::Null);
+                            }
+                        }
                     }
                     card
                 });

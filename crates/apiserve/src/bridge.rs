@@ -367,6 +367,12 @@ impl ChatOutcome {
 
     /// The policy version this reply was generated under: the version of the adapter release that answered under its id
     /// (1 for the first, +1 for each release with different weights), 0 for the base model.
+    /// The fingerprint of the weights that answered ([`crate::fingerprint::system_fingerprint`]): the same value the
+    /// model's card names, so a caller can pin a result to them. `None` while the base digest is unknown.
+    pub fn system_fingerprint(&self) -> Option<String> {
+        crate::fingerprint::system_fingerprint(self.base_digest.as_deref(), self.adapter.as_ref())
+    }
+
     pub fn policy_version(&self) -> u64 {
         self.adapter.as_ref().map_or(0, |adapter| adapter.version)
     }

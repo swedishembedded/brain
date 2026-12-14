@@ -70,6 +70,9 @@ impl ResidentModel for SupervisedMultiModel {
     fn adapter_identity(&self) -> Option<AdapterIdentity> {
         self.inner.adapter_identity()
     }
+    fn weights_identity(&self) -> crate::WeightsIdentity {
+        self.inner.weights_identity()
+    }
 
     /// A multi-device model is built only across its placement ([`MultiDeviceResidentModel::activate_multi`]).
     fn activate(&self, key: &InstanceKey, _device: Device) -> Result<Box<dyn Instance>, String> {

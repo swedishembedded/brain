@@ -71,6 +71,12 @@ pub struct CapSet {
     /// Video generation offered as a product, served on `/videos`: a sellable
     /// action declaring a `capability::video::VideoContract` with no input clip.
     pub video: bool,
+    /// Chat whose `generate` action constrains its answer to a `response_format` (a JSON object or a JSON schema) as
+    /// it decodes: every answer parses and validates. A model without it refuses a non-text `response_format`.
+    pub structured_output: bool,
+    /// A document reader: the manifest's task tags carry
+    /// [`capability::presentation::task::DOCUMENT_UNDERSTANDING`] (an OCR model, as against a general vision model).
+    pub document_understanding: bool,
 }
 
 impl CapSet {
@@ -175,7 +181,9 @@ pub fn api_caps(m: &Manifest) -> CapSet {
     let speech = speech_actions(m).next().is_some();
     let speech_reference = speech_actions(m).any(|a| a.speech.as_ref().is_some_and(|c| c.reference.is_some()));
     let video = m.actions.iter().any(|a| a.video.as_ref().is_some_and(|c| c.sellable && c.clip_input.is_none()));
-    CapSet { chat, tools, max_images, audio_input, embeddings, image, transcription, speech, speech_reference, video }
+    let structured_output = chat && generate.is_some_and(|a| a.params.iter().any(|p| p.name == crate::sampling::RESPONSE_FORMAT_PARAM));
+    let document_understanding = m.presentation.task_tags.iter().any(|t| t == capability::presentation::task::DOCUMENT_UNDERSTANDING);
+    CapSet { chat, tools, max_images, audio_input, embeddings, image, transcription, speech, speech_reference, video, structured_output, document_understanding }
 }
 
 /// Does `provider` expose a model with capabilities `caps`?

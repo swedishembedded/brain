@@ -294,6 +294,10 @@ impl Inkling2Resident {
 }
 
 impl ResidentModel for Inkling2Resident {
+    /// The served base's weights, as its adapter registry knows them.
+    fn weights_identity(&self) -> residency::WeightsIdentity {
+        self.adapters().base().weights_identity()
+    }
     /// Declares its architecture and the checkpoint's sampling defaults itself: the adapter views served over this
     /// resident restate its manifest.
     fn manifest(&self) -> Manifest {

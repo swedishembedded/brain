@@ -499,6 +499,10 @@ impl RicursiveResident {
 }
 
 impl ResidentModel for RicursiveResident {
+    /// The served base's weights, as its adapter registry knows them.
+    fn weights_identity(&self) -> residency::WeightsIdentity {
+        self.adapters().base().weights_identity()
+    }
     fn manifest(&self) -> Manifest {
         self.manifest_for()
     }

@@ -793,6 +793,145 @@ async fn model_card_reports_the_support_level_its_architecture_is_certified_at()
     }
 }
 
+/// What a consumer written against the unversioned card read: `id`, `object`, `created`, `owned_by`, `context_length`,
+/// `capabilities` (a list of names), `architecture.input_modalities`, `supported_parameters`, `max_output_tokens`,
+/// `support` and `zero_data_retention`, plus each dialect's own fields. Frozen as literal JSON: the versioned card adds
+/// fields beside them and changes none of these, so such a consumer reads every card the same as before.
+#[tokio::test]
+async fn an_old_consumer_reads_every_field_it_read_before_the_card_was_versioned() {
+    let frozen = [
+        (Provider::OpenAI, "/v1/models/brain-agent", json!({
+            "id": "brain-agent", "object": "model", "created": 1_767_225_600, "owned_by": "brain", "context_length": 32768,
+            "capabilities": ["chat", "tools"], "architecture": {"input_modalities": ["text"]},
+            "supported_parameters": ["max_tokens"], "max_output_tokens": 8192, "support": "production", "zero_data_retention": true,
+            "decode_slots": 1, "resident": false, "slot_group": "brain-agent",
+        })),
+        (Provider::OpenRouter, "/models/brain-agent", json!({
+            "id": "brain-agent", "canonical_slug": "brain-agent", "name": "brain-agent", "created": 1_767_225_600,
+            "description": "brain-served model 'brain-agent'", "context_length": 32768,
+            "architecture": {"modality": "text->text", "input_modalities": ["text"], "output_modalities": ["text"], "tokenizer": "Other", "instruct_type": null},
+            "pricing": {"prompt": "0", "completion": "0", "request": "0", "image": "0"},
+            "top_provider": {"context_length": 32768, "max_completion_tokens": 8192, "is_moderated": false},
+            "per_request_limits": null, "supported_parameters": ["max_tokens"], "default_parameters": null, "supported_voices": null,
+            "links": {"details": "/api/v1/models/brain-agent/endpoints"},
+            "capabilities": ["chat", "tools"], "max_output_tokens": 8192, "support": "production", "zero_data_retention": true,
+            "decode_slots": 1, "resident": false, "slot_group": "brain-agent",
+        })),
+    ];
+    for (provider, uri, old) in frozen {
+        let (app, _exec, key) = app_over(vec![agent_chat_manifest().with_architecture("qwen3").with_max_context_tokens(32768)], provider);
+        let card = get_json(&app, provider, uri, &key).await;
+        for (field, value) in old.as_object().unwrap() {
+            assert_eq!(card.get(field), Some(value), "{provider}: '{field}' changed under an old consumer: {card}");
+        }
+    }
+}
+
+/// The versioned card (`card`, schema `brain.model_card` version 1) projects the manifest-derived facts in the
+/// capability vocabulary an orchestrator routes by: every field present, `null` where unknown, nothing hand-written per
+/// model. `structured_output` is true only for a model whose `generate` constrains its answer to a `response_format`.
+#[tokio::test]
+async fn model_card_carries_a_versioned_capability_card_derived_from_the_manifest() {
+    let structured = Manifest::new(
+        "brain-structured",
+        "a chat model that constrains its answer to a schema",
+        vec![crate::chat_contract(ActionSpec::new("generate", "generate text")
+            .streaming()
+            .param(ParamSpec::new("prompt", ParamType::Str, "the prompt"))
+            .param(ParamSpec::new("tools", ParamType::Str, "JSON array of tool definitions"))
+            .param(ParamSpec::new("response_format", ParamType::Str, "the answer's format"))
+            .output(BlobSpec::new("text", Media::Text, "generated text")))],
+    );
+    let mut ocr = vision_chat_manifest();
+    ocr.model = "brain-ocr".into();
+    ocr.presentation = ocr.presentation.task_tags(&[capability::presentation::task::DOCUMENT_UNDERSTANDING]);
+    for (provider, prefix, schema) in [(Provider::OpenAI, "/v1/models", ("openai.json", "Model")), (Provider::OpenRouter, "/models", ("openrouter.json", "Model"))] {
+        let models = vec![agent_chat_manifest().with_architecture("qwen3").with_max_context_tokens(32768), embed_manifest(), structured.clone(), ocr.clone(), vision_chat_manifest()];
+        let (app, _exec, key) = app_over(models, provider);
+        let expect = [
+            ("brain-agent", json!({"text_generation": true, "structured_output": false, "tool_calls": true, "embeddings": false, "document_understanding": false}), json!(32768), "production"),
+            ("brain-embed", json!({"text_generation": false, "structured_output": false, "tool_calls": false, "embeddings": true, "document_understanding": false}), Value::Null, "preview"),
+            ("brain-structured", json!({"text_generation": true, "structured_output": true, "tool_calls": true, "embeddings": false, "document_understanding": false}), Value::Null, "preview"),
+            ("brain-ocr", json!({"text_generation": true, "structured_output": false, "tool_calls": true, "embeddings": false, "document_understanding": true}), Value::Null, "preview"),
+            ("brain-vision", json!({"text_generation": true, "structured_output": false, "tool_calls": true, "embeddings": false, "document_understanding": false}), Value::Null, "preview"),
+        ];
+        for (model, capabilities, context, status) in expect {
+            let card = get_json(&app, provider, &format!("{prefix}/{model}"), &key).await;
+            assert_valid(schema.0, schema.1, &card);
+            let versioned = &card["card"];
+            assert_eq!((&versioned["schema"], &versioned["schema_version"]), (&json!("brain.model_card"), &json!(1)), "{provider} {model}: {card}");
+            assert_eq!(versioned["capabilities"], capabilities, "{provider} {model}");
+            assert_eq!(versioned["constraints"], json!({"max_context_tokens": context, "backends": [], "devices": []}), "{provider} {model}: not resident, so placed nowhere");
+            assert_eq!(versioned["certification"], json!({"status": status, "evaluation_ref": null}), "{provider} {model}");
+            assert_eq!((&versioned["revision"], &versioned["digest"]), (&Value::Null, &Value::Null), "{provider} {model}: nothing reported, nothing invented");
+            assert_eq!(card["system_fingerprint"], Value::Null, "{provider} {model}: no weights digest, no fingerprint");
+            let listed = get_json(&app, provider, prefix, &key).await;
+            let entry = listed["data"].as_array().unwrap().iter().find(|m| m["id"] == model).unwrap();
+            assert_eq!(entry["card"], card["card"], "{provider} {model}: the list says the same");
+        }
+        let structured = get_json(&app, provider, &format!("{prefix}/brain-structured"), &key).await;
+        let params = structured["supported_parameters"].as_array().unwrap();
+        assert!(params.contains(&json!("response_format")), "{provider}: a model that constrains its answer lists the field: {structured}");
+    }
+}
+
+/// A resident model whose weights the server has identified (the store's recorded upstream revision, the content
+/// digest) carries both on its card, with the `system_fingerprint` they fix; a reply it serves carries the same
+/// fingerprint, so a caller pins a result to the weights that produced it. Where it runs now is the card's placement.
+struct IdentifiedChat;
+impl ResidentModel for IdentifiedChat {
+    fn manifest(&self) -> Manifest {
+        chat_manifest()
+    }
+    fn instance_key(&self, a: &str, i: &Invocation) -> InstanceKey {
+        FakeChat.instance_key(a, i)
+    }
+    fn estimate(&self, k: &InstanceKey) -> MemCost {
+        FakeChat.estimate(k)
+    }
+    fn activate(&self, _k: &InstanceKey, _d: Device) -> Result<Box<dyn Instance>, String> {
+        Ok(Box::new(IdentifiedChatInst))
+    }
+    fn weights_identity(&self) -> residency::WeightsIdentity {
+        residency::WeightsIdentity { revision: Some(IDENTIFIED_REVISION.into()), digest: Some(identified_digest()) }
+    }
+}
+struct IdentifiedChatInst;
+impl Instance for IdentifiedChatInst {
+    fn run(&mut self, a: &str, i: &Invocation, progress: &mut dyn FnMut(Progress)) -> ActionResult {
+        Ok(FakeChatInst.run(a, i, progress)?.set("base_digest", json!(identified_digest())))
+    }
+}
+const IDENTIFIED_REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
+fn identified_digest() -> String {
+    format!("sha256:{}", "c".repeat(64))
+}
+
+#[tokio::test]
+async fn a_card_names_the_weights_revision_digest_and_fingerprint_and_a_reply_carries_the_same_fingerprint() {
+    let mut budgets = Budgets::new();
+    budgets.set(Device::Cpu, 8 << 30, 0);
+    let exec = Executor::start(vec![Arc::new(IdentifiedChat)], budgets, Policy::default());
+    let key = "sk-brain-test-key".to_string();
+    let app = router(AppState::new(exec, key.clone(), Provider::OpenAI));
+    let card = get_json(&app, Provider::OpenAI, "/v1/models/brain-chat", &key).await;
+    assert_valid("openai.json", "Model", &card);
+    assert_eq!(card["card"]["revision"], json!(IDENTIFIED_REVISION), "{card}");
+    assert_eq!(card["card"]["digest"], json!(identified_digest()), "{card}");
+    let fingerprint = card["system_fingerprint"].as_str().unwrap_or_else(|| panic!("a digest fixes a fingerprint: {card}")).to_string();
+    assert!(fingerprint.starts_with("fp_") && fingerprint.len() == 3 + 16, "{fingerprint}");
+
+    let body = json!({"model": "brain-chat", "messages": [{"role": "user", "content": "hi"}]});
+    let (st, reply) = post_json(&app, Provider::OpenAI, &key, "/v1/chat/completions", &body).await;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+    assert_eq!(reply["system_fingerprint"], json!(fingerprint), "the reply names the weights the card names: {reply}");
+
+    let card = get_json(&app, Provider::OpenAI, "/v1/models/brain-chat", &key).await;
+    assert_eq!(card["card"]["constraints"]["devices"], json!(["cpu"]), "the model ran, so it is placed: {card}");
+    assert_eq!(card["card"]["constraints"]["backends"], json!(["cpu"]), "{card}");
+    assert_eq!(card["system_fingerprint"], json!(fingerprint), "{card}");
+}
+
 /// A single model card is as key-gated as the list: it now names what is attached.
 #[tokio::test]
 async fn model_card_route_requires_the_key() {

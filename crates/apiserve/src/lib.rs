@@ -54,6 +54,7 @@ pub mod bridge;
 pub mod capabilities;
 pub mod catalog;
 pub mod error;
+pub mod fingerprint;
 pub mod health;
 pub mod metrics;
 pub mod hooks;

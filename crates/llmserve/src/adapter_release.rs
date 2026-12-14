@@ -164,6 +164,12 @@ impl ServedBase {
         self.digest.get().and_then(|d| d.as_ref().ok().cloned())
     }
 
+    /// Which weights this base is, as far as it is known now: the commit the model store recorded for its files and
+    /// its digest once hashing has finished. What a resident serving this base reports on its model card.
+    pub fn weights_identity(&self) -> residency::WeightsIdentity {
+        residency::WeightsIdentity { revision: brain_modelstore::recorded_revision(&self.path), digest: self.peek_digest() }
+    }
+
     /// Read and hashed once per file, ever: the digest is cached under brain's
     /// cache directory against the file's identity, since a released base is
     /// tens of gigabytes that every server start would otherwise read again.

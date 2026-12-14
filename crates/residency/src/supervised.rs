@@ -426,6 +426,9 @@ impl ResidentModel for SupervisedModel {
     fn adapter_identity(&self) -> Option<AdapterIdentity> {
         self.inner.adapter_identity()
     }
+    fn weights_identity(&self) -> crate::WeightsIdentity {
+        self.inner.weights_identity()
+    }
 
     /// Runs on the device's lane, which outlives the worker it starts (the
     /// worker is killed when the thread that spawned it exits).

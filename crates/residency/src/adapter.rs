@@ -51,6 +51,15 @@ pub struct AdapterIdentity {
     pub lineage: Option<PolicyLineage>,
 }
 
+/// Which base weights a served model runs: the upstream revision the model store recorded when it fetched them
+/// (a commit id of the host it came from) and the content digest of the checkpoint (`sha256:<hex>`). Either is `None`
+/// when it is not known (a checkpoint placed by hand, a digest still being computed), never a guess.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WeightsIdentity {
+    pub revision: Option<String>,
+    pub digest: Option<String>,
+}
+
 /// Which weights a published policy is, independently of the server that serves it: the training run (its resume
 /// key, or the id drawn for a run without one), the job of that run (`epoch`, one more for each job that continued
 /// it), the optimiser update the weights hold (`update`, counted over the whole run), the base checkpoint it trained

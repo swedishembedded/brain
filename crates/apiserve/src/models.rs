@@ -10,9 +10,9 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap};
 
-use residency::{AdapterIdentity, Tier};
+use residency::{AdapterIdentity, Device, Tier, WeightsIdentity};
 
 use crate::catalog::{self, CapSet, ModelInfo};
 use crate::error::ApiError;
@@ -52,6 +52,58 @@ async fn get_one(State(state): State<AppState>, Path(id): Path<String>) -> Resul
     }
 }
 
+/// The versioned card's schema name and version ([`versioned_card`]). The version moves when a field changes meaning
+/// or goes away; a field added beside the others does not move it.
+pub const CARD_SCHEMA: &str = "brain.model_card";
+pub const CARD_SCHEMA_VERSION: u64 = 1;
+
+/// The model card's versioned projection (`card`, [`CARD_SCHEMA`] version [`CARD_SCHEMA_VERSION`]): what an
+/// orchestrator selects a model by, in its own vocabulary, every field present and `null` where unknown. Derived from
+/// the manifest ([`ModelInfo`]), the architecture's certification and what the server knows of the weights and their
+/// placement now; nothing is written per model.
+///
+/// - `capabilities`: `text_generation` (chat), `structured_output` (answers constrained to a `response_format`),
+///   `tool_calls`, `embeddings`, `document_understanding` (a document reader).
+/// - `constraints`: `max_context_tokens` (the real serving capacity), and where the model runs now: `devices`
+///   (`gpu0`, `cpu`, ...) and their compute `backends`, both empty while it is not resident.
+/// - `certification`: `status` (`production` or `preview`, the architecture's serving certification) and
+///   `evaluation_ref` (a reference to an external examination; `null` until one is carried).
+/// - `revision` (the upstream commit the store fetched the weights at) and `digest` (`sha256:` of the weights).
+fn versioned_card(state: &AppState, info: &ModelInfo, weights: &WeightsIdentity, placed: &[Device]) -> Value {
+    let caps = info.caps;
+    let devices: Vec<String> = placed.iter().map(|&d| residency::observe::device_name(d)).collect();
+    let backends: BTreeSet<String> = placed
+        .iter()
+        .filter_map(|d| match d {
+            Device::Cpu => Some("cpu".to_string()),
+            Device::Npu(_) => Some("npu".to_string()),
+            Device::Gpu(_) => state.server.backend.clone(),
+        })
+        .collect();
+    json!({
+        "schema": CARD_SCHEMA,
+        "schema_version": CARD_SCHEMA_VERSION,
+        "revision": weights.revision,
+        "digest": weights.digest,
+        "capabilities": {
+            "text_generation": caps.chat,
+            "structured_output": caps.structured_output,
+            "tool_calls": caps.tools,
+            "embeddings": caps.embeddings,
+            "document_understanding": caps.document_understanding,
+        },
+        "constraints": {
+            "max_context_tokens": info.max_context_tokens,
+            "backends": backends,
+            "devices": devices,
+        },
+        "certification": {
+            "status": info.support.name(),
+            "evaluation_ref": Value::Null,
+        },
+    })
+}
+
 /// `info`'s card with the adapter currently attached to it, read at request time
 /// from the executor (a hot swap changes it without re-registering the model), and
 /// on the OpenAI and OpenRouter dialects what serving it takes here: the sequences
@@ -61,26 +113,43 @@ async fn get_one(State(state): State<AppState>, Path(id): Path<String>) -> Resul
 /// now (`resident`). A router in front of several servers places a model's
 /// requests by these and counts the load of one slot group together; `/health`
 /// sums every model.
-fn card_of(state: &AppState, info: &ModelInfo, resident: &HashSet<String>) -> Value {
-    let mut card = card(state.provider, info, state.exec.served_adapter(&info.name).as_ref());
+///
+/// They also carry the versioned card ([`versioned_card`]) and the `system_fingerprint` of the weights it names.
+fn card_of(state: &AppState, info: &ModelInfo, resident: &HashMap<String, Vec<Device>>) -> Value {
+    let adapter = state.exec.served_adapter(&info.name);
+    let mut card = card(state.provider, info, adapter.as_ref());
     if state.provider != Provider::Anthropic {
         if let Some(slots) = state.exec.model_decode_slots(&info.name) {
             card["decode_slots"] = json!(slots);
         }
         // An adapter's instance is its base's: it is resident exactly when the base is (knowledge #609).
         let group = state.exec.slot_group(&info.name).unwrap_or_else(|| info.name.clone());
-        card["resident"] = json!(resident.contains(&group));
+        let placed = resident.get(&group).map(Vec::as_slice).unwrap_or_default();
+        card["resident"] = json!(!placed.is_empty());
         card["slot_group"] = json!(group);
+        let weights = state.exec.weights_identity(&info.name);
+        card["system_fingerprint"] = json!(crate::fingerprint::system_fingerprint(weights.digest.as_deref(), adapter.as_ref()));
+        card["card"] = versioned_card(state, info, &weights, placed);
     }
     card
 }
 
-/// The models with an instance built on a device now (one dispatcher round trip).
-fn resident_models(state: &AppState) -> HashSet<String> {
+/// The models with an instance built on a device now, each with the devices it is built on (one dispatcher round
+/// trip).
+fn resident_models(state: &AppState) -> HashMap<String, Vec<Device>> {
     let report = state.exec.residency();
-    let hot = report.placements.iter().filter(|p| p.tier == Tier::Hot).map(|p| &p.key.model);
-    let hot_multi = report.multi_placements.iter().filter(|p| p.tier == Tier::Hot).map(|p| &p.key.model);
-    hot.chain(hot_multi).cloned().collect()
+    let mut placed: HashMap<String, Vec<Device>> = HashMap::new();
+    let hot = report.placements.iter().filter(|p| p.tier == Tier::Hot).map(|p| (&p.key.model, vec![p.device]));
+    let hot_multi = report.multi_placements.iter().filter(|p| p.tier == Tier::Hot).map(|p| (&p.key.model, p.devices.iter().map(|(d, _)| *d).collect()));
+    for (model, devices) in hot.chain(hot_multi) {
+        let entry = placed.entry(model.clone()).or_default();
+        for device in devices {
+            if !entry.contains(&device) {
+                entry.push(device);
+            }
+        }
+    }
+    placed
 }
 
 /// Wrap the model cards in the provider's list envelope.
@@ -207,8 +276,14 @@ fn add_sampling(card: &mut Value, provider: Provider, info: &ModelInfo) {
 
 /// The model's honoured request fields as `provider`'s card may list them: all of them, except on OpenRouter, whose
 /// schema enumerates the values the field may hold ([`OPENROUTER_PARAMETERS`]).
+/// A model that constrains its answer to a `response_format` also offers OpenRouter's `structured_outputs` (a JSON
+/// schema format, not only a JSON object).
 fn supported_parameters(provider: Provider, info: &ModelInfo) -> Vec<&'static str> {
-    info.sampling_parameters.iter().copied().filter(|p| provider != Provider::OpenRouter || OPENROUTER_PARAMETERS.contains(p)).collect()
+    let mut listed: Vec<&'static str> = info.sampling_parameters.iter().copied().filter(|p| provider != Provider::OpenRouter || OPENROUTER_PARAMETERS.contains(p)).collect();
+    if provider == Provider::OpenRouter && listed.contains(&crate::sampling::RESPONSE_FORMAT_PARAM) {
+        listed.push("structured_outputs");
+    }
+    listed
 }
 
 /// The values OpenRouter's `supported_parameters` may hold (its `ModelsListResponse` schema enumerates them): an

@@ -50,9 +50,10 @@ pub fn generate_spec<M: OcrModel>() -> ActionSpec {
         .output(BlobSpec::new("text", Media::Text, "the decoded document text")))
 }
 
-/// The model's static manifest.
+/// The model's static manifest: a document reader, tagged so a model card tells it from a general vision model.
 pub fn manifest<M: OcrModel>() -> Manifest {
-    Manifest::new(M::ID, M::SUMMARY, vec![generate_spec::<M>()]).with_max_context_tokens(MAX_CONTEXT as u64)
+    let presentation = capability::ModelPresentation::default().task_tags(&[capability::presentation::task::DOCUMENT_UNDERSTANDING]);
+    Manifest::new(M::ID, M::SUMMARY, vec![generate_spec::<M>()]).with_max_context_tokens(MAX_CONTEXT as u64).with_presentation(presentation)
 }
 
 /// The manifest for the RESIDENT/scheduled service: the checkpoint directory is

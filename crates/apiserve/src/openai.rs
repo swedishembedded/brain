@@ -898,9 +898,11 @@ fn non_stream_body(model: &str, co: &bridge::ChatOutcome, native: bool) -> Value
         "choices": [choice],
         "usage": usage(co.prompt_tokens, co.completion_tokens, co.reasoning_tokens, co.cached_tokens),
     });
-    if native {
+    match co.system_fingerprint() {
+        Some(fingerprint) => body["system_fingerprint"] = json!(fingerprint),
         // OpenRouter's ChatResult requires system_fingerprint (nullable).
-        body["system_fingerprint"] = Value::Null;
+        None if native => body["system_fingerprint"] = Value::Null,
+        None => {}
     }
     attach_served(&mut body, co);
     attach_token_capture(&mut body, co);
@@ -1464,6 +1466,7 @@ fn render_chat_stream(mut src: bridge::EventStream, model: String, native: bool,
         // only when nothing was streamed incrementally.
         let mut final_text = String::new();
         let mut served = None;
+        let mut fingerprint = None;
         let mut captured = None;
         let mut sampled = None;
         while let Some(msg) = src.next().await {
@@ -1489,6 +1492,7 @@ fn render_chat_stream(mut src: bridge::EventStream, model: String, native: bool,
                     announce!();
                     let co = bridge::read_chat_outcome(&outcome);
                     served = co.served();
+                    fingerprint = co.system_fingerprint();
                     sampled = co.sampled.clone();
                     let mut capture = json!({ "choices": [{}] });
                     attach_token_capture(&mut capture, &co);
@@ -1536,6 +1540,9 @@ fn render_chat_stream(mut src: bridge::EventStream, model: String, native: bool,
         // Terminal chunk: finish_reason, and the answer's `sampled` blob as the last part of the message's delta.
         let delta = sampled.map_or_else(|| json!({}), |sampled| json!({ "sampled": sampled }));
         let mut last = chunk(&id, &model, delta, Some(&finish), native);
+        if let Some(fingerprint) = fingerprint {
+            last["system_fingerprint"] = json!(fingerprint);
+        }
         if let Some(served) = served {
             last["brain"] = served;
         }

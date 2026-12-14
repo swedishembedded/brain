@@ -893,6 +893,10 @@ impl AdapterHost for Qwen35GgufServed {
 }
 
 impl ResidentModel for Qwen35GgufServed {
+    /// The served base's weights, as its adapter registry knows them.
+    fn weights_identity(&self) -> residency::WeightsIdentity {
+        self.adapters().base().weights_identity()
+    }
     /// Declares its architecture itself rather than through a registration
     /// wrapper: the adapter views served over this resident restate its
     /// manifest, so they declare it too.

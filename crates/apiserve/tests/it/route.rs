@@ -482,12 +482,17 @@ async fn a_request_moves_on_only_when_it_was_never_sent() {
 async fn the_listing_merges_every_upstream_and_a_model_goes_only_where_it_is_served() {
     let (a, ua) = mock("a", 8, 16, &["only-a", "shared"]).await;
     let (b, ub) = mock("b", 8, 16, &["only-b", "shared"]).await;
+    // Where one server holds a model is that server's, not the fleet's.
+    let placed = json!({"card": {"schema": "brain.model_card", "constraints": {"max_context_tokens": 4096, "devices": ["gpu0"], "backends": ["cuda"]}}});
+    a.card_extra.lock().unwrap().insert("shared".into(), placed);
     let (addr, _fleet, _stop) = router(&[ua, ub]).await;
     let (code, _, list) = call(addr, Method::GET, "/v1/models", Some(CLIENT_KEY), "").await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(list["object"], "list");
     let ids: Vec<&str> = list["data"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["only-a", "only-b", "shared"], "each model once");
+    let shared = list["data"].as_array().unwrap().iter().find(|c| c["id"] == "shared").unwrap();
+    assert_eq!(shared["card"]["constraints"], json!({"max_context_tokens": 4096, "devices": null, "backends": null}), "{shared}");
     assert_eq!(call(addr, Method::GET, "/v1/models/only-b", Some(CLIENT_KEY), "").await.2["owned_by"], "b");
     assert_eq!(call(addr, Method::GET, "/models/nope", Some(CLIENT_KEY), "").await.0, StatusCode::NOT_FOUND);
     for _ in 0..2 {

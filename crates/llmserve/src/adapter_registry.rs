@@ -541,6 +541,10 @@ impl<R: AdapterHost> ResidentModel for AdapterView<R> {
     fn adapter_identity(&self) -> Option<AdapterIdentity> {
         self.base.adapters().identity(&self.id)
     }
+    /// The base's weights: the adapter's own file is named by [`Self::adapter_identity`].
+    fn weights_identity(&self) -> residency::WeightsIdentity {
+        self.base.weights_identity()
+    }
     /// The base's plan, which the view shares.
     fn replan(&self, key: &InstanceKey, usable: &[(Device, u64)]) -> Option<String> {
         self.base.replan(key, usable)

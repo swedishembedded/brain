@@ -77,6 +77,9 @@ impl ResidentModel for CheckpointSampling {
     fn adapter_identity(&self) -> Option<AdapterIdentity> {
         self.inner.adapter_identity()
     }
+    fn weights_identity(&self) -> residency::WeightsIdentity {
+        self.inner.weights_identity()
+    }
 }
 
 #[cfg(test)]

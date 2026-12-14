@@ -49,6 +49,13 @@ pub mod maturity {
     pub const INCOMPLETE: &str = "incomplete";
 }
 
+/// [`ModelPresentation::task_tags`] values that serving reads, beside the free-form ones a product groups models by.
+pub mod task {
+    /// Reads documents: page images to text with their layout, distinct from a general vision-language model. A model
+    /// card's `document_understanding` capability is this tag.
+    pub const DOCUMENT_UNDERSTANDING: &str = "document-understanding";
+}
+
 /// Accepted [`ActionPresentation::interaction_kind`] values.
 pub mod interaction {
     /// A person waits for this and looks at the result.

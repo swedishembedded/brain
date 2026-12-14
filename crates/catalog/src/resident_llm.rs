@@ -1442,6 +1442,10 @@ impl QwenResident {
 }
 
 impl ResidentModel for QwenResident {
+    /// The served base's weights, as its adapter registry knows them.
+    fn weights_identity(&self) -> residency::WeightsIdentity {
+        self.adapters().base().weights_identity()
+    }
     /// The defaulted KV pool, sized again to the bytes the cards can give now (shrunk when that is less).
     fn replan(&self, _key: &InstanceKey, usable: &[(Device, u64)]) -> Option<String> {
         self.fit_pool(usable, false)

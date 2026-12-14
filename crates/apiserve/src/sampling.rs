@@ -99,6 +99,9 @@ const FIELDS: [Field; 16] = [
 /// The `generate` param a request's completion budget (`max_tokens`, or OpenAI's `max_completion_tokens`) sets.
 pub const MAX_TOKENS_PARAM: &str = "max_new";
 
+/// The `generate` param a request's `response_format` sets, declared by a model that constrains its answer to it.
+pub const RESPONSE_FORMAT_PARAM: &str = "response_format";
+
 /// The token-capture fields [`apply_token_capture`] forwards, each to the param of its own name.
 pub const TOKEN_CAPTURE: [&str; 3] = ["logprobs", "return_token_ids", "policy_trace"];
 
@@ -172,14 +175,16 @@ pub fn request_field(param: &str) -> &str {
 }
 
 /// The request fields a model whose `generate` action declares the params `declares` answers yes for honours: those
-/// [`apply`] and [`apply_token_capture`] forward to a declared param, and `max_tokens` when the budget is one. Derived
+/// [`apply`] and [`apply_token_capture`] forward to a declared param, `max_tokens` when the budget is one, and
+/// `response_format` when the model constrains its answer to one. Derived
 /// from the tables the requests are read with, so a model card states exactly what a request may send it (a field
 /// whose param the model does not declare is refused by name).
 pub fn honoured(declares: impl Fn(&str) -> bool) -> Vec<&'static str> {
     let budget = declares(MAX_TOKENS_PARAM).then_some("max_tokens");
     let sampling = FIELDS.iter().filter(|f| declares(f.param)).map(|f| f.name);
     let capture = TOKEN_CAPTURE.into_iter().filter(|&name| declares(name));
-    budget.into_iter().chain(sampling).chain(capture).collect()
+    let format = declares(RESPONSE_FORMAT_PARAM).then_some(RESPONSE_FORMAT_PARAM);
+    budget.into_iter().chain(sampling).chain(capture).chain(format).collect()
 }
 
 /// The request fields a reply's sampler echo names: the settings that cut the distribution a token is drawn from.
