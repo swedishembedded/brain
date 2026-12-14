@@ -26,8 +26,8 @@
 
 use std::time::Instant;
 
-use checkpoint::gguf::GgufValue;
-use checkpoint::quantize::{convert, plan, Decision, Policy, Report, Tier};
+use brain::export::{Decision, Kept, QuantizeReport as Report};
+use brain::{GgufExport, QuantTier as Tier};
 
 const USAGE: &str = "\
 brain quantize SRC --out PATH [options]
@@ -44,7 +44,8 @@ brain quantize SRC --out PATH [options]
                    like any other GGUF quantization.
   --arch NAME      value for the output's `general.architecture` KV. Defaults
                    to the source's own when the source is a GGUF, else the
-                   destination file's stem.
+                   architecture a checkpoint directory's config.json names,
+                   else the destination file's stem.
   --name NAME      value for `general.name`. Defaults to the source's stem.
   --keep SUBSTR    never quantize a tensor whose name contains SUBSTR.
                    Repeatable, or comma-separated.
@@ -94,20 +95,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--out" => a.out = Some(need(&mut i, "--out")?),
             "--tier" => {
                 let t = need(&mut i, "--tier")?;
-                a.tier = match t.to_ascii_uppercase().as_str() {
-                    "Q8_0" => Tier::Q8_0,
-                    "Q4_0" => Tier::Q4_0,
-                    "Q4_1" => Tier::Q4_1,
-                    "Q5_0" => Tier::Q5_0,
-                    "Q5_1" => Tier::Q5_1,
-                    "Q2_K" => Tier::Q2K,
-                    "Q3_K" => Tier::Q3K,
-                    "Q4_K" => Tier::Q4K,
-                    "Q5_K" => Tier::Q5K,
-                    "Q6_K" => Tier::Q6K,
-                    "Q8_K" => Tier::Q8K,
-                    other => return Err(format!("brain quantize: unknown tier '{other}' (supported: Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q8_K)")),
-                };
+                a.tier = Tier::parse(&t).map_err(|e| format!("brain quantize: {e}"))?;
             }
             "--arch" => a.arch = Some(need(&mut i, "--arch")?),
             "--name" => a.name = Some(need(&mut i, "--name")?),
@@ -129,46 +117,6 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         return Err("brain quantize: no source given".to_string());
     }
     Ok(a)
-}
-
-/// The source, kept alive as a concrete type: `TensorManifest` is used
-/// through a reference, and both variants are memory-mapped, so opening one
-/// touches the header only.
-enum Source {
-    Gguf(checkpoint::gguf::MmapGguf),
-    Safetensors(checkpoint::weightio::WeightReader),
-}
-
-impl Source {
-    fn open(path: &str) -> Result<Source, String> {
-        let p = std::path::Path::new(path);
-        if p.is_dir() {
-            return checkpoint::weightio::WeightReader::open_hf_dir(p).map(Source::Safetensors).map_err(|e| format!("opening {path}: {e}"));
-        }
-        if path.ends_with(".gguf") {
-            return checkpoint::gguf::MmapGguf::open(path).map(Source::Gguf).map_err(|e| format!("opening {path}: {e}"));
-        }
-        checkpoint::weightio::WeightReader::open(path).map(Source::Safetensors).map_err(|e| format!("opening {path}: {e}"))
-    }
-
-    fn manifest(&self) -> &dyn checkpoint::quantize::TensorManifest {
-        match self {
-            Source::Gguf(g) => g,
-            Source::Safetensors(w) => w,
-        }
-    }
-
-    /// The source's own declared architecture, when it has one.
-    fn architecture(&self) -> Option<String> {
-        match self {
-            Source::Gguf(g) => g.kv().get("general.architecture").and_then(|v| v.as_str()).map(str::to_string),
-            Source::Safetensors(_) => None,
-        }
-    }
-}
-
-fn stem(path: &str) -> String {
-    std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
 }
 
 fn human(bytes: u64) -> String {
@@ -203,10 +151,10 @@ fn print_summary(report: &Report, elapsed_s: Option<f64>) {
     for r in report.rows.iter().filter(|r| !r.quantized()) {
         let key = match &r.decision {
             Decision::Keep(k) => match k {
-                checkpoint::quantize::Kept::NotRank2 { rank } => format!("not rank 2 (rank {rank})"),
-                checkpoint::quantize::Kept::RowNotBlockAligned { row, block } => format!("row {row} is not a multiple of {block}"),
-                checkpoint::quantize::Kept::TooSmall { min, .. } => format!("fewer than {min} elements"),
-                checkpoint::quantize::Kept::NeverQuantize { pattern } => format!("name contains '{pattern}'"),
+                Kept::NotRank2 { rank } => format!("not rank 2 (rank {rank})"),
+                Kept::RowNotBlockAligned { row, block } => format!("row {row} is not a multiple of {block}"),
+                Kept::TooSmall { min, .. } => format!("fewer than {min} elements"),
+                Kept::NeverQuantize { pattern } => format!("name contains '{pattern}'"),
             },
             Decision::Quantize => unreachable!("filtered to kept rows"),
         };
@@ -235,28 +183,20 @@ pub fn run_quantize(argv: &[String]) -> ! {
         }
     };
 
-    let src = match Source::open(&args.src) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("brain quantize: {e}");
-            std::process::exit(1);
-        }
-    };
-    let manifest = src.manifest();
-
-    let mut policy = Policy::new().min_elems(args.min_elems);
-    if !args.keep.is_empty() {
-        policy = policy.never_quantize(&args.keep.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut export = GgufExport::from_checkpoint(&args.src).tier(args.tier).keep(&args.keep).min_elems(args.min_elems);
+    if let Some(arch) = &args.arch {
+        export = export.arch(arch.as_str());
     }
+    if let Some(name) = &args.name {
+        export = export.name(name.as_str());
+    }
+    let fail = |e: brain::Error| -> ! {
+        eprintln!("brain quantize: {e}");
+        std::process::exit(1);
+    };
 
     if args.plan_only {
-        let rows = match plan(manifest, args.tier, &policy) {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!("brain quantize: {e}");
-                std::process::exit(1);
-            }
-        };
+        let rows = export.plan().unwrap_or_else(|e| fail(e));
         if !args.quiet {
             for r in &rows {
                 let what = if r.quantized() { args.tier.name().to_string() } else { format!("F32  ({:?})", r.decision) };
@@ -274,56 +214,35 @@ pub fn run_quantize(argv: &[String]) -> ! {
         std::process::exit(2);
     };
 
-    let arch = args.arch.clone().or_else(|| src.architecture()).unwrap_or_else(|| stem(&out));
-    let name = args.name.clone().unwrap_or_else(|| stem(&args.src));
-    let mut kv = vec![
-        ("general.architecture".to_string(), GgufValue::String(arch.clone())),
-        ("general.name".to_string(), GgufValue::String(name)),
-        ("general.quantization_version".to_string(), GgufValue::U32(2)),
-        ("general.source.name".to_string(), GgufValue::String(stem(&args.src))),
-    ];
-    // ggml's file-type tag for a uniformly-quantized file. Informational:
-    // every tensor also carries its own type, which is what the reader
-    // uses. Omitted (not a fabricated 0) when the tier has no real
-    // `general.file_type` id (`Tier::file_type_id`'s own doc - Q8_K is
-    // never a real release format).
-    if let Some(ft) = args.tier.file_type_id() {
-        kv.push(("general.file_type".to_string(), GgufValue::U32(ft)));
-    }
-
-    println!("brain quantize: {} -> {out} ({}, architecture '{arch}')", args.src, args.tier.name());
+    println!("brain quantize: {} -> {out} ({})", args.src, args.tier.name());
     let started = Instant::now();
-    let total = manifest.tensor_names().len();
     let mut done_bytes: u64 = 0;
     let quiet = args.quiet;
-    let report = convert(manifest, args.tier, &policy, &kv, &out, &mut |i, row| {
-        done_bytes += row.nbytes as u64;
+    let written = export.write(std::path::Path::new(&out), &mut |p| {
+        done_bytes += p.row.nbytes as u64;
         // Progress at a fixed cadence rather than per tensor: a real
         // conversion is hundreds of tensors over tens of minutes, and a
         // converter that prints nothing is indistinguishable from a hung one.
-        if !quiet && (i + 1) % 32 == 0 || i + 1 == total {
+        if !quiet && (p.index + 1) % 32 == 0 || p.index + 1 == p.total {
             let s = started.elapsed().as_secs_f64();
             println!(
-                "  [{:>4}/{total}] {} written, {:.0} MiB/s, {s:.0}s elapsed  ({})",
-                i + 1,
+                "  [{:>4}/{}] {} written, {:.0} MiB/s, {s:.0}s elapsed  ({})",
+                p.index + 1,
+                p.total,
                 human(done_bytes),
                 done_bytes as f64 / s.max(1e-9) / (1024.0 * 1024.0),
-                row.name
+                p.row.name
             );
         }
+        true
     });
-
-    match report {
-        Ok(report) => {
-            let on_disk = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
-            println!("wrote {out} ({} on disk)", human(on_disk));
-            print_summary(&report, Some(started.elapsed().as_secs_f64()));
+    match written {
+        Ok(written) => {
+            println!("wrote {out} ({} on disk, architecture '{}')", human(written.bytes), written.architecture);
+            print_summary(&written.report, Some(started.elapsed().as_secs_f64()));
             std::process::exit(0);
         }
-        Err(e) => {
-            eprintln!("brain quantize: {e}");
-            std::process::exit(1);
-        }
+        Err(e) => fail(e),
     }
 }
 

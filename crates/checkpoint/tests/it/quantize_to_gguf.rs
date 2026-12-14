@@ -196,3 +196,30 @@ fn a_source_that_cannot_produce_an_enumerated_tensor_is_a_hard_error() {
     assert!(err.contains("ghost.weight"), "the error must name the tensor: {err}");
     std::fs::remove_file(format!("{path}.tmp")).ok();
 }
+
+/// A conversion asked to stop between tensors stops: it writes no more tensors, answers that it stopped, and leaves
+/// no file at the destination.
+#[test]
+fn a_conversion_told_to_stop_stops_between_tensors_and_leaves_no_file() {
+    let src = source();
+    let path = scratch("checkpoint-quantize-stopped.gguf");
+    let mut written = 0;
+    let stopped = checkpoint::quantize::convert_while(&src, Tier::Q8_0, &policy(), &[], &path, &mut |_, _| {
+        written += 1;
+        false
+    })
+    .unwrap();
+    assert!(stopped.is_none() && written == 1, "it stops after the tensor it was told about");
+    assert!(!std::path::Path::new(&path).exists(), "a stopped conversion leaves no file");
+}
+
+/// A tier is named as a GGUF names it, in any case; every tier is reachable by its name and nothing else is.
+#[test]
+fn every_tier_is_named_and_an_unknown_name_is_refused_by_name() {
+    for tier in Tier::ALL {
+        assert_eq!(Tier::parse(tier.name()), Ok(tier));
+        assert_eq!(Tier::parse(&tier.name().to_ascii_lowercase()), Ok(tier));
+    }
+    let e = Tier::parse("Q4_K_M").unwrap_err();
+    assert!(e.contains("Q4_K_M") && e.contains("Q8_0"), "{e}");
+}

@@ -126,6 +126,18 @@ pub enum Tier {
 }
 
 impl Tier {
+    /// Every tier, in the order a listing of them reads.
+    pub const ALL: [Tier; 11] = [Tier::Q8_0, Tier::Q4_0, Tier::Q4_1, Tier::Q5_0, Tier::Q5_1, Tier::Q2K, Tier::Q3K, Tier::Q4K, Tier::Q5K, Tier::Q6K, Tier::Q8K];
+
+    /// The tier a GGUF type string names ([`Tier::name`]), in any case. A name of no tier (a mixed llama.cpp recipe
+    /// such as `Q4_K_M`, a typo) is refused naming it and the tiers there are, never defaulted.
+    pub fn parse(name: &str) -> Result<Tier, String> {
+        Tier::ALL.into_iter().find(|t| t.name().eq_ignore_ascii_case(name)).ok_or_else(|| {
+            let names: Vec<&str> = Tier::ALL.iter().map(|t| t.name()).collect();
+            format!("unknown tier '{name}' (supported: {})", names.join(", "))
+        })
+    }
+
     /// The ggml type id written into the tensor info.
     pub fn ggml_type(self) -> u32 {
         match self {
@@ -426,11 +438,46 @@ pub fn convert(
     out_path: &str,
     on_tensor: &mut dyn FnMut(usize, &Row),
 ) -> Result<Report, String> {
+    let report = convert_while(src, tier, policy, kv, out_path, &mut |i, row| {
+        on_tensor(i, row);
+        true
+    })?;
+    Ok(report.expect("a conversion that is never told to stop completes"))
+}
+
+/// [`convert`] that `on_tensor` can stop: after each tensor is written it is told the tensor's index and row and
+/// answers whether to go on. A stopped conversion answers `Ok(None)` and, like a failed one, leaves nothing at
+/// `out_path` (nor its temporary file).
+pub fn convert_while(
+    src: &dyn TensorManifest,
+    tier: Tier,
+    policy: &Policy,
+    kv: &[(String, GgufValue)],
+    out_path: &str,
+    on_tensor: &mut dyn FnMut(usize, &Row) -> bool,
+) -> Result<Option<Report>, String> {
     let rows = plan(src, tier, policy)?;
     let file_plan: Vec<TensorPlan> =
         rows.iter().map(|r| TensorPlan { name: r.name.clone(), shape: r.shape.clone(), ty: r.ty, nbytes: r.nbytes }).collect();
     let mut w = Writer::create(out_path, kv, file_plan, 32).map_err(|e| format!("quantize: creating {out_path}: {e}"))?;
+    match write_rows(src, tier, &rows, &mut w, on_tensor) {
+        Ok(true) => {
+            w.finish().map_err(|e| format!("quantize: finishing {out_path}: {e}"))?;
+            Ok(Some(Report { tier, rows }))
+        }
+        Ok(false) => {
+            w.abandon();
+            Ok(None)
+        }
+        Err(e) => {
+            w.abandon();
+            Err(e)
+        }
+    }
+}
 
+/// Encodes and writes every tensor of `rows` in order; `false` once `on_tensor` said stop.
+fn write_rows(src: &dyn TensorManifest, tier: Tier, rows: &[Row], w: &mut Writer, on_tensor: &mut dyn FnMut(usize, &Row) -> bool) -> Result<bool, String> {
     for (i, row) in rows.iter().enumerate() {
         let mut encoded: Option<Result<Vec<u8>, String>> = None;
         let found = src.with_tensor(&row.name, &mut |data| {
@@ -449,11 +496,67 @@ pub fn convert(
         let bytes = encoded.expect("with_tensor reported found, so the callback ran")?;
         w.write_tensor(&row.name, &bytes).map_err(|e| format!("quantize: writing '{}': {e}", row.name))?;
         drop(bytes);
-        on_tensor(i, row);
+        if !on_tensor(i, row) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// A checkpoint a conversion reads, opened by its header only (both kinds are memory-mapped): an existing GGUF, or
+/// safetensors weights (a file, or a Hugging Face-style directory of them, [`crate::weightio::WeightReader::open_hf_dir`]).
+pub enum QuantizeSource {
+    Gguf(crate::gguf::MmapGguf),
+    Safetensors(crate::weightio::WeightReader),
+}
+
+impl QuantizeSource {
+    /// Opens `path`: a directory as a checkpoint directory, a `.gguf` file as a GGUF, any other file as safetensors.
+    pub fn open(path: &std::path::Path) -> Result<QuantizeSource, String> {
+        let shown = path.display();
+        if path.is_dir() {
+            return crate::weightio::WeightReader::open_hf_dir(path).map(QuantizeSource::Safetensors).map_err(|e| format!("opening {shown}: {e}"));
+        }
+        let text = path.to_str().ok_or_else(|| format!("opening {shown}: not a UTF-8 path"))?;
+        if text.ends_with(".gguf") {
+            return crate::gguf::MmapGguf::open(text).map(QuantizeSource::Gguf).map_err(|e| format!("opening {shown}: {e}"));
+        }
+        crate::weightio::WeightReader::open(text).map(QuantizeSource::Safetensors).map_err(|e| format!("opening {shown}: {e}"))
     }
 
-    w.finish().map_err(|e| format!("quantize: finishing {out_path}: {e}"))?;
-    Ok(Report { tier, rows })
+    /// The tensors to convert.
+    pub fn manifest(&self) -> &dyn TensorManifest {
+        match self {
+            QuantizeSource::Gguf(g) => g,
+            QuantizeSource::Safetensors(w) => w,
+        }
+    }
+
+    /// The architecture the source itself declares (a GGUF's `general.architecture`); safetensors declare none.
+    pub fn architecture(&self) -> Option<String> {
+        match self {
+            QuantizeSource::Gguf(g) => g.kv().get("general.architecture").and_then(|v| v.as_str()).map(str::to_string),
+            QuantizeSource::Safetensors(_) => None,
+        }
+    }
+}
+
+/// The metadata a converted GGUF carries: its architecture and name, the quantization version, the source it was
+/// converted from, and (when the tier has one) the whole-file type tag.
+pub fn gguf_metadata(tier: Tier, architecture: &str, name: &str, source_name: &str) -> Vec<(String, GgufValue)> {
+    let mut kv = vec![
+        ("general.architecture".to_string(), GgufValue::String(architecture.to_string())),
+        ("general.name".to_string(), GgufValue::String(name.to_string())),
+        ("general.quantization_version".to_string(), GgufValue::U32(2)),
+        ("general.source.name".to_string(), GgufValue::String(source_name.to_string())),
+    ];
+    // ggml's file-type tag for a uniformly-quantized file. Informational: every tensor also carries its own type,
+    // which is what the reader uses. Omitted (not a fabricated 0) when the tier has no real `general.file_type` id
+    // ([`Tier::file_type_id`]).
+    if let Some(ft) = tier.file_type_id() {
+        kv.push(("general.file_type".to_string(), GgufValue::U32(ft)));
+    }
+    kv
 }
 
 #[cfg(test)]

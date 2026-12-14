@@ -483,6 +483,29 @@ let outcome = brain::ChatFullFineTune::from_pretrained("/models/qwen3-0.6b")
     .run()?;
 ```
 
+### Exporting a checkpoint as a quantized GGUF
+
+`brain::GgufExport` (the `study` feature) writes a checkpoint (a directory of
+safetensors, a safetensors file or a GGUF) as a quantized GGUF: the
+conversion `brain quantize` and the served `export` job run. Every rank-2
+tensor whose rows are whole blocks of the tier (`brain::QuantTier`, `Q8_0` by
+default) is quantized and every other one written as F32; `keep` names
+patterns never quantized and `min_elems` keeps small tensors. The output's
+`general.architecture` is the one named, else the source's own, else the
+architecture the checkpoint's `config.json` names in its GGUF spelling.
+
+```rust
+let exported = brain::GgufExport::from_checkpoint("runs/merged")
+    .tier(brain::QuantTier::Q4K)
+    .keep(&["embed_tokens"])
+    .write(std::path::Path::new("merged-Q4_K.gguf"), &mut |_| true)?;
+println!("{} tensors, {} quantized", exported.report.rows.len(), exported.report.quantized());
+```
+
+The conversion streams one tensor at a time; the callback hears each tensor
+as it is written and stops the export (no file is left) by answering `false`.
+`plan()` answers what would be written without writing.
+
 ### Preference (DPO) fine-tuning a chat model
 
 `brain::PreferenceFineTune` (also `study`) is the DPO counterpart of
@@ -1134,7 +1157,7 @@ Name the surfaces you use and you get their dependencies and nothing else:
 | `forecast` | `ForecastPipeline` - time-series forecasting |
 | `text` | `TextGenerationPipeline` - text generation, from a local checkpoint path or a hub id; `ChatPipeline` - multi-turn chat with tool calling, streaming and cancellation; also the Qwen3/LFM2.5-Encoder backbones of `EmbeddingPipeline` (32768-token context), `EmbeddingTrainer` (contrastive fine-tuning over frozen embeddings), and `EncoderFineTuner` (full-encoder contrastive fine-tuning, LFM2 only) |
 | `text-only` | everything `text` adds except the Qwen3.5 and Qwen3.5-MoE generation backends, whose crates carry the Qwen3-VL vision stack: ten fewer crates for an application that embeds or decodes with Qwen3, Ripple or LFM2.5-Encoder; a Qwen3.5 checkpoint is refused by name |
-| `study` | `ChatFineTune`, `score_chat`, `score_tokens`, `score_tokens_qwen35` (per-position log-probability and argmax from the 27B trainer's own forward, for train-serve agreement), `emit_held_out_records` (a dataset's held-out split as the ids and masks the trainer encodes) - LoRA fine-tuning of a Qwen3 chat model and its held-out score; `ChatFullFineTune`, `merge_adapter` - full-parameter fine-tuning into a checkpoint directory, and folding an adapter into the weights; `PreferenceFineTune`, `score_preference` - its DPO counterpart; `DocumentStudy` - teaching a model documents behind a gate; `promote` - the promotion gate and its paired sign test (`promote::stats::sign_test`) for deciding whether a trained model replaces the one before |
+| `study` | `ChatFineTune`, `score_chat`, `score_tokens`, `score_tokens_qwen35` (per-position log-probability and argmax from the 27B trainer's own forward, for train-serve agreement), `emit_held_out_records` (a dataset's held-out split as the ids and masks the trainer encodes) - LoRA fine-tuning of a Qwen3 chat model and its held-out score; `ChatFullFineTune`, `merge_adapter` - full-parameter fine-tuning into a checkpoint directory, and folding an adapter into the weights; `GgufExport` - a checkpoint written as a quantized GGUF; `PreferenceFineTune`, `score_preference` - its DPO counterpart; `DocumentStudy` - teaching a model documents behind a gate; `promote` - the promotion gate and its paired sign test (`promote::stats::sign_test`) for deciding whether a trained model replaces the one before |
 | `vision` | `EmbeddingPipeline` - CLIP text embedding (named for CLIP's registered domain, not the capability) |
 | `multimodal` | `VisionLanguagePipeline` - Qwen3-VL, images and text in, text out, from a Hugging Face directory or a GGUF release |
 | `audio` | `ResidentTts` - Qwen3-TTS loaded once for many short pieces, on the device when there is one (the host otherwise), with chunks handed out as the utterance grows (the first after 8 frames, 0.64 s of speech) and cancellation; `TranscribePipeline` - speech-to-text (qwen3-asr, offline; or nemotron-asr, one-shot): the checkpoint asked for selects the model; `TranscribePipeline::features` - Qwen3-ASR's encoder features of a clip of any length; with `study`, `SpeechIngress` (teach a language model to listen by training a projector alone, the model and its adapter frozen), `SpeechProjector` (the trained projector on the host) and `ChatPipeline::generate_with_rows` (answer a prompt in which a run of positions is embedding rows) | <!-- perf-number: arithmetic from the audio frame rate (8 frames), not a timing result -->

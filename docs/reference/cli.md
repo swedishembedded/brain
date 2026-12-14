@@ -91,7 +91,7 @@ way.
 | `brain models info <model>` | one checkpoint's real tensor tree - name, dtype, shape, size; adapter tensors merged in |
 | `brain models profile <model>` | price one already-pulled model now and cache the result - errors, never fetches, if it isn't pulled |
 | `brain import FILE` | GGUF import with no architecture token - dispatches on the file's own `general.architecture` header instead of the command line |
-| `brain quantize SRC` | the export direction: any safetensors/GGUF checkpoint to a quantized GGUF, with no per-architecture code at all |
+| `brain quantize SRC` | the export direction: any safetensors/GGUF checkpoint to a quantized GGUF, with no per-architecture code at all (the same conversion a served `brain/train` `export` job runs) |
 | `brain optimize BASE` | the weight format of every linear of a chat model, searched within a byte budget and accepted only on held-out measurements - see [Optimizing a model](../guides/serving/optimizing.md) |
 | `brain lsa distill\|eval\|prefill` | latent sparse attention for any architecture whose engine captures its attention (qwen3, ricursive): distil an indexer against the model's own attention, evaluate indexers (attention retained, held-out loss), time dense against sparse prefill; replaces the `qwen_lsa` binary - see the [Qwen3 page](models/qwen3.md) |
 | `brain edit BASE` | write associations (a subject and what a prompt about it should continue with, or stop continuing with) into a chat model's weights by a constrained solve, with no training run, scored before and after; writes a LoRA adapter - see [Editing what a model knows](../guides/training/editing.md) |
