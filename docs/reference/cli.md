@@ -214,6 +214,12 @@ download stops (leaving every finished file in place and no partial one) only
 when no request waits for it any more; the next request for that model starts
 it again and fetches only what is missing.
 
+The revision a pull names (the default branch when it names none) is pinned to
+its commit before the first file, and every file is fetched at that commit. The
+commit is recorded beside the files (`brain.revision`) when every file of the
+repo came from it, and a served model's card names it as `card.revision`; a
+pull that completes files already present from an unknown commit records none.
+
 The argument is the canonical reference or a HuggingFace URL, with or without
 a scheme, a `www.` host, a trailing slash, a query string or a fragment. A
 repo page and a `/tree/<revision>` branch view both name the whole repo, at

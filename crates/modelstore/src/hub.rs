@@ -465,17 +465,22 @@ impl FakeHub {
         self
     }
 
+    /// The files of `vendor/repo` at `revision`: a branch name, or the commit [`Hub::resolve_revision`] pinned it to.
     fn repo(&self, vendor: &str, repo: &str, revision: &str) -> Result<&std::collections::HashMap<String, Vec<u8>>, HubError> {
+        let revision = revision.strip_prefix(FAKE_COMMIT_PREFIX).unwrap_or(revision);
         self.files
             .get(&(vendor.to_string(), repo.to_string(), revision.to_string()))
             .ok_or_else(|| HubError::NotFound(format!("{vendor}/{repo}@{revision}")))
     }
 }
 
+/// What [`FakeHub`] calls the commit a branch points at: the branch name behind this prefix.
+const FAKE_COMMIT_PREFIX: &str = "fake-sha-";
+
 impl Hub for FakeHub {
     fn resolve_revision(&self, vendor: &str, repo: &str, revision: &str) -> Result<String, HubError> {
         self.repo(vendor, repo, revision)?;
-        Ok(format!("fake-sha-{revision}"))
+        Ok(format!("{FAKE_COMMIT_PREFIX}{revision}"))
     }
 
     fn list_files(&self, vendor: &str, repo: &str, revision: &str) -> Result<Vec<String>, HubError> {

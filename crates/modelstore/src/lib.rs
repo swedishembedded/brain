@@ -131,6 +131,24 @@ pub struct CompoundManifest {
 /// The manifest file name inside a compound model's repo directory.
 pub const MANIFEST_FILE: &str = "brain.manifest.json";
 
+/// The file inside a repo directory naming the upstream commit every file of the repo was fetched at
+/// ([`plan::execute`] writes it, [`recorded_revision`] reads it). Absent when the commit is unknown.
+pub const REVISION_FILE: &str = "brain.revision";
+
+/// The longest revision record read: a commit id is 40 or 64 hex digits; anything longer is not one.
+const MAX_REVISION_LEN: usize = 128;
+
+/// The upstream commit the store recorded for the repo holding `path` (a repo directory, or a file inside one), when
+/// every file of it was fetched at that commit. `None` when nothing was recorded, or the record is not a plain
+/// revision name: the file is in the store, which is shared, so it is read as hostile input.
+pub fn recorded_revision(path: &Path) -> Option<String> {
+    let dir = if path.is_dir() { path } else { path.parent()? };
+    let bytes = std::fs::read(dir.join(REVISION_FILE)).ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?.trim_end_matches('\n');
+    let plain = !text.is_empty() && text.len() <= MAX_REVISION_LEN && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.') && !text.starts_with('.');
+    plain.then(|| text.to_string())
+}
+
 /// Families with a Hugging Face `config.json` architecture but no reader for
 /// its checkpoint directory: `gpt2` is trained from scratch in brain's own
 /// layout (an HF GPT-2's Conv1D weights are transposed from it), and

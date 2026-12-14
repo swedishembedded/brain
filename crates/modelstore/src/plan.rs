@@ -410,23 +410,63 @@ fn store_relative(name: &str) -> Result<&std::path::Path, HubError> {
 pub fn execute(store: &Store, hub: &dyn Hub, plan: &Plan, stop: &dyn Fn() -> bool, progress: &mut dyn FnMut(&str, u64, Option<u64>)) -> Result<Vec<Step>, HubError> {
     let dir = store.repo_dir(&plan.reference.base());
     let mut deferred = Vec::new();
+    // Each named revision is pinned to its commit once, before its first file, and every file of it is fetched at
+    // that commit, so the commit recorded below is the one every fetched byte came from.
+    let mut pinned: std::collections::BTreeMap<(String, String, String), String> = std::collections::BTreeMap::new();
+    let mut skipped = false;
+    let mut fetched = false;
     for step in &plan.steps {
         match step {
             Step::Serve => {}
             Step::Download { vendor, repo, revision, file, dest_name } => {
                 let dest = dir.join(store_relative(dest_name)?);
                 if dest.exists() {
+                    skipped = true;
                     continue;
                 }
                 if stop() {
                     return Err(HubError::Cancelled);
                 }
-                hub.download(vendor, repo, revision, file, &dest, stop, &mut |got, total| progress(dest_name, got, total))?;
+                let key = (vendor.clone(), repo.clone(), revision.clone());
+                let commit = match pinned.get(&key) {
+                    Some(commit) => commit.clone(),
+                    None => {
+                        let commit = hub.resolve_revision(vendor, repo, revision)?;
+                        pinned.insert(key, commit.clone());
+                        commit
+                    }
+                };
+                hub.download(vendor, repo, &commit, file, &dest, stop, &mut |got, total| progress(dest_name, got, total))?;
+                fetched = true;
             }
             Step::Convert { .. } | Step::Quantize { .. } => deferred.push(step.clone()),
         }
     }
+    if fetched {
+        record_revision(&dir, pinned.values().collect(), skipped);
+    }
     Ok(deferred)
+}
+
+/// Record the commit the files of `dir` came from ([`crate::REVISION_FILE`]): written only when every file of this
+/// pull came from one commit and none was already there from an earlier pull of an unknown commit; otherwise any
+/// earlier record is removed, so a stale commit is never claimed. Best effort: a record that cannot be written leaves
+/// the revision unknown, never the pull failed.
+fn record_revision(dir: &std::path::Path, commits: std::collections::BTreeSet<&String>, skipped: bool) {
+    let record = dir.join(crate::REVISION_FILE);
+    let single = (commits.len() == 1).then(|| commits.into_iter().next()).flatten();
+    match single.filter(|_| !skipped) {
+        Some(commit) => {
+            let staged = dir.join(format!(".{}.partial", crate::REVISION_FILE));
+            if std::fs::write(&staged, format!("{commit}\n")).and_then(|()| std::fs::rename(&staged, &record)).is_err() {
+                let _ = std::fs::remove_file(&staged);
+                let _ = std::fs::remove_file(&record);
+            }
+        }
+        None => {
+            let _ = std::fs::remove_file(&record);
+        }
+    }
 }
 
 /// What a [`Plan`] still has to pull off the network: how many files, how
@@ -1038,6 +1078,42 @@ mod tests {
 
         assert_eq!(std::fs::read(dir.join("config.json")).unwrap(), b"already-here");
         assert_eq!(std::fs::read(dir.join("model.safetensors")).unwrap(), vec![7u8; 32], "the missing file was not fetched");
+    }
+
+    /// A pull records the commit the named revision pointed at, and fetches every file at that commit, so a branch that
+    /// moves mid-pull cannot mix two commits under one record; a repo some of whose files were already on disk from an
+    /// unknown commit records none, rather than claiming one.
+    #[test]
+    fn execute_records_the_commit_it_fetched_and_only_when_every_file_came_from_it() {
+        let st = test_store("modelstore-plan-test-execute-revision");
+        let mut hub = FakeHub::new();
+        hub.add_file("Qwen", "Qwen3-0.6B", "main", "config.json", br#"{"architectures":["Qwen3ForCausalLM"]}"#.to_vec());
+        hub.add_file("Qwen", "Qwen3-0.6B", "main", "model.safetensors", vec![7u8; 32]);
+        let r = ModelRef::new("Qwen", "Qwen3-0.6B", None);
+        let p = plan(&r, &st, &hub).unwrap();
+        let dir = st.repo_dir(&r.base());
+        execute(&st, &hub, &p, &|| false, &mut |_, _, _| {}).unwrap();
+        assert_eq!(crate::recorded_revision(&dir.join("model.safetensors")).as_deref(), Some("fake-sha-main"), "a file of the repo names its commit");
+        assert_eq!(crate::recorded_revision(&dir).as_deref(), Some("fake-sha-main"), "and so does the repo directory");
+
+        let partial = test_store("modelstore-plan-test-execute-revision-partial");
+        let dir = partial.repo_dir(&r.base());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.json"), b"from-somewhere").unwrap();
+        execute(&partial, &hub, &p, &|| false, &mut |_, _, _| {}).unwrap();
+        assert_eq!(crate::recorded_revision(&dir), None, "a file of an unknown commit leaves the revision unknown");
+    }
+
+    /// A recorded revision is read as hostile input: an oversized or malformed record names no revision.
+    #[test]
+    fn a_malformed_revision_record_names_no_revision() {
+        let st = test_store("modelstore-plan-test-revision-malformed");
+        let dir = st.repo_dir(&ModelRef::new("acme", "m", None));
+        std::fs::create_dir_all(&dir).unwrap();
+        for bad in ["", "has space", "../../etc", &"a".repeat(200), "line\nbreak"] {
+            std::fs::write(dir.join(crate::REVISION_FILE), bad).unwrap();
+            assert_eq!(crate::recorded_revision(&dir), None, "{bad:?}");
+        }
     }
 
     /// A GGUF-release hub fixture: 15 quantizations of one model, no
