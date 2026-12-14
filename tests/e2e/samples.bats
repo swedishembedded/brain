@@ -269,6 +269,12 @@ run_example() {
   [ -f "$OUT/deepseek_multimodal.png" ]
 }
 
+@test "samples/python/api/structured-output/structured_output.py reads the mock's card and shows response_format refused" {
+  [ -n "$OPENAI_KEY" ]
+  run_example "$REPO/samples/python/api/structured-output/structured_output.py" --base-url "http://127.0.0.1:$OPENAI_PORT" --api-key "$OPENAI_KEY" --model brain/mock
+  [[ "$output" == *"response_format is refused"* ]]
+}
+
 @test "samples/python/api/deepseek-chat/deepseek_chat.py runs against the mock's --openai surface" {
   [ -n "$OPENAI_KEY" ]
   run_example "$REPO/samples/python/api/deepseek-chat/deepseek_chat.py" --base-url "http://127.0.0.1:$OPENAI_PORT" --api-key "$OPENAI_KEY" --model brain/mock --question "hello there"

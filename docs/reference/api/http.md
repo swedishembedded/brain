@@ -320,6 +320,7 @@ launches a local qwen3 Anthropic surface and points Claude Code at it.
   reasoning message before it. Refused with a format: `ignore_eos`,
   `stop` strings, and a forced `tool_choice` beside it, which is held the same
   way (see tool calls above).
+  `samples/python/api/structured-output` shows both.
 - **Anti-repetition sampling and the thinking budget.** For the text models that
   serve through the shared scheduler, a request may add (all off unless sent;
   a model without them refuses the field with 400 `unsupported_parameter`):

@@ -557,6 +557,24 @@ get_url() {
   [ "$(jq -r '.usage.input_tokens' "$RESP")" -eq "$counted" ]
 }
 
+# ------------------------------------------------- structured output (refusal)
+
+@test "response_format json_schema to a model that cannot hold answers to it -> 400 naming the field, on OpenAI and OpenRouter" {
+  local format='{"type":"json_schema","json_schema":{"name":"a","schema":{"type":"object","properties":{"x":{"type":"integer"}},"required":["x"]}}}'
+  for provider in openai openrouter; do
+    post_json "$provider" /v1/chat/completions \
+      "{\"model\":\"brain/mock\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"response_format\":$format}"
+    [ "$STATUS" -eq 400 ] || { echo "$provider: status $STATUS"; false; }
+    jq -r '.error.message' "$RESP" | grep -q response_format
+  done
+  # The card says so before any request: the mock does not declare structured output.
+  get_url openai /v1/models
+  [ "$(jq -r '.data[] | select(.id=="brain/mock") | .card.capabilities.structured_output' "$RESP")" = "false" ]
+  # A text format asks nothing and is served.
+  post_json openai /v1/chat/completions '{"model":"brain/mock","messages":[{"role":"user","content":"hi"}],"response_format":{"type":"text"}}'
+  [ "$STATUS" -eq 200 ]
+}
+
 # --------------------------------------------------------------- auth / errors
 
 @test "missing key -> 401 on each provider" {
