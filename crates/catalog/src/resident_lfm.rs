@@ -70,6 +70,10 @@ pub struct LfmResident {
     batch: u32,
     /// Bytes of the checkpoint (device weight footprint ≈ file size, fp32).
     weight_bytes: u64,
+    /// The width of the vectors `embed` returns and the longest input it reads, from the checkpoint's configuration.
+    dims: (u64, u64),
+    /// The served weights' revision and digest, for the card and its fingerprint.
+    identity: llmserve::adapter_release::WeightsDigest,
 }
 
 impl LfmResident {
@@ -89,12 +93,17 @@ impl LfmResident {
         let batch = batch.max(1);
         // fp32 on the device: from the config for a downloaded directory (whose
         // files may be bf16), else the brain file's own size.
-        let weight_bytes = if std::path::Path::new(weights).is_dir() {
+        let (cfg, weight_bytes) = if std::path::Path::new(weights).is_dir() {
             let cfg = std::fs::read_to_string(std::path::Path::new(weights).join("config.json")).map_err(|e| format!("lfm: {e}"))?;
-            lfm2::import::config_from_hf(&cfg)?.param_list().into_iter().map(|(_, n)| n as u64 * 4).sum()
+            let cfg = lfm2::import::config_from_hf(&cfg)?;
+            let bytes = cfg.param_list().into_iter().map(|(_, n)| n as u64 * 4).sum();
+            (cfg, bytes)
         } else {
-            std::fs::metadata(weights).map(|m| m.len()).unwrap_or(1 << 30)
+            let reader = checkpoint::weightio::WeightReader::open(weights).map_err(|e| format!("lfm: {e}"))?;
+            (lfm2::config::LfmConfig::from_json(&reader.config()), std::fs::metadata(weights).map(|m| m.len()).unwrap_or(1 << 30))
         };
+        let identity = llmserve::adapter_release::WeightsDigest::new(weights);
+        identity.warm();
         Ok(LfmResident {
             id: card.id.clone(),
             weights: weights.to_string(),
@@ -102,6 +111,8 @@ impl LfmResident {
             tok,
             batch,
             weight_bytes,
+            dims: (u64::from(cfg.d_model), u64::from(cfg.block_size)),
+            identity,
         })
     }
 
@@ -131,9 +142,13 @@ impl ResidentModel for LfmResident {
     fn manifest(&self) -> Manifest {
         // The model's own manifest, re-keyed to this model's catalog id so
         // variants coexist.
-        let mut m = lfm2::caps::manifest();
+        let mut m = lfm2::caps::manifest().with_embedding_dim(self.dims.0).with_max_context_tokens(self.dims.1);
         m.model = self.id.clone();
         m
+    }
+
+    fn weights_identity(&self) -> residency::WeightsIdentity {
+        self.identity.identity()
     }
 
     fn instance_key(&self, action: &str, inv: &Invocation) -> InstanceKey {

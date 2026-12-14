@@ -39,20 +39,30 @@ pub struct ProviderResident {
     /// instead; see the module doc for why this is the mechanism that
     /// actually removes a param, not just hides it from display.
     manifest_override: Option<Manifest>,
+    /// What [`ResidentModel::weights_identity`] answers, for a provider over weights; all unknown when unset.
+    identity: Option<Arc<dyn Fn() -> crate::WeightsIdentity + Send + Sync>>,
 }
 
 impl ProviderResident {
     /// Stateless (no-weight) provider: zero cost, never evicts anything real.
     pub fn stateless(provider: Arc<dyn Provider>) -> ProviderResident {
         let model = provider.manifest().model;
-        ProviderResident { provider, cost: MemCost::default(), model, manifest_override: None }
+        ProviderResident { provider, cost: MemCost::default(), model, manifest_override: None, identity: None }
     }
 
     /// Stateless provider, served (and validated) under `manifest` instead of
     /// the provider's own `manifest()` - see the module doc.
     pub fn stateless_with_manifest(provider: Arc<dyn Provider>, manifest: Manifest) -> ProviderResident {
         let model = manifest.model.clone();
-        ProviderResident { provider, cost: MemCost::default(), model, manifest_override: Some(manifest) }
+        ProviderResident { provider, cost: MemCost::default(), model, manifest_override: Some(manifest), identity: None }
+    }
+
+    /// This resident naming the weights its provider serves by `identity`, asked each time a card is read (a digest
+    /// that finishes hashing later shows up then).
+    #[must_use]
+    pub fn with_weights_identity(mut self, identity: impl Fn() -> crate::WeightsIdentity + Send + Sync + 'static) -> ProviderResident {
+        self.identity = Some(Arc::new(identity));
+        self
     }
 }
 
@@ -69,6 +79,9 @@ impl ResidentModel for ProviderResident {
     }
     fn activate(&self, _key: &InstanceKey, _device: Device) -> Result<Box<dyn Instance>, String> {
         Ok(Box::new(ProviderInstance { provider: self.provider.clone(), manifest_override: self.manifest_override.clone() }))
+    }
+    fn weights_identity(&self) -> crate::WeightsIdentity {
+        self.identity.as_ref().map(|identity| identity()).unwrap_or_default()
     }
 }
 

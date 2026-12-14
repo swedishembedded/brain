@@ -44,7 +44,9 @@ pub fn embedding_manifest(id: &str) -> Manifest {
 }
 
 /// The resident for the embedding checkpoint at `weights` (a file or a
-/// downloaded directory) with its tokenizer.
+/// downloaded directory) with its tokenizer. Its manifest states the vector
+/// width and the longest input from the checkpoint's configuration (when the
+/// checkpoint opens), and its card names the weights by revision and digest.
 #[must_use]
 pub fn embedding_resident(
     weights: &str,
@@ -53,10 +55,17 @@ pub fn embedding_resident(
 ) -> Arc<dyn ResidentModel> {
     let provider =
         QwenProvider::new().with_defaults(Some(weights.to_string()), tokenizer.map(str::to_string));
-    Arc::new(ProviderResident::stateless_with_manifest(
-        Arc::new(provider),
-        embedding_manifest(&card.id),
-    ))
+    let mut manifest = embedding_manifest(&card.id);
+    match qwen3::checkpoint_config(weights) {
+        Ok(cfg) => manifest = manifest.with_embedding_dim(u64::from(cfg.d_model)).with_max_context_tokens(u64::from(cfg.block_size)),
+        Err(e) => eprintln!("brain: {}: the checkpoint's configuration did not open, so its card states no embedding_dim ({e})", card.id),
+    }
+    let identity = llmserve::adapter_release::WeightsDigest::new(weights);
+    identity.warm();
+    Arc::new(
+        ProviderResident::stateless_with_manifest(Arc::new(provider), manifest)
+            .with_weights_identity(move || identity.identity()),
+    )
 }
 
 #[cfg(test)]

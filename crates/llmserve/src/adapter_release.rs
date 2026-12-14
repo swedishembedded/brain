@@ -79,7 +79,58 @@ pub struct ServedBase {
     /// base digest cannot equal this file's; naming one of these as the
     /// adapter's base id binds it instead.
     quantized_from: Vec<String>,
+    digest: WeightsDigest,
+}
+
+/// The identity of served weights at a path, as a model card states it ([`residency::WeightsIdentity`]): the
+/// revision the model store recorded when it fetched them, and their digest, hashed at most once per process (and
+/// cached across processes against the file's identity), in the background when [`Self::warm`] asks. Cloning shares
+/// the one digest.
+#[derive(Clone)]
+pub struct WeightsDigest {
+    path: PathBuf,
     digest: Arc<OnceLock<Result<String, String>>>,
+}
+
+impl WeightsDigest {
+    /// The weights at `path` (a checkpoint file or a downloaded directory), not hashed yet.
+    pub fn new(path: impl Into<PathBuf>) -> WeightsDigest {
+        WeightsDigest { path: path.into(), digest: Arc::new(OnceLock::new()) }
+    }
+
+    /// Start hashing in the background, so a card names the digest once it is known without a request waiting for
+    /// gigabytes to be read.
+    pub fn warm(&self) {
+        let weights = self.clone();
+        std::thread::spawn(move || {
+            let _ = weights.digest();
+        });
+    }
+
+    /// The digest if hashing has finished and succeeded.
+    pub fn peek(&self) -> Option<String> {
+        self.digest.get().and_then(|d| d.as_ref().ok().cloned())
+    }
+
+    /// Which weights these are, as far as it is known now.
+    pub fn identity(&self) -> residency::WeightsIdentity {
+        residency::WeightsIdentity { revision: brain_modelstore::recorded_revision(&self.path), digest: self.peek() }
+    }
+
+    /// Read and hashed once per file, ever: the digest is cached under brain's cache directory against the file's
+    /// identity, since served weights are gigabytes that every server start would otherwise read again.
+    pub fn digest(&self) -> Result<&str, String> {
+        self.digest
+            .get_or_init(|| {
+                let digest = match gpu_core::tune::cache_dir() {
+                    Some(dir) => brain_modelstore::fetch::base_digest_cached(&self.path, &dir.join("base-digests.txt")),
+                    None => brain_modelstore::fetch::base_digest(&self.path),
+                };
+                digest.map_err(|e| format!("the served weights {}: {e}", self.path.display()))
+            })
+            .as_deref()
+            .map_err(Clone::clone)
+    }
 }
 
 /// What a served model family calls its linears: the card family of its
@@ -121,7 +172,8 @@ impl ServedBase {
 
     /// The base at `path` for adapters of `family`.
     pub fn of_family(family: ServedFamily, path: impl Into<PathBuf>, id: Option<String>) -> ServedBase {
-        ServedBase { path: path.into(), id, family, quantized_from: Vec::new(), digest: Arc::new(OnceLock::new()) }
+        let path = path.into();
+        ServedBase { digest: WeightsDigest::new(path.clone()), path, id, family, quantized_from: Vec::new() }
     }
 
     /// The checkpoint file or directory this base serves.
@@ -153,37 +205,22 @@ impl ServedBase {
     /// Start hashing the base in the background, so replies can name it once
     /// it is known without a request waiting for gigabytes to be read.
     pub fn warm_digest(&self) {
-        let base = self.clone();
-        std::thread::spawn(move || {
-            let _ = base.digest();
-        });
+        self.digest.warm();
     }
 
     /// The base's digest if hashing has finished and succeeded.
     pub fn peek_digest(&self) -> Option<String> {
-        self.digest.get().and_then(|d| d.as_ref().ok().cloned())
+        self.digest.peek()
     }
 
     /// Which weights this base is, as far as it is known now: the commit the model store recorded for its files and
     /// its digest once hashing has finished. What a resident serving this base reports on its model card.
     pub fn weights_identity(&self) -> residency::WeightsIdentity {
-        residency::WeightsIdentity { revision: brain_modelstore::recorded_revision(&self.path), digest: self.peek_digest() }
+        self.digest.identity()
     }
 
-    /// Read and hashed once per file, ever: the digest is cached under brain's
-    /// cache directory against the file's identity, since a released base is
-    /// tens of gigabytes that every server start would otherwise read again.
     fn digest(&self) -> Result<&str, String> {
-        self.digest
-            .get_or_init(|| {
-                let digest = match gpu_core::tune::cache_dir() {
-                    Some(dir) => brain_modelstore::fetch::base_digest_cached(&self.path, &dir.join("base-digests.txt")),
-                    None => brain_modelstore::fetch::base_digest(&self.path),
-                };
-                digest.map_err(|e| format!("the served base {}: {e}", self.path.display()))
-            })
-            .as_deref()
-            .map_err(Clone::clone)
+        self.digest.digest()
     }
 }
 

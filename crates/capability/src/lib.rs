@@ -589,11 +589,14 @@ pub struct Manifest {
     /// declared one; a consumer then treats the model as uncertified rather
     /// than guessing from its id.
     pub architecture: Option<String>,
+    /// The width of the vectors an embedding model returns, when the code that registered it knows it from the
+    /// checkpoint's configuration. `None` for every other model.
+    pub embedding_dim: Option<u64>,
 }
 
 impl Manifest {
     pub fn new(model: &str, summary: &str, actions: Vec<ActionSpec>) -> Manifest {
-        Manifest { model: model.into(), summary: summary.into(), actions, max_context_tokens: None, presentation: ModelPresentation::default(), architecture: None }
+        Manifest { model: model.into(), summary: summary.into(), actions, max_context_tokens: None, presentation: ModelPresentation::default(), architecture: None, embedding_dim: None }
     }
     /// Builder setter for [`Self::architecture`], called where a model is
     /// registered for serving (the registrant is what knows which
@@ -607,6 +610,11 @@ impl Manifest {
     /// `Manifest::new()` call sites across non-chat model kinds are untouched.
     pub fn with_max_context_tokens(mut self, tokens: u64) -> Manifest {
         self.max_context_tokens = Some(tokens);
+        self
+    }
+    /// Builder setter for [`Self::embedding_dim`].
+    pub fn with_embedding_dim(mut self, dim: u64) -> Manifest {
+        self.embedding_dim = Some(dim);
         self
     }
     /// Builder setter for [`Self::presentation`], kept separate from
@@ -637,6 +645,9 @@ impl Manifest {
         }
         if let Some(architecture) = &self.architecture {
             v["architecture"] = json!(architecture);
+        }
+        if let Some(dim) = self.embedding_dim {
+            v["embedding_dim"] = json!(dim);
         }
         v
     }

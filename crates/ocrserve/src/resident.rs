@@ -48,6 +48,8 @@ pub struct OcrResident<M: OcrModel> {
     dir: String,
     /// One placement per replica, decided ONCE, at construction.
     plans: Vec<Placement>,
+    /// The served weights' revision and digest, for the card and its fingerprint.
+    identity: llmserve::adapter_release::WeightsDigest,
     _model: PhantomData<M>,
 }
 
@@ -73,7 +75,9 @@ impl<M: OcrModel> OcrResident<M> {
                 let cards: Vec<(u32, u64)> = gpus.iter().map(|&(i, free)| (i, free.saturating_sub(reserved))).collect();
                 let capacities: Vec<(u32, u64)> =
                     gpu_core::devices::gpus().iter().map(|d| (d.index, d.identity.vram_bytes.saturating_sub(reserved))).collect();
-                Some(OcrResident { dir, plans: plan_replicas(&cards, &capacities, &M::FOOTPRINT), _model: PhantomData })
+                let identity = llmserve::adapter_release::WeightsDigest::new(&dir);
+                identity.warm();
+                Some(OcrResident { identity, plans: plan_replicas(&cards, &capacities, &M::FOOTPRINT), dir, _model: PhantomData })
             }
             Err(e) => {
                 residency::log::not_served(&format!("brain: {} not served ({e})", M::ID));
@@ -85,7 +89,8 @@ impl<M: OcrModel> OcrResident<M> {
     /// A resident at explicit placements, for accounting tests that must not
     /// depend on the box's own device registry.
     pub fn with_plans(dir: impl Into<String>, plans: Vec<Placement>) -> OcrResident<M> {
-        OcrResident { dir: dir.into(), plans, _model: PhantomData }
+        let dir = dir.into();
+        OcrResident { identity: llmserve::adapter_release::WeightsDigest::new(&dir), dir, plans, _model: PhantomData }
     }
 
     /// The placement of the replica `key` names.
@@ -97,6 +102,10 @@ impl<M: OcrModel> OcrResident<M> {
 impl<M: OcrModel> ResidentModel for OcrResident<M> {
     fn manifest(&self) -> Manifest {
         caps::manifest_resident::<M>()
+    }
+
+    fn weights_identity(&self) -> residency::WeightsIdentity {
+        self.identity.identity()
     }
 
     /// One replica per card that holds the whole model when there are two or more.
