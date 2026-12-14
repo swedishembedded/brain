@@ -136,7 +136,7 @@ const SUMMARY: &str = "text generation (Inkling 2: a looped mixture-of-experts d
 /// The static manifest: safe to build with no weights on the machine. The released checkpoint has a vision tower, so
 /// the in-process action reads images.
 pub fn manifest() -> Manifest {
-    Manifest::new(MODEL, SUMMARY, vec![action_spec(true)])
+    Manifest::new(MODEL, SUMMARY, llmserve::with_token_count(vec![action_spec(true)]))
 }
 
 /// The `generate` action; `reads_images` declares the image blobs (`image`, `image1`, ... in the order of the
@@ -302,7 +302,7 @@ impl ResidentModel for Inkling2Resident {
     /// resident restate its manifest.
     fn manifest(&self) -> Manifest {
         let spec = llmserve::with_sampling_defaults(action_spec(self.cfg.vision.is_some()), &self.id, &self.sampling);
-        Manifest::new(&self.id, SUMMARY, vec![spec]).with_max_context_tokens(self.opts.max_seq_len as u64).with_architecture(FAMILY)
+        Manifest::new(&self.id, SUMMARY, llmserve::with_token_count(vec![spec])).with_max_context_tokens(self.opts.max_seq_len as u64).with_architecture(FAMILY)
     }
     fn instance_key(&self, _action: &str, _inv: &Invocation) -> InstanceKey {
         InstanceKey::new(&self.id, "default")

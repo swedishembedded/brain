@@ -1466,7 +1466,7 @@ impl ResidentModel for QwenResident {
         // template renders that instead, which does not read them.
         let spec = llmserve::with_answer_constraints(generate_spec("generate text (Qwen3; chat template optional)", true)).params(qwen3::chat::template_params(data::qwen_chat::TemplateFlavor::Qwen3));
         let generate = llmserve::with_sampling_defaults(spec, &self.plan.id, self.sampling_defaults());
-        let manifest = Manifest::new(&self.plan.id, "text generation (Qwen3 BPE decoder)", vec![generate, llmserve::score_spec()]).with_max_context_tokens(self.plan.ctx as u64);
+        let manifest = Manifest::new(&self.plan.id, "text generation (Qwen3 BPE decoder)", llmserve::with_token_count(vec![generate, llmserve::score_spec()])).with_max_context_tokens(self.plan.ctx as u64);
         match self.architecture {
             Some(arch) => manifest.with_architecture(arch),
             None => manifest,

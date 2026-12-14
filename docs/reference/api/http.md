@@ -211,13 +211,17 @@ launches a local qwen3 Anthropic surface and points Claude Code at it.
 - **Token counts.** `usage` on a non-streaming reply is the served model's own
   count: `input_tokens`/`prompt_tokens` is the tokenizer's count of the fully
   rendered prompt (chat template and tool schemas included), and the output
-  count is the tokens the model actually generated. Two places are NOT that,
-  and a client sizing requests or billing on them should know it:
-  `POST /v1/messages/count_tokens` answers with a heuristic (content
-  characters / 4, no tokenizer), and the `input_tokens` in an Anthropic
-  stream's `message_start` is the same heuristic, because the real count is
-  not known until the model has rendered and encoded the prompt. The
-  non-streaming reply, the Anthropic stream's closing `message_delta` (which
+  count is the tokens the model actually generated.
+  `POST /v1/messages/count_tokens` answers the same count without generating:
+  the model's `count_tokens` action renders and encodes the request exactly as
+  `generate` would (images included, which runs the vision tower), so its
+  `input_tokens` is the `prompt_tokens` that request reports. A chat model
+  whose card lacks that action (one not served through the shared scheduler)
+  answers 400 rather than an estimate. One place is NOT the real count, and a
+  client sizing requests or billing on it should know it: the `input_tokens`
+  in an Anthropic stream's `message_start` is a heuristic (content
+  characters / 4), because the stream opens before the model has rendered and
+  encoded the prompt. The Anthropic stream's closing `message_delta` (which
   repeats `input_tokens`) and the OpenAI-shaped `usage` chunk carry the real
   numbers.
 - **Answers are replayed as they were sampled.** A chat reply's assistant

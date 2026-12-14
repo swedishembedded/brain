@@ -117,16 +117,47 @@ async fn messages(State(state): State<AppState>, caller: CallerExt, raw: Bytes) 
     }
 }
 
-/// `POST /v1/messages/count_tokens` — an APPROXIMATE input-token count.
-///
-/// NOTE: this is a heuristic (total content chars / 4), NOT a real tokenizer count.
-/// Replace with the served model's actual tokenizer once chat tokenization is wired.
-async fn count_tokens(State(_state): State<AppState>, body: Bytes) -> Response {
-    let body: Value = match serde_json::from_slice(&body) {
+/// The action a chat model counts a `generate` request's prompt tokens with (it takes what `generate` takes).
+const COUNT_TOKENS_ACTION: &str = "count_tokens";
+
+/// `POST /v1/messages/count_tokens`: the request's input tokens as the model itself counts them: its tokenizer over the
+/// prompt its chat template renders from the request (system prompt and tool schemas included), the `prompt_tokens`
+/// the same request would report. A chat model without a `count_tokens` action is refused (400), never estimated.
+async fn count_tokens(State(state): State<AppState>, caller: CallerExt, raw: Bytes) -> Response {
+    let state = state.scoped(caller);
+    let mut body: Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
         Err(e) => return ApiError::invalid_request(PROVIDER, format!("invalid JSON body: {e}")).into_response(),
     };
-    Json(json!({ "input_tokens": heuristic_tokens(&request_text(&body)) })).into_response()
+    // A count request has no `max_tokens`: the prompt it counts does not depend on one.
+    if let Some(fields) = body.as_object_mut() {
+        fields.entry("max_tokens").or_insert(json!(1));
+    }
+    let (model, inv) = match to_invocation(&body) {
+        Ok((model, inv, _)) => (model, with_tools_as_written(&raw, inv)),
+        Err(e) => return e.into_response(),
+    };
+    let model = brain_modelref::alias::canonical(&model).map(str::to_string).unwrap_or(model);
+    if !catalog::resolve_chat(&state.exec.manifests(), &model) {
+        if let Err(e) = bridge::ensure_and_recheck(&state, PROVIDER, &model, |id| catalog::resolve_chat(&state.exec.manifests(), id).then_some(())).await {
+            return e.into_response();
+        }
+    }
+    let counts = state.exec.manifests().iter().any(|m| m.model == model && m.actions.iter().any(|a| a.name == COUNT_TOKENS_ACTION));
+    if !counts {
+        return ApiError::invalid_request(PROVIDER, format!("model '{model}' does not count tokens with its tokenizer; the token count is in the usage of a reply")).into_response();
+    }
+    let call = match bridge::admit(&state, &model, COUNT_TOKENS_ACTION, inv, bridge::Naming::Chat) {
+        Ok(call) => call,
+        Err(e) => return e.into_response(),
+    };
+    match bridge::submit(&state, call).await {
+        Ok(outcome) => match outcome.outputs.get("prompt_tokens").and_then(Value::as_u64) {
+            Some(n) => Json(json!({ "input_tokens": n })).into_response(),
+            None => ApiError::internal(PROVIDER, format!("model '{model}' answered a token count without prompt_tokens")).into_response(),
+        },
+        Err(e) => e.into_response(),
+    }
 }
 
 /// The non-streaming reply to a finished generation: the `Message`, or the
@@ -514,8 +545,9 @@ fn request_text(body: &Value) -> String {
     acc
 }
 
-/// Approximate token count: total chars / 4 (min 1 for non-empty text). NOTE: a
-/// placeholder for a real tokenizer.
+/// Approximate token count: total chars / 4 (min 1 for non-empty text). Only a
+/// stream's `message_start` uses it, since it is written before the model has
+/// encoded the prompt; the stream's closing `message_delta` carries the real count.
 fn heuristic_tokens(text: &str) -> i64 {
     let n = text.chars().count();
     if n == 0 {

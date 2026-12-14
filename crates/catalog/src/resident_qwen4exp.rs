@@ -526,7 +526,7 @@ fn chat_params() -> Vec<ParamSpec> {
 }
 
 fn manifest_of(id: &str, summary: &str) -> Manifest {
-    Manifest::new(id, "text generation (Qwen4-35B-A3B sparse-MoE decoder)", vec![llmserve::with_answer_constraints(generate_spec(summary, true)).params(chat_params())]).with_architecture(FAMILY)
+    Manifest::new(id, "text generation (Qwen4-35B-A3B sparse-MoE decoder)", llmserve::with_token_count(vec![llmserve::with_answer_constraints(generate_spec(summary, true)).params(chat_params())])).with_architecture(FAMILY)
 }
 
 /// The static manifest: safe to build with no weights on the machine.

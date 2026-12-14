@@ -4576,7 +4576,7 @@ impl ResidentModel for Qwen35GgufResident {
             &format!("Qwen3.8-27B dense hybrid Gated-DeltaNet/GQA decoder, served GPU-resident directly from a released checkpoint (no fp32 intermediate on disk), layer-sharded across as many cards as its real per-layer bytes need. {modality} Continuous batching of up to max_batch sequences per dispatch."),
             // The engine scores a continuation teacher-forced (`Qwen35GgufEngine::score_continuation`), which both a
             // reply's `policy_trace` and the `score` action are; the instance answers `score` through the scheduler.
-            vec![generate, llmserve::score_spec()],
+            llmserve::with_token_count(vec![generate, llmserve::score_spec()]),
         )
         .with_max_context_tokens(self.cap as u64)
     }

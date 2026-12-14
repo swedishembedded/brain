@@ -28,9 +28,11 @@ pub mod adapter_release;
 pub mod image_frontend;
 pub mod version_retention;
 pub mod weight_versions;
+mod count;
 mod resident;
 mod routing;
 mod score;
+pub use count::{count_tokens_batch, with_token_count, COUNT_TOKENS_ACTION};
 pub use resident::{frontend_params, generate_spec};
 pub use routing::request_prefix_chain;
 pub use score::{score_batch_scheduled, score_spec, MAX_ANSWERS_PER_CALL, MAX_ANSWERS_PER_RECORD, MAX_SCORE_RECORDS, SCORE_ACTION};
@@ -1192,6 +1194,9 @@ impl<D: PagedDecoder + Send, F: Frontend + Send> Instance for ScheduledInstance<
         if action == SCORE_ACTION {
             return score_batch_scheduled(&mut self.sched, &self.front, invs);
         }
+        if action == COUNT_TOKENS_ACTION {
+            return count_tokens_batch(&self.front, invs);
+        }
         let started = std::time::Instant::now();
         let results = run_batch_scheduled(&mut self.sched, &self.front, invs, progress);
         let tokens = results.iter().filter_map(|r| r.as_ref().ok()).filter_map(|o| o.outputs.get("completion_tokens").and_then(|v| v.as_u64())).sum::<u64>() as usize;
@@ -1200,8 +1205,8 @@ impl<D: PagedDecoder + Send, F: Frontend + Send> Instance for ScheduledInstance<
     }
 
     fn run_open(&mut self, action: &str, invs: &[Invocation], progress: &mut dyn FnMut(usize, Progress), feed: &mut dyn JobFeed) -> bool {
-        // A scoring group is closed: it is answered by `run_batch`.
-        if action == SCORE_ACTION {
+        // A scoring or counting group is closed: it is answered by `run_batch`.
+        if action == SCORE_ACTION || action == COUNT_TOKENS_ACTION {
             return false;
         }
         let started = std::time::Instant::now();

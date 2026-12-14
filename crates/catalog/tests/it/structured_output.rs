@@ -36,17 +36,17 @@ fn byte_tokenizer() -> QwenBpe {
     QwenBpe::from_file(path.as_str()).unwrap()
 }
 
-fn front() -> TextFrontend {
+pub(crate) fn front() -> TextFrontend {
     TextFrontend::new(byte_tokenizer(), vec![EOS], "test", std::sync::Arc::new(|tok: &QwenBpe, inv: &Invocation| qwen3::chat::parse_request(tok, inv)))
 }
 
-fn scheduler(max_running: usize) -> Scheduler<Engine> {
+pub(crate) fn scheduler(max_running: usize) -> Scheduler<Engine> {
     let cfg = Qwen35Config { vocab: 260, ..Qwen35Config::tiny() };
     let weights = qwen35::init::init_weights(&cfg, 11);
     Scheduler::new(Engine::from_map_on(&gpu_core::Gpu::new_cpu(qwen35::model::pipelines()), cfg, &weights, 1536, 8), max_running)
 }
 
-fn inv(prompt: &str, max_new: i64, temp: f64, seed: i64) -> Invocation {
+pub(crate) fn inv(prompt: &str, max_new: i64, temp: f64, seed: i64) -> Invocation {
     Invocation::new().set("prompt", json!(prompt)).set("chat", json!(false)).set("max_new", json!(max_new)).set("temp", json!(temp)).set("top_k", json!(0)).set("seed", json!(seed))
 }
 

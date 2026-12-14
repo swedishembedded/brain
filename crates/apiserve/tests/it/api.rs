@@ -49,6 +49,16 @@ impl Instance for Never {
 
 /// A chat model: streaming `generate(prompt) -> Text`.
 fn chat_manifest() -> Manifest {
+    let mut manifest = chat_manifest_without_count();
+    let mut count = manifest.actions[0].clone();
+    count.name = "count_tokens".to_string();
+    count.streaming = false;
+    manifest.actions.push(count);
+    manifest
+}
+
+/// [`chat_manifest`] without its `count_tokens` action: a chat model that cannot count a request's tokens.
+fn chat_manifest_without_count() -> Manifest {
     Manifest::new(
         "brain-chat",
         "a chat model",
@@ -59,6 +69,9 @@ fn chat_manifest() -> Manifest {
             .output(BlobSpec::new("text", Media::Text, "generated text")))],
     )
 }
+
+/// What [`FakeChat`]'s `count_tokens` answers for any request.
+const FAKE_COUNT: i64 = 17;
 
 /// An embed-only model: `embed(text) -> embedding bytes`.
 fn embed_manifest() -> Manifest {
@@ -129,7 +142,10 @@ impl ResidentModel for FakeChat {
     }
 }
 impl Instance for FakeChatInst {
-    fn run(&mut self, _a: &str, _i: &Invocation, progress: &mut dyn FnMut(Progress)) -> ActionResult {
+    fn run(&mut self, action: &str, _i: &Invocation, progress: &mut dyn FnMut(Progress)) -> ActionResult {
+        if action == "count_tokens" {
+            return Ok(Outcome::new().set("prompt_tokens", json!(FAKE_COUNT)));
+        }
         for (i, piece) in ["Hello", " world"].iter().enumerate() {
             progress(Progress::step(i as u32, 2, "phase")); // coarse step: ignored by SSE
             progress(Progress::token(i as u32, 2, *piece));
@@ -1383,15 +1399,26 @@ async fn openrouter_chat_nonstream_validates_and_has_native_finish_reason() {
     assert_eq!(v["choices"][0]["native_finish_reason"], "stop"); // mirrors finish_reason
 }
 
+/// `count_tokens` answers the model's own count of the request (its `count_tokens` action: tokenizer after chat
+/// template), never a character estimate; a chat model that does not count is refused rather than guessed at.
 #[tokio::test]
-async fn anthropic_count_tokens_returns_input_tokens_approximation() {
+async fn anthropic_count_tokens_is_the_models_own_count() {
     let (app, key) = chat_app(Provider::Anthropic);
-    // 40 chars of content -> heuristic ~ chars/4.
-    let body = json!({"model": "brain-chat", "messages": [{"role": "user", "content": "0123456789012345678901234567890123456789"}]});
+    // 40 characters: a characters/4 estimate would say 10; the fake model counts FAKE_COUNT.
+    let body = json!({"model": "brain-chat", "system": "be brief", "messages": [{"role": "user", "content": "0123456789012345678901234567890123456789"}]});
     let (st, v) = post_json(&app, Provider::Anthropic, &key, "/v1/messages/count_tokens", &body).await;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::OK, "{v}");
     assert_valid("anthropic.json", "BetaCountMessageTokensResponse", &v);
-    assert!(v["input_tokens"].as_i64().unwrap() > 0, "approx count must be positive: {v}");
+    assert_eq!(v["input_tokens"], json!(FAKE_COUNT), "{v}");
+
+    let mut models: Vec<Arc<dyn ResidentModel>> = vec![Arc::new(Carded(chat_manifest_without_count()))];
+    models.push(Arc::new(Carded(embed_manifest())));
+    let mut budgets = Budgets::new();
+    budgets.set(Device::Cpu, 8 << 30, 0);
+    let app = router(AppState::new(Executor::start(models, budgets, Policy::default()), key.clone(), Provider::Anthropic));
+    let (st, v) = post_json(&app, Provider::Anthropic, &key, "/v1/messages/count_tokens", &body).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v["error"]["message"].as_str().unwrap_or_default().contains("count"), "{v}");
 }
 
 // -------------------------------------------------------------- chat: errors

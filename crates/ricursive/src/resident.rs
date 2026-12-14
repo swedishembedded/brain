@@ -295,7 +295,7 @@ fn does_not_place(cfg: &RicursiveConfig, serve: &ServeConfig, tiers: &TierPolicy
 
 /// The catalog manifest of the in-process capability: static, safe to build with no weights on the machine.
 pub fn manifest() -> Manifest {
-    Manifest::new(MODEL, SUMMARY, vec![generate_action()])
+    Manifest::new(MODEL, SUMMARY, llmserve::with_token_count(vec![generate_action()]))
 }
 
 const SUMMARY: &str = "text generation (Ripple-65B hybrid sliding-window/global-NoPE decoder with value residual and gated attention; bf16 or NVFP4 weights, f32/bf16/int8/fp8 KV, latent sparse attention over the global layers, layers staged over the selected cards, continuous batching with prompt-prefix reuse)";
@@ -454,7 +454,7 @@ impl RicursiveResident {
     /// manifest) declare it too.
     fn manifest_for(&self) -> Manifest {
         let generate = llmserve::with_sampling_defaults(generate_action(), &self.id, &self.sampling);
-        Manifest::new(&self.id, SUMMARY, vec![generate]).with_max_context_tokens(u64::from(self.max_seq_len())).with_architecture(CARD_FAMILY)
+        Manifest::new(&self.id, SUMMARY, llmserve::with_token_count(vec![generate])).with_max_context_tokens(u64::from(self.max_seq_len())).with_architecture(CARD_FAMILY)
     }
 
     /// The scheduler and front end over an engine opened on `plan`, in the process's current device scope.

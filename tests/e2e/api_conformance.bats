@@ -543,12 +543,18 @@ get_url() {
 
 # ----------------------------------------------------- anthropic count_tokens
 
-@test "anthropic /v1/messages/count_tokens: 200, {input_tokens} > 0" {
-  post_json anthropic /v1/messages/count_tokens \
-    '{"model":"brain/mock","messages":[{"role":"user","content":"count these tokens please"}]}'
+@test "anthropic /v1/messages/count_tokens: the model's own count, equal to the reply's input_tokens" {
+  local ask='"model":"brain/mock","messages":[{"role":"user","content":"count these five tokens please"}]'
+  post_json anthropic /v1/messages/count_tokens "{$ask}"
   [ "$STATUS" -eq 200 ]
-  [ "$(jq -r '.input_tokens' "$RESP")" -gt 0 ]
   validate anthropic.json BetaCountMessageTokensResponse "$RESP"
+  local counted
+  counted=$(jq -r '.input_tokens' "$RESP")
+  # The mock counts the last user turn's words; a characters/4 estimate would say 7.
+  [ "$counted" -eq 5 ]
+  post_json anthropic /v1/messages "{$ask,\"max_tokens\":8}"
+  [ "$STATUS" -eq 200 ]
+  [ "$(jq -r '.usage.input_tokens' "$RESP")" -eq "$counted" ]
 }
 
 # --------------------------------------------------------------- auth / errors

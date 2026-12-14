@@ -807,12 +807,15 @@ impl<D: PagedDecoder + BankedEngine + Send, F: Frontend + Send> Instance for Ada
         if action == crate::SCORE_ACTION {
             return crate::score_batch_scheduled(&mut self.sched, &AdaptedFrontend { front: &self.front, adapters: &self.adapters }, invs);
         }
+        if action == crate::COUNT_TOKENS_ACTION {
+            return crate::count_tokens_batch(&AdaptedFrontend { front: &self.front, adapters: &self.adapters }, invs);
+        }
         run_batch_scheduled(&mut self.sched, &AdaptedFrontend { front: &self.front, adapters: &self.adapters }, invs, progress)
     }
 
     fn run_open(&mut self, action: &str, invs: &[Invocation], progress: &mut dyn FnMut(usize, Progress), feed: &mut dyn residency::JobFeed) -> bool {
-        // A scoring group is closed: it is answered by `run_batch`.
-        if action == crate::SCORE_ACTION {
+        // A scoring or counting group is closed: it is answered by `run_batch`.
+        if action == crate::SCORE_ACTION || action == crate::COUNT_TOKENS_ACTION {
             return false;
         }
         self.adapters.sync(self.sched.decoder_mut());

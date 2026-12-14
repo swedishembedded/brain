@@ -15,6 +15,8 @@
 //!   [`apiserve`'s `bridge::read_outcome`]. Optional `image`/`audio` input blobs
 //!   are echoed as a deterministic descriptor (see `media_suffix`), so the
 //!   multimodal request plumbing of all three transports is testable weight-free.
+//! * **`count_tokens`**: the `prompt_tokens` the same `generate` request reports (the mock's "tokenizer" counts the
+//!   last user turn's words), without generating.
 //! * **`embed`**: takes `text` as a param OR as an input blob (the fd-in/fd-out
 //!   embedding contract every real embedding model — `lfm` — uses), returns
 //!   `outputs.mean` (a fixed dim-8 `Vec<f32>` derived from the input) plus
@@ -135,7 +137,7 @@ impl ResidentModel for MockResident {
         Manifest::new(
             MODEL,
             "deterministic mock model (chat + embeddings + image + forecast)",
-            vec![Self::generate_spec(), Self::embed_spec(), Self::text2image_spec(), Self::forecast_spec()],
+            llmserve::with_token_count(vec![Self::generate_spec(), Self::embed_spec(), Self::text2image_spec(), Self::forecast_spec()]),
         )
     }
     fn instance_key(&self, _action: &str, _inv: &Invocation) -> InstanceKey {
@@ -204,6 +206,7 @@ impl Instance for MockInstance {
         inv.cancel.check()?;
         match action {
             "generate" => generate(inv, self.delay_ms, progress),
+            llmserve::COUNT_TOKENS_ACTION => Ok(Outcome::new().set("prompt_tokens", json!(mock_prompt_tokens(&last_user_text(inv))))),
             "embed" => embed(inv),
             "text2image" => text2image(inv, self.delay_ms, progress),
             "forecast" => forecast(inv),
@@ -276,7 +279,7 @@ fn generate_tool_call(user: &str, progress: &mut dyn FnMut(Progress)) -> ActionR
     }
 
     Ok(Outcome::new()
-        .set("prompt_tokens", json!(user.split_whitespace().count().max(1) as i64))
+        .set("prompt_tokens", json!(mock_prompt_tokens(user)))
         .set("completion_tokens", json!(n as i64))
         .set("finish_reason", json!("tool_calls"))
         .set("reasoning_content", json!(MOCK_TOOL_CALL_REASONING))
@@ -349,6 +352,11 @@ fn parse_stop(inv: &Invocation) -> Vec<String> {
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()))
         .unwrap_or_default()
+}
+
+/// The mock's prompt length: the last user turn's words, at least one.
+fn mock_prompt_tokens(user: &str) -> i64 {
+    user.split_whitespace().count().max(1) as i64
 }
 
 /// Deterministic chat generation: echo the last user turn as `"You said: <text>"`
@@ -424,9 +432,8 @@ fn generate(inv: &Invocation, delay: u64, progress: &mut dyn FnMut(Progress)) ->
         progress(Progress::token(i as u32, total, piece.clone()));
         emitted += 1;
     }
-    let prompt_tokens = user.split_whitespace().count().max(1) as i64;
     Ok(Outcome::new()
-        .set("prompt_tokens", json!(prompt_tokens))
+        .set("prompt_tokens", json!(mock_prompt_tokens(&user)))
         .set("completion_tokens", json!(emitted))
         .set("finish_reason", json!(if cancelled { capability::failure::CANCELLED } else { finish }))
         .blob("text", Blob::new(Media::Text, text.into_bytes())))
