@@ -4561,7 +4561,7 @@ impl ResidentModel for Qwen35GgufResident {
         // Its requests go through the shared text front end, which reads these too.
         .params(llmserve::frontend_params())
         .output(BlobSpec::new("text", Media::Text, "the generated text"));
-        let generate = llmserve::with_token_capture(generate);
+        let generate = llmserve::with_answer_constraints(llmserve::with_token_capture(generate));
         let generate = llmserve::with_sampling_defaults(generate, MODEL, self.sampling_defaults());
         // A checkpoint with a vision tower reads images: the action declares them, so the API serves a request with one
         // and refuses it for a text-only checkpoint (whose manifest has no image input).

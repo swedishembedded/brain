@@ -39,8 +39,11 @@ pub const END_MESSAGE: &str = "<|end_message|>";
 /// Closes the reply: the token sampling stops on.
 pub const END_SAMPLING: &str = "<|content_model_end_sampling|>";
 const THINKING: &str = "<|content_thinking|>";
-const TEXT: [&str; 3] = ["<|content_text|>", "<|content_tool_error|>", "<|content_invoke_tool_text|>"];
-const TOOL_JSON: &str = "<|content_invoke_tool_json|>";
+/// Opens a text message: the answer a reader shows as content.
+pub const CONTENT_TEXT: &str = "<|content_text|>";
+const TEXT: [&str; 3] = [CONTENT_TEXT, "<|content_tool_error|>", "<|content_invoke_tool_text|>"];
+/// Opens a tool call written as a JSON object with a `name` and an `args` object.
+pub const TOOL_JSON: &str = "<|content_invoke_tool_json|>";
 
 /// What the scanner found, in generated order.
 #[derive(Clone, Debug, PartialEq)]

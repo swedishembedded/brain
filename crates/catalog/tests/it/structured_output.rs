@@ -23,12 +23,19 @@ use serde_json::{json, Value};
 /// The end-of-text id of the byte vocabulary below: the one token past the 256 bytes.
 const EOS: u32 = 256;
 
-/// Every byte as a token, plus an end-of-text token, so any answer the grammar allows is writable.
+/// Every byte as a token, plus an end-of-text token and the typed-message markers, so any answer the grammar allows is
+/// writable in either wire form.
 fn byte_tokenizer() -> QwenBpe {
+    use data::message_scan::{CONTENT_TEXT, END_MESSAGE, TOOL_JSON};
     let vocab: serde_json::Map<String, Value> = data::bpe::bytes_to_unicode().iter().enumerate().map(|(i, c)| (c.to_string(), json!(i))).collect();
     let tokenizer = json!({
         "model": {"vocab": vocab, "merges": []},
-        "added_tokens": [{"id": EOS, "content": "<|endoftext|>", "special": true}],
+        "added_tokens": [
+            {"id": EOS, "content": "<|endoftext|>", "special": true},
+            {"id": EOS + 1, "content": CONTENT_TEXT, "special": true},
+            {"id": EOS + 2, "content": END_MESSAGE, "special": true},
+            {"id": EOS + 3, "content": TOOL_JSON, "special": true},
+        ],
         "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false, "use_regex": true},
     });
     let path = brain_testutil::Scratch::file("structured-tok", ".json");
@@ -38,6 +45,16 @@ fn byte_tokenizer() -> QwenBpe {
 
 pub(crate) fn front() -> TextFrontend {
     TextFrontend::new(byte_tokenizer(), vec![EOS], "test", std::sync::Arc::new(|tok: &QwenBpe, inv: &Invocation| qwen3::chat::parse_request(tok, inv)))
+}
+
+/// A front end whose replies are read as typed messages (the wire form of a checkpoint whose template writes them).
+fn typed_front() -> TextFrontend {
+    TextFrontend::new(
+        byte_tokenizer(),
+        vec![EOS],
+        "test",
+        std::sync::Arc::new(|tok: &QwenBpe, inv: &Invocation| qwen3::chat::parse_request(tok, inv).map(|req| llmserve::ParsedRequest { flavor: data::qwen_chat::TemplateFlavor::TypedMessages, ..req })),
+    )
 }
 
 pub(crate) fn scheduler(max_running: usize) -> Scheduler<Engine> {
@@ -194,5 +211,62 @@ fn a_hostile_answer_format_is_refused_before_decoding() {
         let err = r.as_ref().expect_err(why);
         assert!(err.contains(why), "{why}: {err}");
         assert_eq!(capability::failure::classify(err).map(|(class, _)| class), Some(capability::failure::FailureClass::InvalidRequest), "{err}");
+    }
+}
+
+/// The weather tools the forced-call tests offer.
+fn weather_tools() -> Value {
+    json!([
+        {"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"city": {"enum": ["Paris", "Oslo"]}, "days": {"type": "integer"}}, "required": ["city"]}}},
+        {"type": "function", "function": {"name": "noop", "parameters": {"type": "object"}}}
+    ])
+}
+
+fn chat_call(seed: i64) -> Invocation {
+    Invocation::new()
+        .set("messages", json!(json!([{"role": "user", "content": "weather?"}]).to_string()))
+        .set("max_new", json!(300))
+        .set("temp", json!(1.0))
+        .set("top_k", json!(0))
+        .set("seed", json!(seed))
+        .set("enable_thinking", json!(false))
+        .set("return_raw", json!(true))
+}
+
+/// On a typed-message wire form the answer held to a schema is one text message: its content-kind token, the JSON,
+/// the message end, then the reply's stop (which the raw output spells); the content a reader takes from it validates.
+#[test]
+fn a_typed_message_answer_held_to_a_schema_is_one_valid_text_message() {
+    use data::message_scan::{CONTENT_TEXT, END_MESSAGE};
+    let front = typed_front();
+    let invs: Vec<Invocation> = (0..8).map(|seed| with_schema(chat_call(30 + seed), bounded_schema())).collect();
+    let results = run_batch_scheduled(&mut scheduler(8), &front, &invs, &mut |_, _| {});
+    for (i, r) in results.iter().enumerate() {
+        let outputs = &r.as_ref().expect("request succeeds").outputs;
+        let raw = outputs["raw_output"].as_str().unwrap_or_default();
+        let body = raw.strip_prefix(CONTENT_TEXT).and_then(|b| b.strip_suffix("<|endoftext|>")).and_then(|b| b.strip_suffix(END_MESSAGE)).unwrap_or_else(|| panic!("request {i}: not one text message: {raw:?}"));
+        assert_eq!(finish(r), "stop", "request {i}: {raw:?}");
+        let v: Value = serde_json::from_str(body).unwrap_or_else(|e| panic!("request {i}: {e}: {body}"));
+        validates(&v).unwrap_or_else(|why| panic!("request {i}: {why}: {body}"));
+        assert_eq!(text(r), body, "request {i}: the reader's content is the answer");
+    }
+}
+
+/// On a typed-message wire form a forced tool call is one tool-call message naming the function, its `args` of the
+/// function's schema.
+#[test]
+fn a_typed_message_forced_call_is_one_tool_call_message_with_valid_arguments() {
+    use data::message_scan::{END_MESSAGE, TOOL_JSON};
+    let front = typed_front();
+    for seed in 0..4 {
+        let call = chat_call(seed).set("tools", json!(weather_tools().to_string())).set("tool_choice", json!(json!({"type": "function", "function": {"name": "get_weather"}}).to_string()));
+        let r = &run_batch_scheduled(&mut scheduler(1), &front, &[call], &mut |_, _| {})[0];
+        let outputs = &r.as_ref().expect("request succeeds").outputs;
+        let raw = outputs["raw_output"].as_str().unwrap_or_default();
+        let body = raw.strip_prefix(TOOL_JSON).and_then(|b| b.strip_suffix("<|endoftext|>")).and_then(|b| b.strip_suffix(END_MESSAGE)).unwrap_or_else(|| panic!("not one tool-call message: {raw:?}"));
+        let call: Value = serde_json::from_str(body).unwrap_or_else(|e| panic!("{e}: {body}"));
+        assert_eq!(call["name"], json!("get_weather"), "{call}");
+        assert!(matches!(call["args"]["city"].as_str(), Some("Paris" | "Oslo")), "{call}");
+        assert_ne!(finish(r), "tool_choice_unmet", "{outputs:?}");
     }
 }

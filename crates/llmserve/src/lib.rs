@@ -253,9 +253,10 @@ pub fn with_answer_constraints(spec: ActionSpec) -> ActionSpec {
 }
 
 /// The format a request's answer is held to, when it asks for one: its `response_format`, or a forced tool call
-/// (`tool_choice` `required` or a named function) on a chat format whose calls are `<tool_call>` JSON. `stop` are the
-/// ids that end the sequence, allowed exactly once the answer is whole. A reply whose prompt opens a think block
-/// thinks freely first and answers in the format after the block closes. A request the format cannot hold to
+/// (`tool_choice` `required` or a named function) on a chat format whose calls are `<tool_call>` JSON or typed tool-call
+/// messages. `stop` are the ids that end the sequence, allowed exactly once the answer is whole. A reply whose prompt
+/// opens a think block thinks freely first and answers in the format after the block closes; a typed-message reply
+/// answers at once in one text (or tool-call) message, writing no reasoning message before it. A request the format cannot hold to
 /// (`ignore_eos`, stop strings, both a format and a forced call) is refused.
 pub fn answer_constraint(inv: &Invocation, req: &ParsedRequest, tok: &QwenBpe, stop: &[u32]) -> Result<Option<data::json_constraint::Constraint>, String> {
     use capability::failure::{tag, FailureClass};
@@ -272,6 +273,11 @@ pub fn answer_constraint(inv: &Invocation, req: &ParsedRequest, tok: &QwenBpe, s
     let grammar = match (format, call) {
         (None, None) => return Ok(None),
         (Some(_), Some(_)) => return Err(refuse("response_format and a forced tool_choice ask for two different answers; send one".to_string())),
+        // A typed-message reply is a run of messages: the answer is one text message.
+        (Some(g), None) if req.flavor == data::qwen_chat::TemplateFlavor::TypedMessages && !req.raw => {
+            use data::message_scan::{CONTENT_TEXT, END_MESSAGE};
+            g.enclosed(marker(tok, CONTENT_TEXT), marker(tok, END_MESSAGE)).map_err(refuse)?
+        }
         (Some(g), None) | (None, Some(g)) => g,
     };
     // A prompt that opens a think block is answered after it: the thought is free text up to its closing tag.
@@ -289,8 +295,9 @@ pub fn answer_constraint(inv: &Invocation, req: &ParsedRequest, tok: &QwenBpe, s
     Ok(Some(data::json_constraint::Constraint::new(tok.constraint_vocab(), grammar.into_shared(), stop.to_vec())))
 }
 
-/// The grammar of the one tool call `tool_choice` forces, on a chat format that writes calls as `<tool_call>` JSON:
-/// `<tool_call>\n{"name": <the function>, "arguments": <its parameters>}\n</tool_call>`. A named function's (or the
+/// The grammar of the one tool call `tool_choice` forces, on a chat format that writes calls as `<tool_call>` JSON
+/// (`<tool_call>\n{"name": <the function>, "arguments": <its parameters>}\n</tool_call>`) or as a typed tool-call
+/// message (`<|content_invoke_tool_json|>{"name": <the function>, "args": <its parameters>}<|end_message|>`). A named function's (or the
 /// only tool's) arguments follow its `parameters` schema where that schema is in the subset a format compiles from,
 /// otherwise any JSON object; `required` over several tools names one of them with any object. `None` when nothing is
 /// forced, or the format writes calls another way (the forced call is then checked after generation).
@@ -298,7 +305,7 @@ fn forced_call(inv: &Invocation, req: &ParsedRequest, tok: &QwenBpe) -> Result<O
     use data::json_constraint::{Frame, Grammar};
     use data::qwen_chat::TemplateFlavor;
     use qwen3::chat::ToolChoice;
-    if !matches!(req.flavor, TemplateFlavor::Qwen3 | TemplateFlavor::JsonFramed) || req.raw {
+    if !matches!(req.flavor, TemplateFlavor::Qwen3 | TemplateFlavor::JsonFramed | TemplateFlavor::TypedMessages) || req.raw {
         return Ok(None);
     }
     let tools: Vec<serde_json::Value> = qwen3::chat::parse_tools(inv.get_str("tools").as_deref())?.iter().filter_map(|t| serde_json::from_str(t).ok()).collect();
@@ -318,12 +325,23 @@ fn forced_call(inv: &Invocation, req: &ParsedRequest, tok: &QwenBpe) -> Result<O
         [one] => function(one).get("parameters").cloned().filter(|schema| Grammar::framed(vec![Frame::Schema(schema.clone(), "parameters".into())]).is_ok()).unwrap_or(any_object),
         _ => any_object,
     };
-    let tag = |text: &str| match tok.special_id(text) {
-        Some(id) => Frame::Special(id),
-        None => Frame::Bytes(text.as_bytes().to_vec()),
+    let call = |arguments_key: &str| Frame::Object(vec![("name".into(), serde_json::json!({"enum": names})), (arguments_key.into(), arguments.clone())]);
+    let frame = if req.flavor == TemplateFlavor::TypedMessages {
+        // One tool-call message: `{"name": ..., "args": ...}` between its content-kind token and the message end.
+        vec![marker(tok, data::message_scan::TOOL_JSON), call("args"), marker(tok, data::message_scan::END_MESSAGE)]
+    } else {
+        vec![marker(tok, "<tool_call>"), Frame::Bytes(b"\n".to_vec()), call("arguments"), Frame::Bytes(b"\n".to_vec()), marker(tok, "</tool_call>")]
     };
-    let frame = vec![tag("<tool_call>"), Frame::Bytes(b"\n".to_vec()), Frame::Object(vec![("name".into(), serde_json::json!({"enum": names})), ("arguments".into(), arguments)]), Frame::Bytes(b"\n".to_vec()), tag("</tool_call>")];
     Grammar::framed(frame).map(Some)
+}
+
+/// A marker of a reply's wire form as the answer grammar writes it: the vocabulary's special token when it holds the
+/// marker as one, its bytes otherwise.
+fn marker(tok: &QwenBpe, text: &str) -> data::json_constraint::Frame {
+    match tok.special_id(text) {
+        Some(id) => data::json_constraint::Frame::Special(id),
+        None => data::json_constraint::Frame::Bytes(text.as_bytes().to_vec()),
+    }
 }
 
 /// The most tokens per generated position a policy trace may carry ([`with_token_capture`]'s

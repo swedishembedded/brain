@@ -880,6 +880,20 @@ impl Grammar {
         Arc::new(self)
     }
 
+    /// The same answer between `open` and `close`, each literal bytes or a special token: a reply format that wraps its
+    /// answer in markers (a typed-message text block). A schema or object frame is refused: only the answer is a value.
+    pub fn enclosed(mut self, open: Frame, close: Frame) -> Result<Grammar, String> {
+        let marker = |frame: Frame| match frame {
+            Frame::Bytes(b) => Ok(Item::Bytes(b)),
+            Frame::Special(id) => Ok(Item::Special(id)),
+            Frame::Schema(..) | Frame::Object(_) => Err("an answer is enclosed by literal bytes or special tokens only".to_string()),
+        };
+        let answer = self.root;
+        let seq = vec![marker(open)?, Item::Value(answer), marker(close)?];
+        self.root = self.push(Node::Seq(seq));
+        Ok(self)
+    }
+
     /// The same answer after free text that ends with special token `until`: a reply that thinks first (its prompt
     /// opened a think block, closed by `until`) and then answers in the format.
     pub fn after_free_text(mut self, until: u32) -> Grammar {
@@ -1216,6 +1230,18 @@ mod tests {
         assert_eq!(allowed_ids(&mut c), [SPECIAL], "and closes with it");
         c.accept(SPECIAL);
         assert_eq!(allowed_ids(&mut c), [STOP]);
+
+        // An answer enclosed in markers: the opening special token, the answer, the closing bytes, then the stop.
+        let enclosed = schema(json!({"enum": [1, 2]})).as_ref().clone().enclosed(Frame::Special(SPECIAL), Frame::Bytes(b"!".to_vec())).unwrap().into_shared();
+        let mut c = toy(enclosed);
+        assert_eq!(allowed_ids(&mut c), [SPECIAL], "the answer is entered through its opening marker");
+        c.accept(SPECIAL);
+        assert!(!allowed_ids(&mut c).contains(&STOP), "an empty answer is not whole");
+        c.accept(b'2' as u32);
+        assert_eq!(allowed_ids(&mut c), [b'!' as u32], "the closing marker follows the answer");
+        c.accept(b'!' as u32);
+        assert_eq!(allowed_ids(&mut c), [STOP]);
+        assert!(Grammar::compile(&json!({"type": "json_object"})).unwrap().unwrap().enclosed(Frame::Object(vec![]), Frame::Special(SPECIAL)).is_err(), "only markers enclose");
 
         // Thinking first: any text, then the closing token, then the answer.
         let thinking = Grammar::compile(&json!({"type": "json_object"})).unwrap().unwrap().after_free_text(SPECIAL).into_shared();

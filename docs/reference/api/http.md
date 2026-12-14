@@ -183,7 +183,7 @@ launches a local qwen3 Anthropic surface and points Claude Code at it.
   `stop_reason: "tool_use"`. `tool_choice` takes `auto`, `any`, `none` and
   `tool`; on the OpenAI dialects `auto`, `none`, `required` and a named
   function. On a model with `structured_output` whose chat format writes calls
-  as `<tool_call>` JSON (Qwen3), `required`, `any`, a named function and `tool`
+  as `<tool_call>` JSON (Qwen3) or as typed tool-call messages (Inkling 2), `required`, `any`, a named function and `tool`
   are held as the reply is decoded: it is exactly one call, to the named
   function (or one of the request's tools), with arguments of that function's
   `parameters` schema where the schema is in the structured-output subset (any
@@ -315,8 +315,11 @@ launches a local qwen3 Anthropic surface and points Claude Code at it.
   most 256 bytes each). Numbers have at most 16 integer, 16 fraction and 2
   exponent digits, and at most 8 whitespace characters stand between two
   tokens. A prompt that opens a think block is answered after it: the thought
-  is free, the answer follows the format. Refused with a format: `ignore_eos`,
-  `stop` strings, and a forced `tool_choice` beside it.
+  is free, the answer follows the format. A model whose replies are typed
+  messages (Inkling 2) answers in one text message holding the answer, with no
+  reasoning message before it. Refused with a format: `ignore_eos`,
+  `stop` strings, and a forced `tool_choice` beside it, which is held the same
+  way (see tool calls above).
 - **Anti-repetition sampling and the thinking budget.** For the text models that
   serve through the shared scheduler, a request may add (all off unless sent;
   a model without them refuses the field with 400 `unsupported_parameter`):
