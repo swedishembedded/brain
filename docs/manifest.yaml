@@ -257,6 +257,8 @@ navigation:
         path: examples/python/api/fim-completion.md
       - source: samples/python/api/openai-client/README.md
         path: examples/python/api/openai-client.md
+      - source: samples/python/api/structured-output/README.md
+        path: examples/python/api/structured-output.md
       - source: samples/python/asr/bench-streams/README.md
         path: examples/python/asr/bench-streams.md
       - source: samples/python/asr/transcribe-mic/README.md
