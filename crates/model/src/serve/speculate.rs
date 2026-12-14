@@ -853,7 +853,8 @@ impl<D: PagedDecoder> Scheduler<D> {
         // The request's logit processors read the tokens chosen earlier in the same
         // step, which a verify step scores in one pass: a step that carries a
         // sequence with one is the plain step.
-        if active.iter().any(|&i| self.running[i].sample.has_processors() || self.running[i].think.is_some_and(|t| t.watching())) {
+        // A constrained sequence's mask follows every token it draws, which a verify pass cannot.
+        if active.iter().any(|&i| self.running[i].sample.has_processors() || self.running[i].sample.constrained || self.running[i].think.is_some_and(|t| t.watching())) {
             return None;
         }
         let bucket = CostGate::bucket(active.len());

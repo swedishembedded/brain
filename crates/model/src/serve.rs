@@ -1025,6 +1025,40 @@ pub struct SampleParams {
     /// ([`RowDraw::support`], [`StepReport::completed_supports`]); `0` for none. A request whose draw cuts the row and
     /// asks for it takes single decode steps, and its top list ([`Self::trace_top`]) then comes from the same candidates.
     pub trace_support: usize,
+    /// The sequence's tokens are held to a [`TokenConstraint`] ([`Scheduler::submit_constrained`] sets it): each is
+    /// drawn on the host from its whole logits row with every token the constraint does not allow masked out, one
+    /// token a step (no decode window, no speculation). A decoder that cannot read its rows back refuses such a request.
+    pub constrained: bool,
+}
+
+/// What a sequence's next token may be: an answer format (a JSON schema, a forced tool call) a request holds its
+/// generation to. The scheduler asks it before every draw of the sequence and tells it every token drawn, so a reply
+/// that ends is one the format accepts.
+pub trait TokenConstraint: Send {
+    /// One entry per id of a logits row of `row_len`: whether the sequence may draw that token next. The stop tokens
+    /// are allowed exactly when the answer may end.
+    fn allowed(&mut self, row_len: usize) -> &[bool];
+    /// The sequence drew `token`.
+    fn accept(&mut self, token: u32);
+}
+
+impl TokenConstraint for data::json_constraint::Constraint {
+    fn allowed(&mut self, row_len: usize) -> &[bool] {
+        data::json_constraint::Constraint::allowed(self, row_len)
+    }
+    fn accept(&mut self, token: u32) {
+        data::json_constraint::Constraint::accept(self, token)
+    }
+}
+
+/// Mask out of `row` every token `constraint` does not allow next.
+fn mask_row(row: &mut [f32], constraint: &mut dyn TokenConstraint) {
+    let allowed = constraint.allowed(row.len());
+    for (logit, &ok) in row.iter_mut().zip(allowed) {
+        if !ok {
+            *logit = f32::NEG_INFINITY;
+        }
+    }
 }
 
 impl Default for SampleParams {
@@ -1035,7 +1069,7 @@ impl Default for SampleParams {
 
 impl SampleParams {
     pub fn greedy() -> SampleParams {
-        SampleParams { temp: 0.0, top_k: 0, top_p: 1.0, min_p: 0.0, presence_penalty: 0.0, frequency_penalty: 0.0, repetition_penalty: 1.0, dry: DryParams::off(), thinking: None, no_repeat: NoRepeatNgram::off(), trace_top: 0, trace_support: 0 }
+        SampleParams { temp: 0.0, top_k: 0, top_p: 1.0, min_p: 0.0, presence_penalty: 0.0, frequency_penalty: 0.0, repetition_penalty: 1.0, dry: DryParams::off(), thinking: None, no_repeat: NoRepeatNgram::off(), trace_top: 0, trace_support: 0, constrained: false }
     }
     pub fn is_greedy(&self) -> bool {
         self.temp <= 0.0
@@ -1044,7 +1078,7 @@ impl SampleParams {
     /// sampling with no top-k, nucleus or min-p cut, no logit processor and no thinking budget. A sampler that draws
     /// over the whole row then reports each token's log-probability under exactly that distribution.
     pub fn draws_from_whole_distribution(&self) -> bool {
-        !self.is_greedy() && self.top_k == 0 && (self.top_p <= 0.0 || self.top_p >= 1.0) && self.min_p <= 0.0 && !self.has_processors() && self.thinking.is_none()
+        !self.is_greedy() && self.top_k == 0 && (self.top_p <= 0.0 || self.top_p >= 1.0) && self.min_p <= 0.0 && !self.has_processors() && self.thinking.is_none() && !self.constrained
     }
     /// Whether any logit processor (penalty or DRY) is asked for. Off by
     /// default; a request that asks for none samples exactly as it always did.
@@ -1062,7 +1096,7 @@ impl SampleParams {
     /// is not here: it bans a known handful of tokens, so a step asks for just
     /// that many extra candidates only when the history bans one.
     pub fn needs_candidates(&self) -> bool {
-        !self.is_greedy() || self.has_penalties()
+        !self.is_greedy() || self.has_penalties() || self.constrained
     }
     /// Whether a candidate list of `capacity` tokens cannot answer this request exactly, so a decoder that can
     /// read its whole logits row back should be sampled from that row: a processor moves tokens from
@@ -1070,13 +1104,13 @@ impl SampleParams {
     /// `capacity`) is over a distribution the list truncates, which `top_p` and `min_p` make visible and a plain
     /// temperature draw makes slightly wrong too. A greedy request without a penalty is the list's first entry.
     pub fn needs_full_row(&self, capacity: usize) -> bool {
-        self.has_penalties() || (!self.is_greedy() && !(self.top_k > 0 && self.top_k <= capacity))
+        self.has_penalties() || self.constrained || (!self.is_greedy() && !(self.top_k > 0 && self.top_k <= capacity))
     }
     /// Whether a draw over a logits row needs nothing but the row and a keyed noise source ([`RowDraw`]): real
     /// sampling with no logit processor, so the distribution is the softmax over the row's `top_k`, `top_p` and
     /// `min_p` survivors.
     pub fn row_drawable(&self) -> bool {
-        !self.is_greedy() && !self.has_processors()
+        !self.is_greedy() && !self.has_processors() && !self.constrained
     }
 }
 
@@ -1643,6 +1677,8 @@ const OLDEST_SHARE: usize = 8;
 /// A submitted request that has not been admitted yet.
 struct Waiting {
     id: u64,
+    /// What the request's tokens are held to ([`SampleParams::constrained`]).
+    constraint: Option<Box<dyn TokenConstraint>>,
     req: Request,
     /// The adapter the request runs under; `None` is the base model.
     adapter: Option<AdapterId>,
@@ -1741,6 +1777,7 @@ impl SeqClock {
 /// slot of the batch but does not decode yet.
 struct Prefilling {
     id: u64,
+    constraint: Option<Box<dyn TokenConstraint>>,
     prompt: Vec<u32>,
     /// Prompt tokens already in.
     done: usize,
@@ -1764,6 +1801,7 @@ struct Prefilling {
 /// A sequence the scheduler is actively decoding.
 struct Running {
     id: u64,
+    constraint: Option<Box<dyn TokenConstraint>>,
     table: BlockTable,
     /// Pinned in the decoder from admission until the sequence is dropped
     /// (finished, cancelled, or the scheduler torn down), preempted or not.
@@ -1892,6 +1930,9 @@ fn settle_drawn(running: &mut [Running], active: &[usize], drawn: Vec<Drawn>) ->
     if !on_host.is_empty() {
         backend_cpu::par::chunks_mut(&mut on_host, 1, |_, one| {
             let (r, row, out) = &mut one[0];
+            if let Some(c) = r.constraint.as_deref_mut() {
+                mask_row(row, c);
+            }
             let ctx = SampleContext { context: &r.context, prompt_len: r.context.len() - r.generated.len() };
             *out = sample_logits_row(row, r.sample, &ctx, &mut r.procs, &mut r.rng);
         });
@@ -1914,6 +1955,9 @@ fn settle_drawn(running: &mut [Running], active: &[usize], drawn: Vec<Drawn>) ->
 /// reached. A free function (not `Scheduler<D>::accept_token`) because it
 /// only ever touches `Running`, never `D`/`self`.
 fn accept_token(r: &mut Running, next: u32, logprob: f32) {
+    if let Some(c) = r.constraint.as_deref_mut() {
+        c.accept(next);
+    }
     // A token whose step did not report its whole-row figure leaves the sequence without a complete decode-time trace.
     let whole = r.next_whole.take();
     let top = r.next_top.take();
@@ -2153,7 +2197,18 @@ impl<D: PagedDecoder> Scheduler<D> {
     }
 
     fn enqueue(&mut self, req: Request, adapter: Option<AdapterId>, sample: SampleParams, seed: u64) -> u64 {
-        self.enqueue_embedded(req, None, adapter, sample, seed)
+        self.enqueue_embedded(req, None, adapter, sample, seed, None)
+    }
+
+    /// [`Self::submit_embedded_for`] with the request's tokens held to `constraint` ([`SampleParams::constrained`]):
+    /// each drawn on the host from its whole row among the tokens the constraint allows. A decoder that cannot read
+    /// its rows back refuses it in the next report ([`RejectReason::InexactSampling`]).
+    pub fn submit_constrained(&mut self, req: Request, embeds: Option<PromptEmbeds>, adapter: Option<AdapterId>, sample: SampleParams, seed: u64, constraint: Box<dyn TokenConstraint>) -> u64 {
+        if let Some(refused) = embeds.as_ref().and_then(|e| self.refuse_embeds(&req, e)) {
+            return refused;
+        }
+        let sample = SampleParams { constrained: true, ..sample };
+        self.enqueue_embedded(req, embeds.map(std::sync::Arc::new), adapter, sample, seed, Some(constraint))
     }
 
     /// [`Self::submit_sampled`] for a prompt some of whose positions are
@@ -2170,16 +2225,22 @@ impl<D: PagedDecoder> Scheduler<D> {
     /// adapter's deltas apply to the decoder's linear layers whatever the input rows are, and the prompt's cached
     /// K/V lives in the adapter's namespace, never the base's.
     pub fn submit_embedded_for(&mut self, req: Request, embeds: PromptEmbeds, adapter: Option<AdapterId>, sample: SampleParams, seed: u64) -> u64 {
-        if let Some(why) = embeds.refusal(req.prompt.len(), self.dec.embed_width()) {
-            let id = self.next_id;
-            self.next_id += 1;
-            self.pending_rejects.push((id, RejectReason::InvalidEmbeds { why }));
-            return id;
+        if let Some(refused) = self.refuse_embeds(&req, &embeds) {
+            return refused;
         }
-        self.enqueue_embedded(req, Some(std::sync::Arc::new(embeds)), adapter, sample, seed)
+        self.enqueue_embedded(req, Some(std::sync::Arc::new(embeds)), adapter, sample, seed, None)
     }
 
-    fn enqueue_embedded(&mut self, req: Request, embeds: Option<std::sync::Arc<PromptEmbeds>>, adapter: Option<AdapterId>, sample: SampleParams, seed: u64) -> u64 {
+    /// The id of `req` refused for embedding rows that do not fit it or the decoder, reported in the next report.
+    fn refuse_embeds(&mut self, req: &Request, embeds: &PromptEmbeds) -> Option<u64> {
+        let why = embeds.refusal(req.prompt.len(), self.dec.embed_width())?;
+        let id = self.next_id;
+        self.next_id += 1;
+        self.pending_rejects.push((id, RejectReason::InvalidEmbeds { why }));
+        Some(id)
+    }
+
+    fn enqueue_embedded(&mut self, req: Request, embeds: Option<std::sync::Arc<PromptEmbeds>>, adapter: Option<AdapterId>, sample: SampleParams, seed: u64, constraint: Option<Box<dyn TokenConstraint>>) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         let state = QueueState {
@@ -2197,7 +2258,7 @@ impl<D: PagedDecoder> Scheduler<D> {
             return id;
         }
         let bad_token = self.invalid_token(&req.prompt);
-        self.waiting.push_back(Waiting { id, req, adapter, sample, seed, resume: None, embeds, bad_token });
+        self.waiting.push_back(Waiting { id, constraint, req, adapter, sample, seed, resume: None, embeds, bad_token });
         self.clocks.insert(id, SeqClock { submitted: (self.clock)(), started: None, first_token: None, compute_s: 0.0 });
         id
     }
@@ -2881,7 +2942,7 @@ impl<D: PagedDecoder> Scheduler<D> {
             self.unpin(p.adapter);
         }
         let req = Request { prompt: p.prompt, max_new: p.max_new, stop: p.stop };
-        self.waiting.push_front(Waiting { id: p.id, req, adapter: p.adapter, sample: p.sample, seed: p.seed, resume: p.resume, embeds: p.embeds, bad_token: None });
+        self.waiting.push_front(Waiting { id: p.id, constraint: p.constraint, req, adapter: p.adapter, sample: p.sample, seed: p.seed, resume: p.resume, embeds: p.embeds, bad_token: None });
     }
 
     /// Preempt a decoding sequence by recompute (see [`Self::ensure_decode_room`]):
@@ -2892,11 +2953,11 @@ impl<D: PagedDecoder> Scheduler<D> {
     fn requeue_for_recompute(&mut self, mut r: Running) {
         self.dec.release_table(&mut r.table);
         let routing = r.table.take_routing_log();
-        let Running { id, adapter, generated, logprobs, whole, tops, supports, max_new, stop, next_input, mut context, spec, sample, seed, rng, think, embeds, cached_tokens, .. } = r;
+        let Running { id, constraint, adapter, generated, logprobs, whole, tops, supports, max_new, stop, next_input, mut context, spec, sample, seed, rng, think, embeds, cached_tokens, .. } = r;
         let uncached = context.pop();
         debug_assert_eq!(uncached, Some(next_input), "the newest token is the one with no cache entry yet");
         let req = Request { prompt: context, max_new, stop };
-        self.waiting.push_front(Waiting { id, req, adapter, sample, seed, resume: Some(Resume { generated, logprobs, whole, tops, supports, next_input, spec, rng, think, cached_tokens, routing }), embeds, bad_token: None });
+        self.waiting.push_front(Waiting { id, constraint, req, adapter, sample, seed, resume: Some(Resume { generated, logprobs, whole, tops, supports, next_input, spec, rng, think, cached_tokens, routing }), embeds, bad_token: None });
     }
 
     /// Index of the first waiting request that can be admitted this
@@ -3072,13 +3133,13 @@ impl<D: PagedDecoder> Scheduler<D> {
     /// A fully prefilled request becomes a running sequence: its first token is
     /// picked from the prefill's final hidden state.
     fn start_running(&mut self, p: Prefilling, hidden: Vec<f32>, first_candidates: Vec<(u32, f32)>, report: &mut StepReport) {
-        let Prefilling { id, prompt, max_new, stop, adapter, sample, seed, table, resume, embeds, .. } = p;
+        let Prefilling { id, mut constraint, prompt, max_new, stop, adapter, sample, seed, table, resume, embeds, .. } = p;
         if let Some(Resume { generated, logprobs, whole, tops, supports, next_input, spec, rng, think, cached_tokens, .. }) = resume {
             // The cache is whole again; the token to decode next was chosen
             // before the preemption, so the prefill's own output is not used.
             let mut context = prompt;
             context.push(next_input);
-            self.running.push(Running { id, table, adapter, generated, logprobs, whole, stop_whole: None, next_whole: None, tops, stop_top: None, next_top: None, supports, stop_support: None, next_support: None, max_new, stop, next_input, context, spec, done: false, sample, think, procs: ProcessorState::default(), seed, rng, embeds, cached_tokens, stop_token: None, stop_logprob: None });
+            self.running.push(Running { id, constraint, table, adapter, generated, logprobs, whole, stop_whole: None, next_whole: None, tops, stop_top: None, next_top: None, supports, stop_support: None, next_support: None, max_new, stop, next_input, context, spec, done: false, sample, think, procs: ProcessorState::default(), seed, rng, embeds, cached_tokens, stop_token: None, stop_logprob: None });
             return;
         }
         let cached_tokens = table.cached_rows() as usize;
@@ -3121,6 +3182,9 @@ impl<D: PagedDecoder> Scheduler<D> {
                     (token, lp, Some(whole), None)
                 }
                 None => {
+                    if let Some(c) = constraint.as_deref_mut() {
+                        mask_row(&mut row, c);
+                    }
                     let (token, lp) = sample_logits_row(&mut row, sample, &SampleContext { context: &prompt, prompt_len: prompt.len() }, &mut ProcessorState::default(), &mut rng);
                     (token, lp, None, None)
                 }
@@ -3135,7 +3199,7 @@ impl<D: PagedDecoder> Scheduler<D> {
             };
             (token, lp, None, None)
         };
-        let mut r = Running { id, table, adapter, generated: Vec::new(), logprobs: Vec::new(), whole: Some(Vec::new()), stop_whole: None, next_whole: first_whole, tops: (sample.trace_top > 0).then(Vec::new), stop_top: None, next_top: first_top, supports: reports_support.then(|| Ok(Vec::new())), stop_support: None, next_support: first_support, max_new, stop, next_input: first, context: prompt, spec: speculate::SeqSpec::new(), done: false, sample, think, procs: ProcessorState::default(), seed, rng, embeds, cached_tokens, stop_token: None, stop_logprob: None };
+        let mut r = Running { id, constraint, table, adapter, generated: Vec::new(), logprobs: Vec::new(), whole: Some(Vec::new()), stop_whole: None, next_whole: first_whole, tops: (sample.trace_top > 0).then(Vec::new), stop_top: None, next_top: first_top, supports: reports_support.then(|| Ok(Vec::new())), stop_support: None, next_support: first_support, max_new, stop, next_input: first, context: prompt, spec: speculate::SeqSpec::new(), done: false, sample, think, procs: ProcessorState::default(), seed, rng, embeds, cached_tokens, stop_token: None, stop_logprob: None };
         accept_token(&mut r, first, first_logprob);
         self.throughput.decoded += 1;
         report.admitted.push(id);
@@ -3190,7 +3254,7 @@ impl<D: PagedDecoder> Scheduler<D> {
         if self.dec.free_blocks() < want {
             return false;
         }
-        let Waiting { id, req, adapter, sample, seed, mut resume, embeds, .. } = self.waiting.remove(pos).expect("admissible position");
+        let Waiting { id, constraint, req, adapter, sample, seed, mut resume, embeds, .. } = self.waiting.remove(pos).expect("admissible position");
         // Service starts here; a preempted request that comes back keeps its first start.
         let now = (self.clock)();
         self.started.entry(id).or_insert(now);
@@ -3212,7 +3276,7 @@ impl<D: PagedDecoder> Scheduler<D> {
             let earlier = resume.as_mut().and_then(|r| r.routing.take());
             table.begin_routing_log(earlier.unwrap_or_else(|| crate::routing::RoutingLog::new(calls)));
         }
-        self.prefilling.push_back(Prefilling { id, prompt: req.prompt, done: 0, adopted: cached, max_new: req.max_new, stop: req.stop, adapter, sample, seed, table, resume, embeds, shared_hint: None });
+        self.prefilling.push_back(Prefilling { id, constraint, prompt: req.prompt, done: 0, adopted: cached, max_new: req.max_new, stop: req.stop, adapter, sample, seed, table, resume, embeds, shared_hint: None });
         self.hint_for_waiting_sharers();
         true
     }
@@ -4116,6 +4180,7 @@ mod tests {
     fn running(stop: &[u32], max_new: usize) -> Running {
         Running {
             id: 0,
+            constraint: None,
             table: BlockTable::new(),
             adapter: None,
             generated: Vec::new(),
