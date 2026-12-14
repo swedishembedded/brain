@@ -386,9 +386,20 @@ per layer) are part of the model's footprint, so placement budgets them.
   once the file hashes to `digest` and binds to the served base; a manifest
   that fails any check keeps the previous adapter and prints why. Replace the
   manifest atomically; a release step in Rust does this with
-  `brain::AdapterManifest { adapter, digest }.write_atomically(path)`. At
+  `brain::AdapterManifest::new(adapter, digest).write_atomically(path)`. At
   startup a manifest that exists must verify; one that does not exist yet
-  offers the base alone until it is published.
+  offers the base alone until it is published. A release judged by an external
+  examination carries it in a version 2 manifest:
+  `{ "version": 2, "adapter": ..., "digest": ..., "evaluation": { "ref": "<the
+  examiner's identifier>", "digest": "sha256:<hex of its report>" } }`
+  (`AdapterManifest::new(..).with_evaluation(..)`). The server checks its form
+  (`ref` 1 to 2048 bytes with no control characters, a well-formed digest) and
+  reports it unchanged: on the adapter's `GET /v1/models` card as
+  `adapter.evaluation` and `card.certification.evaluation_ref`, and in every
+  reply's `brain.adapter`. A version 1 manifest (no `version`) reads as before;
+  a server older than version 2 refuses a version 2 manifest by its unknown
+  fields and keeps serving what it had, never a release without the reference
+  it was published with.
 - `--watch-adapters DIR` offers the highest-versioned
   `adapter-NNNNNN.safetensors` in `DIR` (the version, never the modification
   time). Files there are read once and checked to be Qwen3 LoRA adapters; they

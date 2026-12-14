@@ -53,7 +53,7 @@ pub mod supervised;
 pub use activate::on_device;
 /// Where a device build inside [`on_device`] lands (a caller that must not run on the CPU by accident checks it).
 pub use gpu_core::{build_target, BuildTarget};
-pub use adapter::{AdapterIdentity, PolicyLineage, WeightsIdentity};
+pub use adapter::{AdapterIdentity, EvaluationRef, PolicyLineage, WeightsIdentity};
 pub use devpool::DevicePool;
 pub use executor::{Executor, InFlightJob, Job};
 pub use manager::{BuildRecord, DeviceBudget, EvictionRecord, InstanceLife, InstancePlacement, LifeState, ResidencyManager, ResidencyReport};

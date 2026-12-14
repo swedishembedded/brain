@@ -157,7 +157,7 @@ impl WeightVersions {
             return Err(format!("{id} does not make a served version id: <vendor>/<repo>:<owner>:<name>:<tag>, as the server offers an adapter (got {versioned})"));
         }
         let lineage = provenance.map(|p| PolicyLineage { run: p.run, epoch: p.epoch, update: p.update, base_digest: p.base_digest, adapter_digest: digest.clone() });
-        let identity = AdapterIdentity { id: versioned.clone(), digest: digest.clone(), version, lineage };
+        let identity = AdapterIdentity { id: versioned.clone(), digest: digest.clone(), version, lineage, evaluation: None };
         let model = self.host.weights_model(Arc::clone(&snapshot), identity.clone()).map_err(|e| format!("serving {versioned}: {e}"))?;
         self.executor.register(model);
         lines.newest.insert(id.to_string(), (digest, version));

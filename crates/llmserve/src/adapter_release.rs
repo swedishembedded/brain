@@ -52,7 +52,7 @@ pub use brain_modelstore::adapter_manifest::AdapterManifest;
 use checkpoint::st::ModelCard;
 use model::adapter::bank::{AdapterServing, VerifiedAdapter};
 use model::adapter::file::DeviceAdapter;
-use residency::{AdapterIdentity, PolicyLineage};
+use residency::{AdapterIdentity, EvaluationRef, PolicyLineage};
 use std::sync::Arc;
 
 /// The largest adapter file read into memory. An adapter is megabytes (a
@@ -222,13 +222,16 @@ pub struct LoadedAdapter {
     /// The run-level identity of the weights, read from the card a training run wrote when it published them
     /// (`TrainingProvenance::run`); `None` for an adapter no run published.
     pub lineage: Option<PolicyLineage>,
+    /// The external examination its release manifest names (a version 2 manifest); `None` for a file served
+    /// without one.
+    pub evaluation: Option<EvaluationRef>,
 }
 
 impl LoadedAdapter {
     /// What the serving surface calls this release: id, digest and version,
     /// no path.
     pub fn identity(&self) -> AdapterIdentity {
-        AdapterIdentity { id: self.release.id.clone(), digest: self.release.digest.clone(), version: self.version, lineage: self.lineage.clone() }
+        AdapterIdentity { id: self.release.id.clone(), digest: self.release.digest.clone(), version: self.version, lineage: self.lineage.clone(), evaluation: self.evaluation.clone() }
     }
 
     /// The form the serving engine registers an adapter in
@@ -262,7 +265,7 @@ fn read_once(path: &Path, expect: Option<&ServedFamily>) -> Result<(LoadedAdapte
     check_family(path, &card, expect)?;
     let lineage = lineage_of(path, &card, &digest)?;
     let release = AdapterRelease { id: card.id.clone(), path: path.to_path_buf(), digest };
-    Ok((LoadedAdapter { family: card.family.clone(), release, adapter, version: 0, lineage }, card))
+    Ok((LoadedAdapter { family: card.family.clone(), release, adapter, version: 0, lineage, evaluation: None }, card))
 }
 
 /// The run-level identity a card records for the file whose digest is `digest`: the run, epoch and update of its
@@ -490,18 +493,16 @@ impl ManifestFollower {
     fn release_of(&self, bytes: &[u8]) -> Result<LoadedAdapter, String> {
         let shown = self.path.display();
         let manifest: AdapterManifest = serde_json::from_slice(bytes).map_err(|e| format!("manifest {shown}: {e}"))?;
-        let hex = manifest.digest.strip_prefix("sha256:").unwrap_or_default();
-        if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-            return Err(format!("manifest {shown}: digest {:?} is not sha256:<64 lowercase hex digits>", manifest.digest));
-        }
+        manifest.validate().map_err(|why| format!("manifest {shown}: {why}"))?;
         // A relative adapter path is relative to the manifest, so a release
         // directory can be moved as a whole.
         let named = manifest.adapter.clone();
         let adapter = if named.is_relative() { self.path.parent().unwrap_or_else(|| Path::new(".")).join(named) } else { named };
-        let loaded = verify_adapter(&adapter, &self.base).map_err(|e| format!("manifest {shown}: {e}"))?;
+        let mut loaded = verify_adapter(&adapter, &self.base).map_err(|e| format!("manifest {shown}: {e}"))?;
         if loaded.release.digest != manifest.digest {
             return Err(format!("manifest {shown}: names {} as {}, but that file is {}", adapter.display(), manifest.digest, loaded.release.digest));
         }
+        loaded.evaluation = manifest.evaluation.map(|e| EvaluationRef { reference: e.reference, digest: e.digest });
         Ok(loaded)
     }
 }
@@ -689,10 +690,10 @@ mod tests {
         let manifest = dir.join("release.json");
         let mut follower = ManifestFollower::new(&manifest, ServedBase::new(&base, None));
 
-        AdapterManifest { adapter: adapter.clone(), digest: format!("sha256:{}", "0".repeat(64)) }.write_atomically(&manifest).unwrap();
+        AdapterManifest::new(adapter.clone(), format!("sha256:{}", "0".repeat(64))).write_atomically(&manifest).unwrap();
         assert!(rejected(follower.poll()).contains(&digest(&adapter)));
 
-        AdapterManifest { adapter: adapter.clone(), digest: digest(&adapter) }.write_atomically(&manifest).unwrap();
+        AdapterManifest::new(adapter.clone(), digest(&adapter)).write_atomically(&manifest).unwrap();
         assert_eq!(released(follower.poll()), AdapterRelease { id: "one".to_string(), path: adapter.clone(), digest: digest(&adapter) });
     }
 
@@ -725,5 +726,34 @@ mod tests {
         rejected(follower.poll());
         std::fs::write(&manifest, serde_json::json!({"adapter": adapter, "digest": digest(&adapter)}).to_string()).unwrap();
         assert!(matches!(follower.poll(), ManifestPoll::Unchanged), "a new manifest naming the release already served is not a new release");
+    }
+
+    /// A version 2 manifest's evaluation travels with its release into the identity every surface reports; a
+    /// malformed one rejects the manifest, and a release step cannot publish one.
+    #[test]
+    fn a_release_names_the_examination_its_manifest_carries() {
+        use brain_modelstore::adapter_manifest::ReleaseEvaluation;
+        let dir = tmp("evaluated-manifest");
+        let base = dir.join("base.safetensors");
+        write_base(&base, 1.0);
+        let adapter = dir.join("adapter-1.safetensors");
+        write_adapter(&adapter, "one", "local/base", Some(digest(&base)), 0.5);
+        let manifest = dir.join("release.json");
+        let mut follower = ManifestFollower::new(&manifest, ServedBase::new(&base, None));
+        let report = format!("sha256:{}", "e".repeat(64));
+
+        let evaluation = ReleaseEvaluation { reference: "exam:support-desk:2026-12-14".to_string(), digest: report.clone() };
+        AdapterManifest::new(adapter.clone(), digest(&adapter)).with_evaluation(evaluation).write_atomically(&manifest).unwrap();
+        let ManifestPoll::Release(loaded) = follower.poll() else { panic!("an evaluated release is served") };
+        let identity = loaded.identity().to_json();
+        assert_eq!(identity["evaluation"], serde_json::json!({"ref": "exam:support-desk:2026-12-14", "digest": report}), "{identity}");
+        assert_eq!(AdapterIdentity::from_json(&identity).unwrap(), loaded.identity(), "the reported form reads back");
+
+        let adapter_2 = dir.join("adapter-2.safetensors");
+        write_adapter(&adapter_2, "two", "local/base", Some(digest(&base)), 0.25);
+        let bad = serde_json::json!({"version": 2, "adapter": "adapter-2.safetensors", "digest": digest(&adapter_2), "evaluation": {"ref": "r", "digest": "sha256:short"}});
+        std::fs::write(&manifest, bad.to_string()).unwrap();
+        assert!(rejected(follower.poll()).contains("evaluation.digest"));
+        assert_eq!(load_adapter(&adapter).unwrap().identity().evaluation, None, "a file served without a manifest names no examination");
     }
 }

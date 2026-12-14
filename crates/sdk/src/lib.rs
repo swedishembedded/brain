@@ -427,10 +427,11 @@ mod vlm;
 
 pub use error::{Error, ForecastFailure};
 
-/// The release manifest `brain serve --adapter-manifest` follows. Re-exported,
-/// not reinvented: the SAME type the server reads, so a release step that
-/// writes one with [`AdapterManifest::write_atomically`] cannot drift from it.
-pub use brain_modelstore::adapter_manifest::AdapterManifest;
+/// The release manifest `brain serve --adapter-manifest` follows, and the
+/// examination reference a version 2 manifest carries. Re-exported, not
+/// reinvented: the SAME types the server reads, so a release step that writes
+/// one with [`AdapterManifest::write_atomically`] cannot drift from it.
+pub use brain_modelstore::adapter_manifest::{AdapterManifest, ReleaseEvaluation};
 
 /// The model store `brain pull` fills and `brain serve` scans when no
 /// directory is named: the same answer the CLI gives, so an application that

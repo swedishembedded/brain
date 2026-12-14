@@ -38,9 +38,9 @@ use serde::{Deserialize, Serialize};
 /// read from the adapter's own card, so every server that serves the file,
 /// a restarted one included, names the same run, epoch and update.
 ///
-/// Its JSON form (`{"id", "digest", "version"[, "lineage"]}`) is what every
-/// serving surface reports: a model card, a reply's `brain.adapter`, a policy
-/// trace's `policy.adapter`.
+/// Its JSON form (`{"id", "digest", "version"[, "lineage"][, "evaluation"]}`)
+/// is what every serving surface reports: a model card, a reply's
+/// `brain.adapter`, a policy trace's `policy.adapter`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdapterIdentity {
@@ -49,6 +49,21 @@ pub struct AdapterIdentity {
     pub version: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage: Option<PolicyLineage>,
+    /// The external examination the release was published on, as its release
+    /// manifest names it; `None` for a release that names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation: Option<EvaluationRef>,
+}
+
+/// A reference to an external examination of the served weights: `ref`, the
+/// identifier its examiner issued, and the `sha256:<hex>` digest of the report.
+/// Carried as published (the release step checked its form), never interpreted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvaluationRef {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub digest: String,
 }
 
 /// Which base weights a served model runs: the upstream revision the model store recorded when it fetched them
@@ -77,7 +92,7 @@ pub struct PolicyLineage {
 impl AdapterIdentity {
     /// An identity with no run-level lineage: a release no training run published.
     pub fn new(id: impl Into<String>, digest: impl Into<String>, version: u64) -> AdapterIdentity {
-        AdapterIdentity { id: id.into(), digest: digest.into(), version, lineage: None }
+        AdapterIdentity { id: id.into(), digest: digest.into(), version, lineage: None, evaluation: None }
     }
 
     /// The JSON form every surface reports.
