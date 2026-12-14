@@ -114,11 +114,11 @@ pub fn parse_tools(raw: Option<&str>) -> Result<Vec<String>, String> {
 ///
 /// Semantics follow vLLM/SGLang's constrained-decoding contract: `none` hides
 /// the tool schemas from the prompt entirely (no tool call is possible);
-/// `required` / `named` demand a (specific) tool call in the response. Upstream
-/// delivers that demand with grammar-constrained decoding at sampling time -
-/// which brain does not yet implement - so the forced-call variants are
-/// enforced post-hoc by [`SeqState::finish`] (an unmet demand is reported as
-/// `finish_reason: "tool_choice_unmet"` rather than silently returning prose).
+/// `required` / `named` demand a (specific) tool call in the response. Where the
+/// serving loop holds the reply to the call as it decodes (`llmserve::answer_constraint`,
+/// on the `<tool_call>` JSON flavors) the demand is always met; [`SeqState::finish`]
+/// still checks it after generation, and an unmet demand (another chat format) is
+/// reported as `finish_reason: "tool_choice_unmet"` rather than silently returning prose.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToolChoice {
     /// Model decides (the default; tool schemas rendered normally).
@@ -1377,8 +1377,8 @@ mod tests {
     /// Post-hoc enforcement in [`SeqState::finish`]: `required`/`named` demand
     /// a tool call in the generated text; prose (or a call to a different
     /// function) is reported as `finish_reason: "tool_choice_unmet"` rather
-    /// than silently returning prose - upstream delivers the same demand with
-    /// grammar-constrained decoding, which brain does not implement yet.
+    /// than silently returning prose: the check behind the decode-time mask, and
+    /// the only one on a chat format the mask does not frame.
     #[test]
     fn tool_choice_required_and_named_are_enforced_after_generation() {
         let Some(tok) = real_tok() else { return };
