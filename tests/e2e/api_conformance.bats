@@ -768,10 +768,18 @@ train_body() { # train_body <extra params json fragment, with a leading comma or
   [ "$STATUS" -eq 400 ]; grep -q "64 lowercase hexadecimal" "$RESP"
   post_json openai /v1/jobs '{"model":"brain/train","action":"export","params":{"base":"x/y","out":"/tmp/evil"}}'
   [ "$STATUS" -eq 400 ]; grep -q "unknown param" "$RESP"
-  # A well-formed digest the store does not hold, and a base the model store does not hold.
-  post_json openai /v1/jobs "$(train_body '')"
-  [ "$STATUS" -eq 400 ]; grep -q "not in the artifact store" "$RESP"
-  ! grep -q "$ARTIFACTS" "$RESP"
+  # An export's texts are bounded before any work: the patterns of keep, the architecture and the name.
+  post_json openai /v1/jobs '{"model":"brain/train","action":"export","params":{"base":"x/y","keep":"'"$(head -c 200 /dev/zero | tr '\0' 'k')"'"}}'
+  [ "$STATUS" -eq 400 ]; grep -q "keep is at most" "$RESP"
+  post_json openai /v1/jobs '{"model":"brain/train","action":"export","params":{"base":"x/y","arch":"../x"}}'
+  [ "$STATUS" -eq 400 ]; grep -q "arch is" "$RESP"
+  # A well-formed digest the store does not hold, and a base the model store does not hold: refused the same way
+  # whether the request trains or only checks (validate_only), and with no path of this machine in the answer.
+  for extra in '' ',"validate_only":true'; do
+    post_json openai /v1/jobs "$(train_body "$extra")"
+    [ "$STATUS" -eq 400 ]; grep -q "not in the artifact store" "$RESP"
+    ! grep -q "$ARTIFACTS" "$RESP"
+  done
   # An oversized parameter is refused by the spec, not allocated.
   post_json openai /v1/jobs "$(train_body ',"steps":99999999999')"
   [ "$STATUS" -eq 400 ]
