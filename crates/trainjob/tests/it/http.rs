@@ -245,6 +245,28 @@ async fn a_lora_run_checked_over_http_answers_its_plan_or_names_the_refused_reco
     assert!(work_is_clean(&rig.work_root));
 }
 
+/// `export` over HTTP: a merged checkpoint named by its manifest digest leaves as a GGUF by digest; a param naming a
+/// path is a 400 that names no path of this machine.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checkpoint_exported_over_http_leaves_as_a_gguf_by_digest() {
+    let rig = rig_qwen3("http-export", 16 << 30);
+    let checkpoint = crate::export::merged(&rig, "merged-h");
+    let app = router(AppState::new(rig.exec.clone(), KEY, Provider::OpenAI).with_training(true));
+    let body = |params: Value| json!({"model": trainjob::MODEL, "action": trainjob::export::ACTION, "params": params});
+
+    let (status, exported) = call(&app, Method::POST, "/v1/run", Some(KEY), Some(body(json!({"checkpoint_digest": checkpoint, "tier": "Q8_0"})))).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&exported));
+    let outputs = &json_of(&exported)["outputs"];
+    let digest = outputs["artifact_digest"].as_str().expect("the GGUF's digest");
+    assert!(rig.store.contains(&trainjob::Digest::parse(digest).unwrap()) && outputs["format"] == "gguf", "{outputs}");
+
+    let (status, refused) = call(&app, Method::POST, "/v1/run", Some(KEY), Some(body(json!({"checkpoint_digest": checkpoint, "out": "/etc/passwd"})))).await;
+    let text = String::from_utf8_lossy(&refused);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    assert!(!text.contains(rig.dir.to_str().unwrap()), "{text}");
+    assert!(work_is_clean(&rig.work_root));
+}
+
 /// `speech_sft` over HTTP: the shard moves by digest, the job streams its stages and ends with the checkpoint's
 /// manifest digest; a param that names a path, an unknown key and a digest the store does not hold are 400s that start
 /// nothing and name no path of this machine.

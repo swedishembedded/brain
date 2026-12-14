@@ -23,6 +23,7 @@ mod fleet;
 mod observe;
 mod full_cards;
 mod door;
+mod export;
 mod http;
 mod pretrain;
 mod resume;

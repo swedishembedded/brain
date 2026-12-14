@@ -252,6 +252,20 @@ impl ArtifactStore {
         verdict
     }
 
+    /// The bytes of the artifact `digest`, at most `limit` of them, verified against the digest: for a small document
+    /// (a checkpoint's manifest) read whole.
+    pub fn read(&self, digest: &Digest, limit: u64) -> Result<Vec<u8>, StoreError> {
+        let (path, mut file, _) = self.open_artifact(digest, limit)?;
+        let mut bytes = Vec::new();
+        match copy_hashing(&mut file, &mut bytes, limit, &mut |_| Ok(())) {
+            Ok((hash, _)) if &Digest::of(&hash) == digest => Ok(bytes),
+            Ok(_) => Err(StoreError::Corrupt(*digest)),
+            Err(CopyError::TooLong) => Err(StoreError::TooLarge { digest: *digest, limit }),
+            Err(CopyError::Io(e)) => Err(io_error("reading", &path, &e)),
+            Err(CopyError::Refused(e)) => Err(e),
+        }
+    }
+
     /// Publishes the file `src` to the store and returns its digest and size. Atomic: the artifact appears
     /// under its digest complete, or not at all. Publishing what the store already holds changes nothing. The file's
     /// size is claimed against the store's maximum before it is copied (the digest is only known at the end), so a

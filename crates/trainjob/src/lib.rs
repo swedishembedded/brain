@@ -54,6 +54,7 @@ pub mod consolidate;
 pub mod create;
 pub mod dryrun;
 pub mod edit;
+pub mod export;
 pub mod job;
 pub mod observe;
 pub mod parallel;

@@ -103,6 +103,20 @@ is copied out of the store verified against its digest, and the directory appear
 all. Installing the same checkpoint again under the same name is a no-op; another one under a taken name is refused. A
 manifest naming a path outside the checkpoint is refused before anything is copied.
 
+`export` writes a checkpoint as a quantized GGUF, the conversion `brain quantize` runs, and publishes the file to the
+artifact store by digest (so a server needs `--artifact-store`). The checkpoint is a model of the model store
+(`base`, such as a merge installed with `install_as`) or one published by its manifest digest (`checkpoint_digest`,
+copied out of the store verified as `install_checkpoint` copies it), exactly one of the two; only safetensors weights
+are read. Params: `tier` (default `Q8_0`; `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`,
+`Q8_K`): every rank-2 tensor whose rows are whole blocks of the type is written at it and every other tensor as F32;
+`keep` (comma-separated name patterns never quantized, at most 64 of 1 to 128 characters); `min_elems` (smaller
+tensors are kept); `arch` (the GGUF's `general.architecture`; default the architecture the checkpoint's `config.json`
+names, in its GGUF spelling, and a checkpoint that names none must be given one); `name` (`general.name`; default the
+model id or the manifest digest). The conversion streams one tensor at a time in host memory (the job reserves its
+largest tensor twice over) and takes no card. The result is `{"status": "completed", "objective": "export", "format":
+"gguf", "tier", "architecture", "artifact_digest", "bytes", "tensors", "quantized", "kept", "quantized_params",
+"source"}`; the file is the artifact `artifact_digest` names in the store ([What moves, and how](#what-moves-and-how)).
+
 ## A model from nothing
 
 Two more checkpoint actions create a model and pretrain it, for any architecture that declares a from-scratch
