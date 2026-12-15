@@ -34,6 +34,14 @@ Scope: What a caller (an orchestrator, an examination service, an agent runtime)
   the one certified by these code facts, not by a measured comparison. The grounding-mode output (`<|ref|>`/`<|det|>`
   spans, boxes on the 0-999 scale of the page as sent, text verbatim) is a documented contract
   (`docs/reference/models/deepseek2ocr.md`).
+- **Batched ragged embeddings (BRAIN-005).** The Qwen3-Embedding resident (`catalog::resident_qwen_embed`) keys each
+  `embed` request by its token count rounded up to a power of two (32 to 1024, capped by the checkpoint's context) and
+  runs a key's requests as forwards of up to `--max-batch` rows (default 8) through `qwen3::embed::BatchEmbedder`, each
+  right-padded; the decoder is causal, so the last-token state is exact. Longer inputs, and requests that do not
+  validate, take the one-at-a-time decode path. Spec: `crates/catalog/tests/it/embed_batched.rs` (tiny random Qwen3
+  on the CPU: five ragged requests over three forwards of two rows equal each request run alone bit for bit, and the
+  decode path within 1e-4; a host path is refused on both paths). The qwen3 `embeddings` certification cell was
+  already `production`; throughput on a P40 is part of the blocked B-1 measurement.
 - **Token counts.** `count_tokens` (llmserve) answers the `prompt_tokens` a `generate` request renders and encodes,
   with no decode; every scheduler-backed chat resident and the mock declare it, and `POST /v1/messages/count_tokens`
   answers it (a chat model without it is a 400, never an estimate).
@@ -91,8 +99,5 @@ Scope: What a caller (an orchestrator, an examination service, an agent runtime)
   own decoder. DeepSeek-OCR-2 needs a serving test to reach `production`.
 - An image model reports no `revision`/`digest`. The Anthropic stream's `message_start` `input_tokens` is still the
   characters/4 heuristic (the closing `message_delta` carries the real count).
-- Batched ragged `embed` through the residency executor (BRAIN-005) is not built. Qwen3-Embedding is the candidate the
-  code facts pick: it is causal, so right-padding a batch to its longest input leaves every sequence's last-token
-  hidden state exact (`Qwen::forward_hidden` over `set_batch`), whereas LFM2.5 is bidirectional and needs pad key
-  masks and zeroed pad states in its conv layers first. Today LFM2.5 batches equal-length inputs only and the
-  Qwen3-Embedding resident embeds one request at a time.
+- LFM2.5 still batches equal-length inputs only: it is bidirectional, so ragged batches need pad key masks and zeroed
+  pad states in its conv layers first (not built: Qwen3-Embedding is the embedder the code facts pick).

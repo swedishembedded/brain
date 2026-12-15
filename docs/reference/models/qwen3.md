@@ -461,7 +461,11 @@ last token, with an end-of-text token appended, L2-normalised (dimension 1024
 for Qwen3-Embedding-0.6B). Inputs are embedded as plain passages; the
 asymmetric query instruction of the model card is the `instruction` param of the
 native `embed` action, which `POST /v1/embeddings` forwards from its `instruction`
-field (see [the HTTP reference](../api/http.md)). The
-checkpoint loads on the first request and is not counted against the residency
-budget until then. A chat request for it is refused: it has no `generate`
-action.
+field (see [the HTTP reference](../api/http.md)). Concurrent requests are
+batched: inputs of up to 1024 tokens are grouped by their length rounded up to a
+power of two (at least 32) and run as one forward of up to `--max-batch` rows
+(default 8), each right-padded; the decoder is causal, so an embedding is the
+same whatever shares its batch. A longer input is embedded on its own. Each
+batched build is charged to the residency budget; the one-at-a-time build loads
+on its first request and is not counted until then. A chat request for it is
+refused: it has no `generate` action.

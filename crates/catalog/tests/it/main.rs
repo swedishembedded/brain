@@ -17,6 +17,7 @@ mod decision_lifecycle;
 mod decision_served;
 mod edgerock_real_served;
 mod edgerock_served;
+mod embed_batched;
 
 mod inkling2_adapters;
 mod inkling2_image_alpha;

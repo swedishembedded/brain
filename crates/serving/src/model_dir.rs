@@ -1097,7 +1097,7 @@ fn resident_for_compound(card: &ModelCard, roles: &std::collections::BTreeMap<St
         let tokenizer = dir.join("tokenizer.json");
         return match implementation {
             // An embedding checkpoint of the family is served for embeddings, not chat.
-            Some("qwen3") if catalog::resident_qwen_embed::is_embedding_id(&card.id) => Ok(Built::Other(catalog::resident_qwen_embed::embedding_resident(weights, card, tokenizer.to_str()))),
+            Some("qwen3") if catalog::resident_qwen_embed::is_embedding_id(&card.id) => Ok(Built::Other(catalog::resident_qwen_embed::embedding_resident(weights, card, tokenizer.to_str(), encoder_batch.unwrap_or(catalog::resident_qwen_embed::DEFAULT_BATCH)))),
             Some("qwen3") => Ok(Built::Qwen(Arc::new(QwenResident::from_card_configured(weights, card, tokenizer.to_str(), qwen_cfg)))),
             Some("glmdsa") => Ok(Built::Other(Arc::new(catalog::resident_llm::GlmResident::from_card(weights, card, None)))),
             Some("lfm2") => {
