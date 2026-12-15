@@ -692,7 +692,7 @@ impl Laid {
     fn batch(&self, settings: &StreamSettings) -> PgBatch<'_> {
         let top = self.top.as_ref().zip(settings.top_k).map(|((ids, logprobs), k)| SamplerTop { k, ids, logprobs });
         let support = self.support.as_ref().zip(settings.support).map(|((ids, logprobs), k)| SamplerSupport { k, ids, logprobs });
-        PgBatch { targets: &self.targets, old_lp: &self.old_lp, ref_lp: self.ref_lp.as_deref(), advantage: &self.advantage, is_weight: None, top, support, scale: self.scale.as_deref() }
+        PgBatch { targets: &self.targets, old_lp: &self.old_lp, ref_lp: self.ref_lp.as_deref(), advantage: &self.advantage, is_weight: None, top, support, scale: self.scale.as_deref(), champion: None }
     }
 }
 

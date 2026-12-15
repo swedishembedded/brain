@@ -296,7 +296,7 @@ fn score_centring<M: Model>(subject: &Subject<M>, parameters: Parameters, seed: 
     // cancelled by the tail's.
     let loss = PgLoss { centring_low: 1e-6, centring_high: 1.5, ..config(Estimator::ScoreCentred).loss };
     let spec = loss.spec();
-    let batch = PgBatch { targets: &targets, old_lp: &old_lp, ref_lp: None, advantage: &advantage, is_weight: None, top: Some(SamplerTop { k: K, ids: &ids, logprobs: &sampler }), support: None, scale: None };
+    let batch = PgBatch { targets: &targets, old_lp: &old_lp, ref_lp: None, advantage: &advantage, is_weight: None, top: Some(SamplerTop { k: K, ids: &ids, logprobs: &sampler }), support: None, scale: None, champion: None };
     let denominator = 7.0f32;
 
     m.set_batch(Batch::Lm { tokens: &tokens, targets: &targets });
@@ -432,7 +432,7 @@ fn support_replay<M: Model>(subject: &Subject<M>, parameters: Parameters, seed: 
     let old_lp: Vec<f32> = (0..n).map(|i| if supervised(i) { new_lp[i] - 0.1 } else { 0.0 }).collect();
     let advantage: Vec<f32> = (0..n).map(|i| if supervised(i) { if i % 2 == 0 { 1.0 } else { -0.5 } } else { f32::NAN }).collect();
     let spec = config(Estimator::ClippedSurrogate).loss.spec();
-    let batch = PgBatch { targets: &targets, old_lp: &old_lp, ref_lp: None, advantage: &advantage, is_weight: None, top: None, support: Some(SamplerSupport { k: K, ids: &ids, logprobs: &sampler }), scale: None };
+    let batch = PgBatch { targets: &targets, old_lp: &old_lp, ref_lp: None, advantage: &advantage, is_weight: None, top: None, support: Some(SamplerSupport { k: K, ids: &ids, logprobs: &sampler }), scale: None, champion: None };
     let (weights, terms) = weigh(&new_lp, Some(&new_slots), &batch, &spec);
     if !terms.finite || weights.extra.as_ref().is_none_or(|e| e.iter().all(|&c| c == 0.0)) {
         return Err(format!("{name}: the weights over the supports are not finite, or renormalise nothing"));

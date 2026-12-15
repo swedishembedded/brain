@@ -12,7 +12,9 @@
 //! forward's per-token log-probabilities, turns them into per-token weights with [`super::grpo_term::token_term_banded`]
 //! (the clipped surrogate and the k3 KL, one function), installs the weights and runs the backward. A token whose
 //! advantage is NaN has none: it is an imitation token, trained with the plain cross-entropy weight `1.0` and no KL
-//! (what a supervised record in a mixed dataset is).
+//! (what a supervised record in a mixed dataset is), or, when it carries the champion's log-probability
+//! ([`Rehearsal`]), by the KL-to-champion term of [`model::kl`], the one supervised fine-tuning trains rehearsal
+//! tokens with.
 //!
 //! The policy term is one of two estimators ([`PgEstimator`]), whatever produced the rows: the clipped surrogate of
 //! PPO/GRPO, or the score-centred estimator of [`super::score_centring`], which also weighs the sampler's top-K ids of
@@ -124,6 +126,20 @@ pub struct PgBatch<'a> {
     /// scaled by (`None`: one everywhere), a constant the parameters do not move: a per-sequence mean over rows that
     /// share a micro-batch puts `1 / n` on the `n` supervised positions of each sequence.
     pub scale: Option<&'a [f32]>,
+    /// The champion's log-probability at each position (NaN off the rehearsal tokens) and the term's weight, when the
+    /// batch holds rehearsal records ([`Rehearsal`]).
+    pub champion: Option<Rehearsal<'a>>,
+}
+
+/// The rehearsal tokens of a batch: imitation positions the champion (the released model the run must not regress
+/// from) produced, with its log-probability of each, trained by the KL-to-champion term ([`model::kl`]) at weight
+/// `beta` instead of cross-entropy. A position with an advantage never carries one (the record contract refuses
+/// champion scores on a rollout).
+#[derive(Clone, Copy, Debug)]
+pub struct Rehearsal<'a> {
+    /// One per position of the batch, NaN where the position is not a rehearsal token.
+    pub logprobs: &'a [f32],
+    pub beta: f32,
 }
 
 /// The [`PgBatch::scale`] of a per-sequence mean ([`super::grpo::LossAgg::SeqMean`]) over a batch whose rows are `block`
@@ -204,6 +220,10 @@ pub struct BatchTerms {
     /// policy's entropy (`E[-log p(y)] = H`), an estimate only while the rollouts are on-policy.
     pub nll_sum: f64,
     pub imitation_tokens: usize,
+    /// Imitation tokens trained by the KL-to-champion term instead ([`Rehearsal`]; not among
+    /// [`Self::imitation_tokens`]), and the sum of their terms (before any per-sequence scale).
+    pub rehearsal_tokens: usize,
+    pub champion_kl_sum: f64,
     /// The sum of the importance-weighted k3 KL to the reference over the policy tokens (`ratio * k3`, whose mean over
     /// tokens the behaviour policy drew estimates `KL(pi || ref)` however far the policy has moved; on-policy the weight
     /// is one), and how many tokens it covers.
@@ -249,6 +269,8 @@ impl Default for BatchTerms {
             weight_sum: 0.0,
             nll_sum: 0.0,
             imitation_tokens: 0,
+            rehearsal_tokens: 0,
+            champion_kl_sum: 0.0,
             kl_sum: 0.0,
             kl_tokens: 0,
             ratio_sum: 0.0,
@@ -292,13 +314,28 @@ pub fn weigh(new_lp: &[f32], new_slots: Option<&[f32]>, batch: &PgBatch<'_>, spe
         terms.finite &= new_lp[i].is_finite();
         let advantage = batch.advantage[i];
         let scale = batch.scale.map(|s| s[i]);
+        let rehearsal = batch.champion.map(|r| (r.logprobs[i], r.beta)).filter(|(c, _)| !c.is_nan());
         if advantage.is_nan() {
-            weights[i] = scale.unwrap_or(1.0);
-            terms.loss -= scale.unwrap_or(1.0) * new_lp[i];
-            terms.unscaled_loss -= new_lp[i];
-            terms.imitation_tokens += 1;
+            let scale = scale.unwrap_or(1.0);
+            match rehearsal {
+                Some((champion_lp, beta)) => {
+                    let term = model::kl::champion_term(new_lp[i], champion_lp, beta);
+                    weights[i] = scale * term.weight as f32;
+                    terms.loss += scale * term.loss as f32;
+                    terms.unscaled_loss += term.loss as f32;
+                    terms.champion_kl_sum += term.loss;
+                    terms.rehearsal_tokens += 1;
+                }
+                None => {
+                    weights[i] = scale;
+                    terms.loss -= scale * new_lp[i];
+                    terms.unscaled_loss -= new_lp[i];
+                    terms.imitation_tokens += 1;
+                }
+            }
             continue;
         }
+        assert!(rehearsal.is_none(), "position {i} has an advantage and a champion log-probability; a rehearsal token is an imitation token");
         let loss_before = terms.loss;
         let ref_lp = batch.ref_lp.map(|r| r[i]);
         let is_weight = batch.is_weight.map_or(1.0, |w| w[i]);
@@ -569,12 +606,33 @@ mod tests {
     const SPEC: PgSpec = PgSpec::clipped(ClipBand::new(0.2, 0.2), 0.0);
 
     fn batch<'a>(targets: &'a [u32], old: &'a [f32], advantage: &'a [f32]) -> PgBatch<'a> {
-        PgBatch { targets, old_lp: old, ref_lp: None, advantage, is_weight: None, top: None, support: None, scale: None }
+        PgBatch { targets, old_lp: old, ref_lp: None, advantage, is_weight: None, top: None, support: None, scale: None, champion: None }
     }
 
     fn weigh_clipped(new_lp: &[f32], batch: &PgBatch<'_>, spec: &PgSpec) -> (Vec<f32>, BatchTerms) {
         let (w, t) = weigh(new_lp, None, batch, spec);
         (w.label, t)
+    }
+
+    /// A rehearsal token (an imitation position that carries the champion's log-probability) is trained by the
+    /// KL-to-champion term of `model::kl` at the batch's beta instead of cross-entropy, under the same per-sequence
+    /// scale as any position; a token the policy already gives what the champion gives weighs nothing.
+    #[test]
+    fn a_rehearsal_token_is_trained_by_the_kl_to_champion_term() {
+        let (targets, new) = ([3, 4, 5, IGNORE], [-0.7f32, -2.0, -0.3, -1.0]);
+        let (old, advantage, scale) = ([0.0; 4], [f32::NAN; 4], [0.5f32; 4]);
+        let champion = [f32::NAN, -0.5, -0.3, -0.2];
+        let b = PgBatch { champion: Some(Rehearsal { logprobs: &champion, beta: 0.4 }), scale: Some(&scale), ..batch(&targets, &old, &advantage) };
+        let (w, t) = weigh_clipped(&new, &b, &SPEC);
+        let below = model::kl::champion_term(-2.0, -0.5, 0.4);
+        assert!(below.weight > 0.0);
+        assert_eq!(w[0], 0.5, "plain imitation");
+        assert!((w[1] - 0.5 * below.weight as f32).abs() < 1e-7, "{w:?}");
+        assert_eq!((w[2], w[3]), (0.0, 0.0), "agreement weighs nothing; an unsupervised position nothing either");
+        assert!((t.loss - 0.5 * (0.7 + below.loss as f32)).abs() < 1e-6, "{t:?}");
+        assert!((t.unscaled_loss - (0.7 + below.loss as f32)).abs() < 1e-6, "{t:?}");
+        assert_eq!((t.imitation_tokens, t.rehearsal_tokens, t.supervised), (1, 2, 3), "{t:?}");
+        assert!((t.champion_kl_sum - below.loss).abs() < 1e-9, "{t:?}");
     }
 
     /// An imitation token weighs 1 and costs its cross-entropy, whatever its old log-probability.
@@ -616,7 +674,7 @@ mod tests {
         let (old_lp, new_lp) = (lp(&old), lp(&new));
         let targets = vec![1u32; token.len()];
         let advantage = vec![0.0f32; token.len()];
-        let b = PgBatch { targets: &targets, old_lp: &old_lp, ref_lp: Some(&old_lp), advantage: &advantage, is_weight: None, top: None, support: None, scale: None };
+        let b = PgBatch { targets: &targets, old_lp: &old_lp, ref_lp: Some(&old_lp), advantage: &advantage, is_weight: None, top: None, support: None, scale: None, champion: None };
         let (_, t) = weigh_clipped(&new_lp, &b, &SPEC);
         let reported = f64::from(t.kl_sum) / t.kl_tokens as f64;
         assert!((reported - kl_exact).abs() < 1e-3 * kl_exact, "reported {reported}, KL(pi || ref) {kl_exact}");
@@ -660,7 +718,7 @@ mod tests {
             let advantage: Vec<f32> = tokens.iter().map(|&(_, a, _)| a as f32).collect();
             let is_weight: Vec<f32> = tokens.iter().map(|&(_, _, w)| w as f32).collect();
             let targets = vec![1u32; tokens.len()];
-            let b = PgBatch { targets: &targets, old_lp: &old_lp, ref_lp: Some(&ref_lp), advantage: &advantage, is_weight: Some(&is_weight), top: None, support: None, scale: None };
+            let b = PgBatch { targets: &targets, old_lp: &old_lp, ref_lp: Some(&ref_lp), advantage: &advantage, is_weight: Some(&is_weight), top: None, support: None, scale: None, champion: None };
             let (weights, terms) = weigh_clipped(&new_lp, &b, &spec);
             let mut total = 0.0f64;
             for i in 0..tokens.len() {

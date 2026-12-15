@@ -45,7 +45,10 @@
 //!   with and is refused; a truncated rollout takes no part, unless the run keeps truncated rollouts
 //!   ([`PolicyGradientConfig::truncated`]), when it trains with the reward its collector gave it.
 //! * **Records without a reward** are imitation examples: plain cross-entropy (weight 1, no KL), so a dataset may
-//!   mix rollouts with supervised records.
+//!   mix rollouts with supervised records. An imitation record that rehearses the champion (its answers'
+//!   `champion_logprobs`, `<split>.champion.bin`) trains those tokens by the KL-to-champion term of [`model::kl`] at
+//!   [`model::kl::CHAMPION_BETA`], the term supervised fine-tuning trains them with, so a policy-gradient run can be
+//!   held to what the released model does; a rollout never carries champion scores.
 //!
 //! ## Self-distillation with privileged information
 //!
@@ -94,7 +97,7 @@ use super::grpo_term::ClipBand;
 use super::onpolicy_distill::{sequence_advantages, token_advantage, DistillEstimator};
 use super::numerics::{NumericsAccumulator, NumericsBounds, NumericsReport};
 use super::pg_loss::{gradient_scan, Estimator, GuardVerdict, PgLoss, StepGuard};
-use super::pg_batch::{install_sampler_ids, sequence_mean_scale, slot_width, SamplerSupport, SamplerTop, adapters_can_be_disabled, backward_weighted_lp, has_adapters, weigh, with_adapters_disabled, BatchTerms, PgBatch, PgSpec, StartPolicy};
+use super::pg_batch::{install_sampler_ids, sequence_mean_scale, slot_width, SamplerSupport, SamplerTop, adapters_can_be_disabled, backward_weighted_lp, has_adapters, weigh, with_adapters_disabled, BatchTerms, PgBatch, PgSpec, Rehearsal, StartPolicy};
 use super::score_cache::{ExampleScores, ScoreCache, TokenAdvantages};
 
 /// The policy the KL term keeps the trained policy close to.
@@ -584,6 +587,13 @@ pub struct PolicyGradientStep {
     pub mean_advantage: f32,
     /// Tokens trained as imitation (a record without an advantage).
     pub imitation_tokens: usize,
+    /// Imitation tokens that are rehearsal tokens (the champion's, with its log-probability), trained by the
+    /// KL-to-champion term instead of cross-entropy ([`super::pg_batch::Rehearsal`]), and that term's mean over them.
+    /// Zero and `None` in a step without any, and in records written before them.
+    #[serde(default)]
+    pub rehearsal_tokens: usize,
+    #[serde(default)]
+    pub champion_kl: Option<f32>,
     /// Over the step's tokens that carry a teacher advantage (after the guards): their mean, the largest magnitude,
     /// and the fraction the bound clipped. All zero when the step has none.
     pub token_advantage_mean: f32,
@@ -623,9 +633,11 @@ pub struct PolicyGradientStats {
     /// Truncated rollouts of the dataset (`"truncated": true` on the record): never drawn, scored or trained on when
     /// the run masks them, trained like the others when it keeps them ([`PolicyGradientConfig::truncated`]).
     pub sequences_truncated: usize,
-    /// Sequences of the dataset with an advantage, and without (imitation).
+    /// Sequences of the dataset with an advantage, and without (imitation); of the latter, those that rehearse the
+    /// champion (`<split>.champion.bin`).
     pub sequences_with_advantage: usize,
     pub sequences_imitation: usize,
+    pub sequences_rehearsal: usize,
     /// Supervised tokens whose behaviour log-probability was recorded, and those that took the start-of-run value.
     pub tokens_recorded_behavior: usize,
     pub tokens_start_of_run_behavior: usize,
@@ -797,11 +809,14 @@ struct Laid {
     /// Each supervised position's share of its row's terms under [`LossAgg::SeqMean`]: one over the row's own count of
     /// supervised positions, so a row weighs the same whatever its length and whichever micro-batch holds it.
     scale: Option<Vec<f32>>,
+    /// The champion's log-probability at each position (NaN off the rehearsal tokens) and the term's weight, when the
+    /// dataset rehearses.
+    champion: Option<(Vec<f32>, f32)>,
 }
 
 impl Laid {
     fn batch(&self) -> PgBatch<'_> {
-        PgBatch { targets: &self.targets, old_lp: &self.old_lp, ref_lp: self.has_ref.then_some(&self.ref_lp[..]), advantage: &self.advantage, is_weight: self.is_weight.as_deref(), top: self.top.as_ref().map(|(k, ids, logprobs)| SamplerTop { k: *k, ids, logprobs }), support: self.support.as_ref().map(|(k, ids, logprobs)| SamplerSupport { k: *k, ids, logprobs }), scale: self.scale.as_deref() }
+        PgBatch { targets: &self.targets, old_lp: &self.old_lp, ref_lp: self.has_ref.then_some(&self.ref_lp[..]), advantage: &self.advantage, is_weight: self.is_weight.as_deref(), top: self.top.as_ref().map(|(k, ids, logprobs)| SamplerTop { k: *k, ids, logprobs }), support: self.support.as_ref().map(|(k, ids, logprobs)| SamplerSupport { k: *k, ids, logprobs }), scale: self.scale.as_deref(), champion: self.champion.as_ref().map(|(logprobs, beta)| Rehearsal { logprobs, beta: *beta }) }
     }
 }
 
@@ -837,6 +852,8 @@ impl StepAccumulator {
             sum.nll_sum += t.nll_sum;
             sum.signed_tokens += t.signed_tokens;
             sum.imitation_tokens += t.imitation_tokens;
+            sum.rehearsal_tokens += t.rehearsal_tokens;
+            sum.champion_kl_sum += t.champion_kl_sum;
             sum.kl_sum += t.kl_sum;
             sum.kl_tokens += t.kl_tokens;
             sum.ratio_sum += t.ratio_sum;
@@ -868,6 +885,8 @@ impl StepAccumulator {
             ratio_max: if sum.policy_tokens > 0 { sum.ratio_max } else { 1.0 },
             mean_advantage: if acc.advantaged_sequences > 0 { (acc.advantage_sum / acc.advantaged_sequences as f64) as f32 } else { 0.0 },
             imitation_tokens: sum.imitation_tokens,
+            rehearsal_tokens: sum.rehearsal_tokens,
+            champion_kl: (sum.rehearsal_tokens > 0).then(|| (sum.champion_kl_sum / sum.rehearsal_tokens as f64) as f32),
             token_advantage_mean: if acc.teacher_tokens > 0 { (acc.teacher_sum / acc.teacher_tokens as f64) as f32 } else { 0.0 },
             token_advantage_max: acc.teacher_max,
             token_advantage_clip_fraction: if acc.teacher_tokens > 0 { acc.teacher_clipped as f32 / acc.teacher_tokens as f32 } else { 0.0 },
@@ -964,12 +983,19 @@ impl ExternalPolicyGradient {
             sequences_with_teacher_logprob: recorded.examples.iter().filter(|r| r.and_then(|r| r.graded).is_some_and(|g| g.teacher_log_ratio.is_some())).count(),
             ..Default::default()
         };
+        // Rehearsal tokens: imitation tokens the champion produced, trained by the KL-to-champion term.
+        let champion = data::loader::read_split_champion(dir, "train", tokens.len(), Some(&mask))?;
+        let rehearses = |e: usize| champion.as_ref().is_some_and(|c| (starts[e]..ends[e]).any(|t| !c[t].is_nan()));
+        if let Some(e) = (0..starts.len()).find(|&e| !advantage[e].is_nan() && rehearses(e)) {
+            return Err(invalid(format!("{}: example {e} has an advantage and carries champion log-probabilities; a rehearsal token is one the champion produced in a supervised (imitation) record, never a rollout's", dir.display())));
+        }
         for (e, &a) in advantage.iter().enumerate() {
             if !cfg.truncated.counts(truncated[e]) {
                 continue;
             }
             if a.is_nan() {
                 stats.sequences_imitation += 1;
+                stats.sequences_rehearsal += usize::from(rehearses(e));
                 continue;
             }
             stats.sequences_with_advantage += 1;
@@ -1060,7 +1086,7 @@ impl ExternalPolicyGradient {
         let (bs, bl) = (self.batch_cfg.batch_size, self.batch_cfg.block_size);
         let has_ref = self.anchors.as_ref().is_some_and(|a| a.wants_reference);
         let corrected = self.cfg.importance.is_on();
-        let mut laid = Laid { tokens: x, targets, picks: picks.to_vec(), old_lp: vec![0.0; bs * bl], ref_lp: vec![0.0; bs * bl], advantage: vec![f32::NAN; bs * bl], is_weight: corrected.then(|| vec![1.0; bs * bl]), has_ref, teacher: Vec::new(), start_lp: vec![None; picks.len()], top: self.rows.top.as_ref().map(|t| (t.k, vec![IGNORE; bs * bl * t.k], vec![f32::NAN; bs * bl * t.k])), support: self.rows.support.as_ref().map(|s| (s.max, vec![IGNORE; bs * bl * s.max], vec![f32::NAN; bs * bl])), scale: None };
+        let mut laid = Laid { tokens: x, targets, picks: picks.to_vec(), old_lp: vec![0.0; bs * bl], ref_lp: vec![0.0; bs * bl], advantage: vec![f32::NAN; bs * bl], is_weight: corrected.then(|| vec![1.0; bs * bl]), has_ref, teacher: Vec::new(), start_lp: vec![None; picks.len()], top: self.rows.top.as_ref().map(|t| (t.k, vec![IGNORE; bs * bl * t.k], vec![f32::NAN; bs * bl * t.k])), support: self.rows.support.as_ref().map(|s| (s.max, vec![IGNORE; bs * bl * s.max], vec![f32::NAN; bs * bl])), scale: None, champion: self.train.example_champion(&self.batch_cfg, picks).map(|c| (c, model::kl::CHAMPION_BETA)) };
         for (b, pick) in picks.iter().enumerate() {
             let Some(e) = *pick else { continue };
             let scores = self.cache.get(e).unwrap_or_else(|err| panic!("policy-gradient score cache, example {e}: {err}"));

@@ -26,6 +26,7 @@ mod full_weight_policy_gradient;
 mod pg_behaviour;
 mod pg_conformance;
 mod pg_estimator_oracle;
+mod pg_rehearsal;
 mod projected_policy_gradient;
 mod resident_policy;
 mod score_centred_gradcheck;
