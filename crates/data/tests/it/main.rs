@@ -7,6 +7,7 @@
 //! process-wide state (the current directory, environment variables): the
 //! others run beside it.
 
+mod chat_champion_logprobs;
 mod chat_conversation_encoder;
 mod chat_dataset_generic;
 mod chat_final_turn_mask;

@@ -2571,8 +2571,9 @@ impl Asked<'_> {
         }
         // A rollout's action is the answer as the model is asked for it: what the sampler drew and recorded
         // log-probabilities of. Only the per-answer rendering supervises exactly that (the whole-conversation mask
-        // also covers the turn's header, which no sampler drew and a negative advantage must not push down).
-        let per_answer = if self.no_think.is_some() || record.supervises_tool_calls() || record.rollout.is_some() {
+        // also covers the turn's header, which no sampler drew and a negative advantage must not push down). A
+        // rehearsal answer's champion scores number the same tokens.
+        let per_answer = if self.no_think.is_some() || record.supervises_tool_calls() || record.rollout.is_some() || record.carries_champion_logprobs() {
             record.answers_as_asked(self.tmpl, self.no_think.is_none()).map_err(|e| invalid(&e))?
         } else if record.supervises_only_final_turn() && record.context_holds_tool_turns() {
             record.final_turn_as_asked(self.tmpl, true).map_err(|e| invalid(&e))?.map(|asked| vec![asked])
@@ -3014,9 +3015,33 @@ mod tests {
             let calls = m["tool_calls"].as_array().map(|calls| calls.iter().map(|c| data::chat::ToolCall { id: c["id"].as_str().map(str::to_string), name: c["function"]["name"].as_str().unwrap().to_string(), arguments: c["function"]["arguments"].to_string() }).collect()).unwrap_or_default();
             let assistant = m["role"] == "assistant";
             let train = assistant && (!std::mem::take(&mut first) || train_first_assistant);
-            data::chat::ChatMessage { role: m["role"].as_str().unwrap().to_string(), content: m["content"].as_str().unwrap_or_default().to_string(), tool_calls: calls, tool_call_id: None, reasoning_content: m["reasoning_content"].as_str().map(str::to_string), train, loss_weight: 1.0, loss_spans: Vec::new() }
+            data::chat::ChatMessage { role: m["role"].as_str().unwrap().to_string(), content: m["content"].as_str().unwrap_or_default().to_string(), tool_calls: calls, tool_call_id: None, reasoning_content: m["reasoning_content"].as_str().map(str::to_string), train, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None }
         });
         (ChatSample { messages: messages.collect(), ..ChatSample::default() }, case)
+    }
+
+    /// Spec: a rehearsal answer (`champion_logprobs`) is trained as the model is asked for it, so its champion scores
+    /// land on exactly the tokens that answer trains, even in a record the whole-conversation mask would otherwise
+    /// keep whole (one plain answer, thinking mode).
+    #[test]
+    fn a_rehearsal_record_is_trained_answer_by_answer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let toy = tmp.path().join("toy");
+        crate::toy::write_toy_chat_checkpoint(&toy, data::rng::random_seed()).unwrap();
+        let (tok, tmpl) = tokenizer_and_template(&toy).unwrap();
+        let render = data::chat::RenderOpts::default();
+        let line = |champion: &str| format!(r#"{{"messages": [{{"role":"user","content":"q","train":false}},{{"role":"assistant","content":"a","train":true{champion}}}]}}"#);
+        let plain = ChatSample::from_json_line_with(&line(""), &data::chat::TextOnly::TRAINER).unwrap();
+        let asked = plain.answers_as_asked(&tmpl, true).unwrap().unwrap();
+        let (_, mask) = asked[0].encode_with(&tok, &tmpl, render).unwrap();
+        let scores: Vec<f32> = (0..mask.iter().filter(|m| **m).count()).map(|i| -0.1 * (i + 1) as f32).collect();
+        let record = ChatSample::from_json_line_with(&line(&format!(r#","champion_logprobs":{}"#, serde_json::to_string(&scores).unwrap())), &data::chat::TextOnly::TRAINER).unwrap();
+        let reader = Asked { tok: &tok, tmpl: &tmpl, no_think: None, render, pack: false, images: &data::chat::TextOnly::TRAINER };
+        let samples = reader.samples(std::slice::from_ref(&record), "record").unwrap();
+        assert_eq!(samples.len(), 1);
+        let encoded = samples[0].encode_rollout(&tok, &tmpl, render).unwrap();
+        let placed: Vec<f32> = encoded.champion_logprobs.iter().zip(&encoded.mask).filter(|(_, m)| **m).map(|(c, _)| *c).collect();
+        assert_eq!(placed, scores);
     }
 
     /// Spec: a Qwen4 release ships its vocabulary in `tokenizer-compat/` and encodes conversations by its own protocol;

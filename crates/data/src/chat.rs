@@ -122,25 +122,30 @@ pub struct ChatMessage {
     /// Stretches of a supervised message's content that weigh differently in the loss, a weight of 0 making a stretch
     /// context ([`crate::chat_spans`]); empty for none. Byte offsets into `content`, sorted and disjoint.
     pub loss_spans: Vec<LossSpan>,
+    /// Only on a supervised assistant answer: the champion's log-probability of each token the answer trains, as the
+    /// template renders it after its prompt (its end-of-turn marker and what the template writes after it included).
+    /// Those tokens are rehearsal tokens, trained by the KL-to-champion term instead of cross-entropy
+    /// ([`crate::loader::split_champion_path`]). `None` for an ordinary answer.
+    pub champion_logprobs: Option<Vec<f32>>,
 }
 
 impl ChatMessage {
     pub fn system(content: impl Into<String>) -> ChatMessage {
-        ChatMessage { role: "system".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new() }
+        ChatMessage { role: "system".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None }
     }
     pub fn user(content: impl Into<String>) -> ChatMessage {
-        ChatMessage { role: "user".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new() }
+        ChatMessage { role: "user".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None }
     }
     pub fn assistant(content: impl Into<String>, train: bool) -> ChatMessage {
-        ChatMessage { role: "assistant".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new() }
+        ChatMessage { role: "assistant".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None }
     }
     pub fn assistant_tool_calls(content: impl Into<String>, tool_calls: Vec<ToolCall>, train: bool) -> ChatMessage {
-        ChatMessage { role: "assistant".into(), content: content.into(), tool_calls, tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new() }
+        ChatMessage { role: "assistant".into(), content: content.into(), tool_calls, tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None }
     }
     /// A tool result. Never trainable; the template merges consecutive
     /// `"tool"`-role messages into one wrapping turn on its own.
     pub fn tool_result(content: impl Into<String>) -> ChatMessage {
-        ChatMessage { role: "tool".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new() }
+        ChatMessage { role: "tool".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None }
     }
 
     /// This message as the JSON-shaped value a chat template reads
@@ -286,6 +291,9 @@ pub struct RenderedSegment {
     pub token_ids: Option<SampledIds>,
     /// A teacher model's log-probability of each token of this supervised answer, when the record carries them.
     pub teacher_logprobs: Option<Vec<f32>>,
+    /// The champion's log-probability of each token of this supervised answer, when it is a rehearsal answer
+    /// ([`ChatMessage::champion_logprobs`]).
+    pub champion_logprobs: Option<Vec<f32>>,
     /// The index of the record's message this supervised segment renders (0 for context), so a refusal names the
     /// field (`messages[i].behavior_logprobs`).
     pub message: usize,
@@ -301,7 +309,7 @@ impl From<chat_spans::SpanFault> for TemplateError {
 
 impl RenderedSegment {
     fn context(text: &str) -> RenderedSegment {
-        RenderedSegment { text: text.to_string(), supervised: false, behavior_logprobs: None, behavior_top: None, behavior_support: None, token_ids: None, teacher_logprobs: None, message: 0, loss_weight: 1.0 }
+        RenderedSegment { text: text.to_string(), supervised: false, behavior_logprobs: None, behavior_top: None, behavior_support: None, token_ids: None, teacher_logprobs: None, champion_logprobs: None, message: 0, loss_weight: 1.0 }
     }
 
     /// The supervised rendering `text` of message `at`, whose content starts at byte `offset` of it, cut at the
@@ -310,7 +318,7 @@ impl RenderedSegment {
         chat_spans::pieces(text, offset, &message.loss_spans, message.loss_weight)
             .into_iter()
             .map(|(piece, weight)| match weight {
-                Some(loss_weight) => RenderedSegment { text: piece.to_string(), supervised: true, behavior_logprobs: None, behavior_top: None, behavior_support: None, token_ids: None, teacher_logprobs: None, message: at, loss_weight },
+                Some(loss_weight) => RenderedSegment { text: piece.to_string(), supervised: true, behavior_logprobs: None, behavior_top: None, behavior_support: None, token_ids: None, teacher_logprobs: None, champion_logprobs: None, message: at, loss_weight },
                 None => RenderedSegment::context(piece),
             })
             .collect()
@@ -374,6 +382,7 @@ struct Sampled {
     behavior_support: Option<BehaviorSupport>,
     token_ids: Option<SampledIds>,
     teacher_logprobs: Option<Vec<f32>>,
+    champion_logprobs: Option<Vec<f32>>,
     /// The index of the message the answer is.
     message: usize,
     /// The answer's loss weight.
@@ -382,7 +391,7 @@ struct Sampled {
 
 impl Rendered {
     fn answer(prompt: &str, completion: &str, sampled: Sampled) -> Self {
-        Self { segments: vec![RenderedSegment::context(prompt), RenderedSegment { text: completion.to_string(), supervised: true, behavior_logprobs: sampled.behavior_logprobs, behavior_top: sampled.behavior_top, behavior_support: sampled.behavior_support, token_ids: sampled.token_ids, teacher_logprobs: sampled.teacher_logprobs, message: sampled.message, loss_weight: sampled.loss_weight }] }
+        Self { segments: vec![RenderedSegment::context(prompt), RenderedSegment { text: completion.to_string(), supervised: true, behavior_logprobs: sampled.behavior_logprobs, behavior_top: sampled.behavior_top, behavior_support: sampled.behavior_support, token_ids: sampled.token_ids, teacher_logprobs: sampled.teacher_logprobs, champion_logprobs: sampled.champion_logprobs, message: sampled.message, loss_weight: sampled.loss_weight }] }
     }
 
     /// [`Self::answer`] for a rollout: the whitespace the template writes after the end-of-turn marker (Qwen's
@@ -526,6 +535,7 @@ impl ChatSample {
             behavior_support: self.rollout.as_ref().and_then(|r| r.behavior_support.last().cloned().flatten()),
             token_ids: self.rollout.as_ref().and_then(|r| r.token_ids.last().cloned().flatten()),
             teacher_logprobs: self.rollout.as_ref().and_then(|r| r.teacher_logprobs.last().cloned().flatten()),
+            champion_logprobs: self.messages.last().and_then(|m| m.champion_logprobs.clone()),
             message: self.messages.len().saturating_sub(1), loss_weight: self.messages.last().map_or(1.0, |m| m.loss_weight) };
         let teacher = match self.rollout.as_ref().and_then(|r| r.teacher.as_ref()) {
             Some(t) => Some(Teacher { sample: Box::new(t.sample.rendered_final_turn(tmpl, thinking, is_rollout)?), inserted: t.inserted }),
@@ -600,7 +610,7 @@ impl ChatSample {
                 // The text after the marker is context (see `Rendered::rollout_answer`).
                 let tail = &end[end.trim_end().len()..];
                 let sampled = completion.strip_suffix(tail).unwrap_or(completion);
-                segments.push(RenderedSegment { text: sampled.to_string(), supervised: true, behavior_logprobs: behavior, behavior_top: behavior_top.clone(), behavior_support: behavior_support.clone(), token_ids, teacher_logprobs, message: at, loss_weight: self.messages[at].loss_weight });
+                segments.push(RenderedSegment { text: sampled.to_string(), supervised: true, behavior_logprobs: behavior, behavior_top: behavior_top.clone(), behavior_support: behavior_support.clone(), token_ids, teacher_logprobs, champion_logprobs: self.messages[at].champion_logprobs.clone(), message: at, loss_weight: self.messages[at].loss_weight });
                 if !tail.is_empty() {
                     segments.push(RenderedSegment::context(tail));
                 }
@@ -611,7 +621,7 @@ impl ChatSample {
                     Ok(full[answer.start..].to_string())
                 })?);
             } else {
-                segments.push(RenderedSegment { text: completion.to_string(), supervised: true, behavior_logprobs: behavior, behavior_top: behavior_top.clone(), behavior_support: behavior_support.clone(), token_ids, teacher_logprobs, message: at, loss_weight: self.messages[at].loss_weight });
+                segments.push(RenderedSegment { text: completion.to_string(), supervised: true, behavior_logprobs: behavior, behavior_top: behavior_top.clone(), behavior_support: behavior_support.clone(), token_ids, teacher_logprobs, champion_logprobs: self.messages[at].champion_logprobs.clone(), message: at, loss_weight: self.messages[at].loss_weight });
             }
             previous_prompt = prompt.to_string();
         }
@@ -751,7 +761,7 @@ impl ChatSample {
     /// [`crate::text_record::encode_document`] says, whatever the chat template.
     #[must_use]
     pub fn document(text: impl Into<String>) -> ChatSample {
-        let segment = RenderedSegment { text: text.into(), supervised: true, behavior_logprobs: None, behavior_top: None, behavior_support: None, token_ids: None, teacher_logprobs: None, message: 0, loss_weight: 1.0 };
+        let segment = RenderedSegment { text: text.into(), supervised: true, behavior_logprobs: None, behavior_top: None, behavior_support: None, token_ids: None, teacher_logprobs: None, champion_logprobs: None, message: 0, loss_weight: 1.0 };
         ChatSample { rendered: Some(Rendered { segments: vec![segment] }), ..ChatSample::default() }
     }
 
@@ -850,7 +860,7 @@ impl ChatSample {
             return Ok(EncodedSample { ids, mask, behavior, ..EncodedSample::default() });
         }
         if let Some(Rendered { segments }) = &self.rendered {
-            let (mut ids, mut mask, mut behavior, mut weights, mut teacher) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let (mut ids, mut mask, mut behavior, mut weights, mut teacher, mut champion) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
             let mut top_parts: Vec<(usize, Option<&BehaviorTop>)> = Vec::new();
             let mut support_parts: Vec<(usize, Option<&BehaviorSupport>)> = Vec::new();
             let mut answer = 0;
@@ -859,7 +869,7 @@ impl ChatSample {
             // answer is exact only in the context its sampler saw, which only its request's own ids can show (the
             // template may render the session otherwise than it was sent), so each must name them.
             let merged_session = segments.iter().any(|s| s.supervised && s.token_ids.as_ref().is_some_and(|t| t.prompt.is_some()));
-            for RenderedSegment { text, supervised, behavior_logprobs, behavior_top, behavior_support, token_ids, teacher_logprobs, message, loss_weight } in segments {
+            for RenderedSegment { text, supervised, behavior_logprobs, behavior_top, behavior_support, token_ids, teacher_logprobs, champion_logprobs, message, loss_weight } in segments {
                 if merged_session && *supervised && answer > 0 && behavior_logprobs.is_some() && token_ids.as_ref().is_none_or(|s| s.prompt.is_none()) {
                     let field = format!("messages[{message}].prompt_token_ids");
                     return Err(TemplateError::of_record(RecordFault::new(RecordRule::SessionNotAppendOnly, &field), format!(
@@ -902,6 +912,18 @@ impl ChatSample {
                     }
                     None => teacher.extend(std::iter::repeat_n(f32::NAN, encoded.len())),
                 }
+                match champion_logprobs {
+                    Some(lps) if lps.len() == encoded.len() => champion.extend_from_slice(lps),
+                    Some(lps) => {
+                        let field = format!("messages[{message}].champion_logprobs");
+                        return Err(TemplateError::of_record(RecordFault::new(RecordRule::ChampionLogprobs, &field), format!(
+                            "{field}: \"champion_logprobs\" of supervised answer {answer} holds {} values, and the answer trains {} tokens (the answer as the chat template renders it after its prompt, its end-of-turn marker and what follows it included); the champion scores each token the answer trains, one log-probability each",
+                            lps.len(),
+                            encoded.len()
+                        )));
+                    }
+                    None => champion.extend(std::iter::repeat_n(f32::NAN, encoded.len())),
+                }
                 if !*supervised {
                     context = text;
                 }
@@ -912,9 +934,16 @@ impl ChatSample {
             }
             let loss_weights = weights.iter().any(|&w| w != 1.0).then_some(weights);
             let teacher_logprobs = if teacher.iter().any(|t| !t.is_nan()) { teacher } else { Vec::new() };
+            let champion_logprobs = if champion.iter().any(|c| !c.is_nan()) { champion } else { Vec::new() };
             let behavior_top = BehaviorTop::assemble(&top_parts).map_err(TemplateError::new)?;
             let behavior_support = BehaviorSupport::assemble(&support_parts);
-            return Ok(EncodedSample { ids, mask, behavior, loss_weights, teacher: None, teacher_logprobs, truncated: self.rollout.as_ref().is_some_and(|r| r.truncated), behavior_top, behavior_support, provenance: self.provenance() });
+            return Ok(EncodedSample { ids, mask, behavior, loss_weights, teacher: None, teacher_logprobs, champion_logprobs, truncated: self.rollout.as_ref().is_some_and(|r| r.truncated), behavior_top, behavior_support, provenance: self.provenance() });
+        }
+        if let Some(at) = self.messages.iter().position(|m| m.champion_logprobs.is_some()) {
+            let field = format!("messages[{at}].champion_logprobs");
+            return Err(TemplateError::of_record(RecordFault::new(RecordRule::ChampionLogprobs, &field), format!(
+                "{field}: \"champion_logprobs\" are placed on an answer rendered as the model is asked for it; this sample still holds whole messages, whose mask also covers each turn's header (render it with answers_as_asked or answers_packed)"
+            )));
         }
         if self.rollout.as_ref().is_some_and(|r| r.has_behavior() || r.has_teacher_logprobs()) {
             return Err(TemplateError::new("\"behavior_logprobs\" and \"teacher_logprobs\" are placed on an answer rendered as the model is asked for it; this sample still holds whole messages (render it with answers_as_asked or answers_packed)".to_string()));
@@ -930,7 +959,7 @@ impl ChatSample {
             let tools = serde_json::to_string(&self.tools).map_err(|e| TemplateError::new(format!("tools: {e}")))?;
             let (ids, mask) = encoder.encode(tok, &wire_messages(&self.messages), &tools).map_err(TemplateError::new)?;
             let behavior = vec![f32::NAN; ids.len()];
-            return Ok(EncodedSample { ids, mask, behavior, loss_weights: None, teacher: None, teacher_logprobs: Vec::new(), truncated: self.rollout.as_ref().is_some_and(|r| r.truncated), behavior_top: None, behavior_support: None, provenance: self.provenance() });
+            return Ok(EncodedSample { ids, mask, behavior, loss_weights: None, teacher: None, teacher_logprobs: Vec::new(), champion_logprobs: Vec::new(), truncated: self.rollout.as_ref().is_some_and(|r| r.truncated), behavior_top: None, behavior_support: None, provenance: self.provenance() });
         }
         let messages: Vec<ChatMessage> = if opts.keep_reasoning {
             self.messages
@@ -973,12 +1002,19 @@ impl ChatSample {
         }
         let behavior = vec![f32::NAN; ids.len()];
         let loss_weights = weights.iter().any(|&w| w != 1.0).then_some(weights);
-        Ok(EncodedSample { ids, mask, behavior, loss_weights, teacher: None, teacher_logprobs: Vec::new(), truncated: self.rollout.as_ref().is_some_and(|r| r.truncated), behavior_top: None, behavior_support: None, provenance: self.provenance() })
+        Ok(EncodedSample { ids, mask, behavior, loss_weights, teacher: None, teacher_logprobs: Vec::new(), champion_logprobs: Vec::new(), truncated: self.rollout.as_ref().is_some_and(|r| r.truncated), behavior_top: None, behavior_support: None, provenance: self.provenance() })
     }
 
     /// Where the sample's rollout came from (nothing for an imitation sample).
     fn provenance(&self) -> Provenance {
         self.rollout.as_ref().map(Rollout::provenance).unwrap_or_default()
+    }
+
+    /// Whether an answer is a rehearsal answer ([`ChatMessage::champion_logprobs`]), which only an answer rendered as
+    /// asked can place.
+    #[must_use]
+    pub fn carries_champion_logprobs(&self) -> bool {
+        self.messages.iter().any(|m| m.champion_logprobs.is_some())
     }
 
     /// Whether any message carries behaviour log-probabilities, which only an answer rendered as asked can place.
@@ -1017,6 +1053,10 @@ impl ChatSample {
     /// `sum(w * CE)` over the supervised tokens divided by their count, so 0.3
     /// gives the message 0.3 of the gradient it would otherwise get. It is
     /// refused elsewhere and on a rollout record (rule `loss_weight`).
+    /// A supervised assistant answer of an imitation record may carry
+    /// `champion_logprobs`, the champion's log-probability of each token it
+    /// trains, which makes those tokens rehearsal tokens
+    /// ([`ChatMessage::champion_logprobs`], rule `champion_logprobs`).
     ///
     /// A line may instead be a raw-text record, `{"text": ...}` ([`crate::text_record`], [`Self::document`]): a
     /// document trained whole with no conversation. A file holds one kind of line, never both.
@@ -1205,6 +1245,10 @@ pub(crate) struct WireMessage {
     /// sequence-level distillation ([`crate::chat_rollout`]).
     #[serde(default)]
     pub(crate) teacher_logprob: Option<serde_json::Value>,
+    /// Only on a supervised assistant message of a supervised (imitation) record: the champion's log-probability of
+    /// each token the answer trains, for rehearsal ([`ChatMessage::champion_logprobs`]).
+    #[serde(default)]
+    pub(crate) champion_logprobs: Option<serde_json::Value>,
 }
 
 #[derive(Clone, serde::Deserialize)]
@@ -1250,6 +1294,7 @@ fn sample_from_wire(mut record: WireRecord, reader: &dyn ImageReader) -> Result<
     }
     let mut weighted = check_loss_weights(&record.messages)?.map(|at| format!("messages[{at}].loss_weight"));
     let mut spans = Vec::with_capacity(record.messages.len());
+    let mut champions = Vec::with_capacity(record.messages.len());
     for (at, m) in record.messages.iter_mut().enumerate() {
         let content = match &m.content {
             WireContent::Text(text) => Some(text.as_str()),
@@ -1261,14 +1306,17 @@ fn sample_from_wire(mut record: WireRecord, reader: &dyn ImageReader) -> Result<
             .map(|wire| chat_spans::from_wire(at, m.train, content, &wire))
             .transpose()
             .map_err(|fault| RecordError::of(RecordFault::new(RecordRule::LossWeight, &fault.field), fault.to_string()))?;
+        let champion = m.champion_logprobs.take().map(|values| check_champion(at, m, given.is_some(), &values)).transpose()?;
+        champions.push(champion);
         if given.is_some() && weighted.is_none() {
             weighted = Some(format!("messages[{at}].loss_spans"));
         }
         spans.push(given.unwrap_or_default());
     }
     let WireConversation { mut messages, media, top, support, mut sampled, teacher_logprob } = messages_from_wire_with(record.messages, reader)?;
-    for (m, spans) in messages.iter_mut().zip(spans) {
+    for ((m, spans), champion) in messages.iter_mut().zip(spans).zip(champions) {
         m.loss_spans = spans;
+        m.champion_logprobs = champion;
     }
     reader.check_record(&media)?;
     let teacher = record.teacher_context.map(|context| teacher_view(&messages, &record.tools, &media, context)).transpose()?;
@@ -1353,10 +1401,32 @@ fn sample_from_wire(mut record: WireRecord, reader: &dyn ImageReader) -> Result<
             Some(Rollout { outcome, truncated, behavior_logprobs, token_ids, teacher, teacher_logprobs, tokenizer_digest: record.tokenizer_digest, baseline_only: record.baseline_only, behavior_top, behavior_support, policy_version, sampler })
         }
     };
+    if let (Some(_), Some(at)) = (&rollout, messages.iter().position(|m| m.champion_logprobs.is_some())) {
+        let field = format!("messages[{at}].champion_logprobs");
+        return Err(RecordError::of(RecordFault::new(RecordRule::ChampionLogprobs, &field), format!("{field}: the record is a rollout, whose answers the policy sampled; a rehearsal answer is one the champion produced, in a supervised (imitation) record")));
+    }
     if let (Some(_), Some(field)) = (&rollout, weighted) {
         return Err(RecordError::of(RecordFault::new(RecordRule::LossWeight, &field), format!("{field}: the record is a rollout, whose supervised tokens a policy gradient weighs by the rollout's advantage; a loss weight belongs to a supervised (imitation) record")));
     }
     Ok(ChatSample { messages, tools: record.tools, rendered: None, media, rollout })
+}
+
+/// A message's `champion_logprobs` as the wire gives them, refused by rule `champion_logprobs` unless the message is a
+/// supervised assistant answer without a `loss_weight` or `loss_spans` (`spans`) and every value is a log-probability.
+/// Whether they number the answer's tokens is checked where the answer is encoded.
+fn check_champion(at: usize, m: &WireMessage, spans: bool, values: &serde_json::Value) -> Result<Vec<f32>, RecordError> {
+    let field = format!("messages[{at}].champion_logprobs");
+    let refuse = |why: String| Err(RecordError::of(RecordFault::new(RecordRule::ChampionLogprobs, &field), format!("{field}: {why}")));
+    if !(matches!(m.role, WireRole::Assistant) && m.train) {
+        return refuse("only a supervised \"assistant\" answer (its \"train\" is true) carries the champion's scores of its tokens".to_string());
+    }
+    if m.loss_weight.is_some() || spans {
+        return refuse("a rehearsal answer is trained by the KL-to-champion term, which reads no \"loss_weight\" or \"loss_spans\"; drop them, or the scores".to_string());
+    }
+    match chat_rollout::check_logprobs("champion_logprobs", values) {
+        Ok(values) => Ok(values),
+        Err(e) => refuse(e),
+    }
 }
 
 /// The contract of a teacher model's scores of a record's answers ([`crate::chat_rollout`], rule `teacher_scores`):
@@ -1451,7 +1521,7 @@ fn teacher_view(messages: &[ChatMessage], tools: &[minijinja::Value], media: &[I
         if m.content.trim().is_empty() {
             return refuse(format!("messages[{k}]: \"content\" is empty"));
         }
-        inserted.push(ChatMessage { role: role.to_string(), content: m.content, tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new() });
+        inserted.push(ChatMessage { role: role.to_string(), content: m.content, tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None });
     }
     let count = inserted.len();
     let mut seen = messages.to_vec();
@@ -1515,6 +1585,9 @@ fn messages_from_wire_with(wire: Vec<WireMessage>, reader: &dyn ImageReader) -> 
         if m.loss_spans.is_some() {
             return Err(format!("messages[{i}]: \"loss_spans\" weigh a supervised chat record's message; this record kind does not read them"));
         }
+        if m.champion_logprobs.is_some() {
+            return Err(format!("messages[{i}]: \"champion_logprobs\" mark a supervised chat record's rehearsal answer; this record kind does not read them"));
+        }
         if m.reasoning_content.is_some() && !matches!(m.role, WireRole::Assistant) {
             return Err(format!("messages[{i}]: only an \"assistant\" message carries \"reasoning_content\""));
         }
@@ -1552,7 +1625,7 @@ fn messages_from_wire_with(wire: Vec<WireMessage>, reader: &dyn ImageReader) -> 
         }
         token_ids.push(m.token_ids.clone().map(|answer| SampledIds { answer, prompt: m.prompt_token_ids.clone() }));
         let content = m.content.into_text(reader, m.train, &mut media).map_err(|e| format!("messages[{i}]: {e}"))?;
-        messages.push(ChatMessage { role: role.to_string(), content, tool_calls, tool_call_id: m.tool_call_id, reasoning_content: m.reasoning_content, train: m.train, loss_weight: m.loss_weight.unwrap_or(1.0), loss_spans: Vec::new() });
+        messages.push(ChatMessage { role: role.to_string(), content, tool_calls, tool_call_id: m.tool_call_id, reasoning_content: m.reasoning_content, train: m.train, loss_weight: m.loss_weight.unwrap_or(1.0), loss_spans: Vec::new(), champion_logprobs: None });
     }
     check_tool_pairing(&messages)?;
     Ok(WireConversation { messages, media, top, support, sampled: PerMessage { behavior_logprobs: behavior, behavior_top: Vec::new(), behavior_support: Vec::new(), token_ids, teacher_logprobs }, teacher_logprob })
@@ -1786,6 +1859,9 @@ pub struct EncodedSample {
     /// A teacher model's log-probability of each token, aligned with `ids` (NaN where none was recorded); empty when
     /// the record carries none ([`crate::chat_rollout`]).
     pub teacher_logprobs: Vec<f32>,
+    /// The champion's log-probability of each token, aligned with `ids` (NaN off the rehearsal tokens); empty when no
+    /// answer of the sample is a rehearsal answer ([`ChatMessage::champion_logprobs`]).
+    pub champion_logprobs: Vec<f32>,
     /// The rollout the example came from did not reach an outcome ([`crate::chat_rollout`]).
     pub truncated: bool,
     /// The sampler's top-k at each token, aligned with `ids` (`NO_TOP_ID` and NaN where none was recorded); `None` when
@@ -1818,6 +1894,9 @@ pub struct EncodedSplit {
     pub teacher: Vec<Option<(Vec<u32>, Vec<bool>)>>,
     /// A teacher model's log-probability of each token, aligned with `ids`; NaN where none was recorded.
     pub teacher_logprobs: Vec<f32>,
+    /// The champion's log-probability of each token, aligned with `ids`; NaN off the rehearsal tokens. Written as
+    /// `<split>.champion.bin` ([`crate::loader::split_champion_path`]).
+    pub champion: Vec<f32>,
     /// Whether each example's rollout did not reach an outcome, aligned with `starts`.
     pub truncated: Vec<bool>,
     /// The outcomes of the baseline-only records the split read: in their groups, never examples.
@@ -1845,9 +1924,10 @@ impl EncodedSplit {
     /// [`Self::push_with_media`] for an example of a rollout: its `rollout` (`None` for an imitation example,
     /// `Some(None)` for one without a reward of its own) and the behaviour log-probabilities `encoded` carries.
     pub fn push_rollout(&mut self, encoded: &EncodedSample, media: &[ImageBytes], rollout: Option<Option<chat_rollout::Outcome>>) {
-        let EncodedSample { ids, mask, behavior, loss_weights, teacher, teacher_logprobs, truncated, behavior_top, behavior_support, provenance } = encoded;
+        let EncodedSample { ids, mask, behavior, loss_weights, teacher, teacher_logprobs, champion_logprobs, truncated, behavior_top, behavior_support, provenance } = encoded;
         assert_eq!(ids.len(), mask.len(), "EncodedSplit::push: ids and mask differ in length");
         assert!(teacher_logprobs.is_empty() || teacher_logprobs.len() == ids.len(), "EncodedSplit::push: ids and teacher log-probabilities differ in length");
+        assert!(champion_logprobs.is_empty() || champion_logprobs.len() == ids.len(), "EncodedSplit::push: ids and champion log-probabilities differ in length");
         assert_eq!(ids.len(), behavior.len(), "EncodedSplit::push: ids and behaviour log-probabilities differ in length");
         assert!(loss_weights.as_ref().is_none_or(|w| w.len() == ids.len()), "EncodedSplit::push: ids and loss weights differ in length");
         assert!(behavior_top.as_ref().is_none_or(|t| t.tokens() == ids.len()), "EncodedSplit::push: ids and top-k rows differ in length");
@@ -1891,6 +1971,11 @@ impl EncodedSplit {
             self.teacher_logprobs.extend(std::iter::repeat_n(f32::NAN, ids.len()));
         } else {
             self.teacher_logprobs.extend_from_slice(teacher_logprobs);
+        }
+        if champion_logprobs.is_empty() {
+            self.champion.extend(std::iter::repeat_n(f32::NAN, ids.len()));
+        } else {
+            self.champion.extend_from_slice(champion_logprobs);
         }
         match loss_weights {
             Some(weights) => self.loss_weights.extend_from_slice(weights),
@@ -1946,6 +2031,8 @@ pub fn write_split(dir: &Path, split: &str, data: &EncodedSplit) -> io::Result<(
     crate::loader::write_split_weights(dir, split, weighted.then_some(data.loss_weights.as_slice()))?;
     chat_rollout::write_teacher(dir, split, &data.teacher)?;
     chat_rollout::write_teacher_logprobs(dir, split, &data.teacher_logprobs)?;
+    // A split without a rehearsal token writes no champion file (`write_split_champion` removes a stale one).
+    crate::loader::write_split_champion(dir, split, Some(&data.champion))?;
     crate::chat_media::write(dir, split, &data.media)
 }
 
@@ -2036,7 +2123,7 @@ mod tests {
 
 
     fn answering(content: &str, train: bool) -> ChatMessage {
-        ChatMessage { role: "assistant".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new() }
+        ChatMessage { role: "assistant".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None }
     }
 
     /// A model asked not to reason is trained on what it is asked from: each
@@ -2067,7 +2154,7 @@ mod tests {
     #[test]
     fn each_answer_of_a_dialogue_is_trained_as_the_model_is_asked_for_it() {
         let tmpl = ChatTemplate::compile(&std::fs::read_to_string(brain_testutil::testdata("qwen3/chat_template.jinja")).unwrap()).unwrap();
-        let turn = |role: &str, text: &str, train: bool| ChatMessage { role: role.into(), content: text.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new() };
+        let turn = |role: &str, text: &str, train: bool| ChatMessage { role: role.into(), content: text.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None };
         let dialogue = ChatSample {
             messages: vec![turn("system", "s", false), turn("user", "q1", false), turn("assistant", "a1", true), turn("user", "q2", false), turn("assistant", "a2", true)],
             ..ChatSample::default()

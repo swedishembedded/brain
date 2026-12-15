@@ -199,6 +199,12 @@ pub enum RecordRule {
     /// answers as they were sampled and the turns between), or a later answer with `behavior_logprobs` names no
     /// `token_ids` and `prompt_token_ids` to show it. Its producer sends the session as one record per call instead.
     SessionNotAppendOnly,
+    /// A supervised answer's `champion_logprobs` (the champion's log-probability of each of its tokens, for
+    /// rehearsal) stated so that they cannot be the champion's scores of the tokens the answer trains: on a message
+    /// that is not a supervised assistant answer, on a rollout record (whose tokens the policy sampled), beside a
+    /// `loss_weight` or `loss_spans`, a value that is not a log-probability, or not one value per supervised token of
+    /// the answer as the template renders it after its prompt.
+    ChampionLogprobs,
 }
 
 /// The training-record contract this build of brain holds records to: its name, as the example set's `manifest.json`
@@ -265,6 +271,7 @@ impl RecordRule {
             RecordRule::BehaviorSupport => "behavior_support",
             RecordRule::TeacherScores => "teacher_scores",
             RecordRule::SessionNotAppendOnly => "session_not_append_only",
+            RecordRule::ChampionLogprobs => "champion_logprobs",
         }
     }
 }

@@ -322,6 +322,17 @@ breaks anyway (a word, a line) to train on the tokens inference sees. Refused by
 weight below 0, spans out of order or overlapping, a content given as a list of parts, a rollout record, a template
 that does not render the content verbatim, and a family whose own chat encoding replaces the template.
 
+A supervised assistant answer may also rehearse what the champion (the released model a run must not regress from)
+already does: `"champion_logprobs": [<number>, ...]` gives the champion's log-probability of each token the answer
+trains, as the template renders it after its prompt (its end-of-turn marker and what the template writes after it
+included; the `score` action of the champion gives them, and the served training API's `render` shows the tokens).
+Those tokens train by the KL-to-champion term `beta * (e^u - u - 1)`, `u` the policy's log-probability less the
+champion's, instead of cross-entropy: zero where the two agree, and in expectation over the champion's tokens
+`beta * KL(champion || policy)`, at `beta` 1. Each step reports `champion_kl`. A record with such an answer
+is trained answer by answer as asked (or packed). Refused by rule `champion_logprobs`, naming the field: on a message
+that is not a supervised assistant answer, on a rollout record, beside `loss_weight` or `loss_spans`, a value above 0,
+or not one value per token the answer trains.
+
 The three fine-tuners (`ChatFineTune`, `ChatFullFineTune`,
 `PreferenceFineTune`) take `.arch("qwen3")` or `.arch("qwen35")`, the
 architecture's `brain_arch` id. `ChatFineTune` on `qwen35`, the Qwen3.8-27B
