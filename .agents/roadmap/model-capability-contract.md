@@ -9,51 +9,85 @@ Scope: What a caller (an orchestrator, an examination service, an agent runtime)
 
 - **Versioned card (BRAIN-001, BRAIN-009, INT-001, INT-005).** OpenAI and OpenRouter cards carry `card`
   (`brain.model_card` v1): `capabilities{text_generation, structured_output, tool_calls, embeddings,
-  document_understanding}`, `constraints{max_context_tokens, backends, devices}`, `certification{status,
-  evaluation_ref}`, `revision`, `digest`, plus `system_fingerprint` (also on chat replies). Derived from the manifest,
-  the certification table and `ResidentModel::weights_identity`; nothing per model. A frozen literal card in
-  `crates/apiserve/tests/it/api.rs` (`an_old_consumer_reads_every_field_it_read_before_the_card_was_versioned`)
-  holds the unversioned fields. `brain pull` fetches every file at one commit and records it (`brain.revision`).
+  document_understanding}`, `constraints{max_context_tokens, embedding_dim, max_input_tokens, backends, devices}`,
+  `certification{status, capabilities, evaluation_ref}`, `revision`, `digest`, plus `system_fingerprint` (also on chat
+  replies). Derived from the manifest, the certification tables and `ResidentModel::weights_identity`; nothing per
+  model. Text, embedding and OCR residents hash their weights in the background
+  (`llmserve::adapter_release::WeightsDigest`, cached across restarts), so their cards carry `digest` and a
+  fingerprint once hashed; embedders state `embedding_dim` and `max_input_tokens` from the checkpoint config. A frozen
+  literal card in `crates/apiserve/tests/it/api.rs`
+  (`an_old_consumer_reads_every_field_it_read_before_the_card_was_versioned`) holds the unversioned fields. `brain pull`
+  fetches every file at one commit and records it (`brain.revision`).
+- **Per-capability certification and `evaluation_ref` (BRAIN-007, BRAIN-009, BRAIN-011).** The capability matrix
+  declaration (`scripts/gates/training-capabilities.tsv`) has `structured_output`, `tool_calls`, `embeddings` and
+  `document_understanding` cells per served architecture; the generator renders them and compiles
+  `brain_arch::support::CAPABILITIES`. `certification.capabilities` gives each declared capability `production` only
+  on a production architecture with that capability's cell (text generation needs the former only). Certified: qwen35
+  structured output; qwen3, inkling2, ricursive tool calls; qwen3, lfm2 embeddings; deepseek2ocr document
+  understanding. A version 2 adapter release manifest carries `evaluation {ref, digest}` (validated on read and before
+  publishing; v1 manifests read as before, an older server refuses v2); it is echoed as `adapter.evaluation`,
+  `certification.evaluation_ref` and the reply's `brain.adapter`. The rollback procedure for a release is in
+  `docs/guides/serving/serving.md`.
+- **OCR (BRAIN-007).** The shared OCR front end's tests (a request cancelled before admission loads nothing; a page
+  cancelled while it waits for the encoder is never encoded) fill the cancel cell of both OCR architectures, so
+  DeepSeek-OCR is `production`; DeepSeek-OCR-2 stays `preview` (no serving test of its paged engine). DeepSeek-OCR is
+  the one certified by these code facts, not by a measured comparison. The grounding-mode output (`<|ref|>`/`<|det|>`
+  spans, boxes on the 0-999 scale of the page as sent, text verbatim) is a documented contract
+  (`docs/reference/models/deepseek2ocr.md`).
+- **Token counts.** `count_tokens` (llmserve) answers the `prompt_tokens` a `generate` request renders and encodes,
+  with no decode; every scheduler-backed chat resident and the mock declare it, and `POST /v1/messages/count_tokens`
+  answers it (a chat model without it is a 400, never an estimate).
 - **Per-request resources (BRAIN-008).** The scheduler times each request and splits each iteration's time evenly
   among the sequences it carried; replies carry `brain.resources{queue_ms, prefill_ms, decode_ms, compute_ms}`.
   `/v1/embeddings` usage is the model's measured count only (no estimate).
 - **Structured output (BRAIN-003) and exact forced tool calls (BRAIN-004).** `data::json_constraint` compiles a
-  `response_format` (bounded JSON Schema subset) or a framed `<tool_call>` to a byte-level matcher; the shared
-  scheduler masks each constrained sequence's row on the host (`Scheduler::submit_constrained`). Declared by the
-  residents that serve through `llmserve`'s scheduler loop (Qwen3, Qwen3.8, Qwen3.5/3.6 MoE, Qwen4, Ouro, Huginn,
-  EdgeRock, Ripple), so `structured_output` is true for them only. Spec tests on a tiny random Qwen3.8 on the CPU
-  (`crates/catalog/tests/it/structured_output.rs`): every answer at temperature 1 ends and validates, a forced call
-  names its function with schema-valid arguments, unconstrained neighbours answer as alone, hostile formats are
-  refused before decoding.
+  `response_format` (bounded JSON Schema subset) or a framed call to a byte-level matcher; the shared scheduler masks
+  each constrained sequence's row on the host (`Scheduler::submit_constrained`). Declared by the residents that serve
+  through `llmserve`'s scheduler loop on decoders that read rows back (Qwen3, Qwen3.8 fp32 and released GGUF,
+  Qwen3.5/3.6 MoE, Qwen4, Ouro, Huginn, EdgeRock, Ripple, Inkling 2), so `structured_output` is true for them only.
+  A typed-message reply (Inkling 2) is held to one text message holding the answer, a forced call to one tool-call
+  message. Spec tests on a tiny random Qwen3.8 on the CPU (`crates/catalog/tests/it/structured_output.rs`);
+  `samples/python/api/structured-output` ran end to end on the real Qwen3-0.6B on the CPU (schema-valid answer at
+  temperature 0.7, forced `get_weather` call); `tests/e2e/api_conformance.bats` asserts the mock's 400 over a socket.
+
+## Measured
+
+- **Host-side answer mask, Qwen3 vocabulary (151 669 tokens).** `crates/data/tests/it/json_constraint_cost.rs`
+  (`--ignored --nocapture`, release profile, Xeon E5-2690 v3, 48 threads shared with other jobs at load average
+  about 39, 2026-12-14): trie built once per tokenizer in 185 ms. Per constrained step, answers drawn uniformly among
+  allowed tokens: a free string field 70 ms median (p90 87 ms, max 108 ms); an invoice schema 0.2 ms median but p90
+  78 ms (its string steps). A string-content step walks most of the trie, so on a P40 decode step of tens of
+  milliseconds the host mask dominates every string token of a constrained row. Phase 2 (a mask on the device, or a
+  per-state allowed-set cache for string interiors) is warranted before structured output is offered for long
+  free-text fields at batch; short enum/number answers are cheap. The full-row readback per constrained step on the
+  P40 decoders is still unmeasured (needs a GPU).
 
 ## Needs a GPU run or hardware
 
-- Measurement of the served candidates on the owner's GPUs, one bounded job each, recorded in their ledgers: the
-  agent LLMs (Qwen3 8B class, Qwen3.8-27B Q4_K_M: tool-call turn latency, tokens/s at 1/8/16 streams, context that
-  fits), the embedders (LFM2.5-350M vs Qwen3-Embedding-0.6B: passages/s, recall on a set the knowledge owner
-  supplies), the OCR models (DeepSeek-OCR vs OCR-2: pages/s, field accuracy on a sample the examination owner
-  supplies). Output: a local-vs-remote decision per function. Needs GPU time agreed with the owner.
-- Cost of the host-side mask on a real vocabulary (150k-250k tokens) and of the full-row readback per constrained
-  step on the P40 decoders: unmeasured. A string-content step walks most of the trie; if it dominates the step,
-  phase 2 is a mask on the device so constrained rows keep the decode window.
+- B-1 measurement, BLOCKED-OPERATOR: both P40s were in use whenever checked on 2026-12-14/15 (gpu0 13.4 GB at 100 %,
+  gpu1 21.5 GB held), and the brief allows a job only on an idle card. In the store: Qwen/Qwen3-8B,
+  Qwen/Qwen3-Embedding-0.6B, ggml-org/DeepSeek-OCR-GGUF; not in the store (needs `brain pull` by the operator):
+  LFM2.5-350M, deepseek-ai/DeepSeek-OCR-2. With a card idle, from a release build:
+  `brain serve --device gpu0 --openai 18791 --api-keys-out K --ready-file R`, then the bounded client (chat:
+  128 tokens per stream at 1, 8 and 16 streams after a warm-up, a forced and an auto tool-call turn three times each;
+  embeddings: 64 Swedish passages at batch 1, 16, 64; OCR: one page then four at once, 512 tokens), each under
+  `timeout 300`, and kill only that server's PID. Output: a local-vs-remote decision per function, recorded here and
+  in the model ledgers. Recall and field accuracy need the sets the knowledge and examination owners supply.
 
 ## Open
 
 - Properties of a constrained object are written in name order: a parsed schema keeps no other (the workspace's
   `serde_json` sorts keys). Writing them in the request's order needs the schema read as raw text.
-- `revision` and `digest` are filled for the residents whose base an adapter registry hashes (the text-generation
-  residents); an embedder, an OCR model and an image model report neither, so their `system_fingerprint` is null
-  (see `embeddings.md` for the embedder fingerprint).
-- `certification.evaluation_ref` is always null: per-capability certification cells and an optional
-  reference+digest in the adapter release manifest (BRAIN-011) are not built.
-- `document_understanding` is the manifest's `document-understanding` task tag, set on the OCR models; certifying one
-  OCR architecture to `production` and documenting the grounding-box output as a contract (BRAIN-007) are open.
 - Reranking (BRAIN-006): built only if the embedder measurement misses the examination threshold and a remote
   reranker is not cheaper.
-- `POST /v1/messages/count_tokens` still answers a characters/4 estimate, not the model's tokenizer count.
-- A forced tool call on a chat format that does not write `<tool_call>` JSON (Qwen3.8 XML, typed messages) is still
-  checked only after generation.
-- Inkling 2 does not declare `response_format`: its serving path was not confirmed to run through the scheduler loop
-  that applies the mask.
-- No sample exercises `response_format` yet, and `tests/e2e/api_conformance.bats` does not assert its refusal by the
-  mock model over a socket.
+- A forced tool call on a chat format that writes neither `<tool_call>` JSON nor typed messages (Qwen3.8 XML, DSML) is
+  still checked only after generation.
+- Structured output is certified on qwen35 only; another scheduler engine earns the cell with a constrained run on its
+  own decoder. DeepSeek-OCR-2 needs a serving test to reach `production`.
+- An image model reports no `revision`/`digest`. The Anthropic stream's `message_start` `input_tokens` is still the
+  characters/4 heuristic (the closing `message_delta` carries the real count).
+- Batched ragged `embed` through the residency executor (BRAIN-005) is not built. Qwen3-Embedding is the candidate the
+  code facts pick: it is causal, so right-padding a batch to its longest input leaves every sequence's last-token
+  hidden state exact (`Qwen::forward_hidden` over `set_batch`), whereas LFM2.5 is bidirectional and needs pad key
+  masks and zeroed pad states in its conv layers first. Today LFM2.5 batches equal-length inputs only and the
+  Qwen3-Embedding resident embeds one request at a time.

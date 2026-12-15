@@ -29,12 +29,9 @@ downstream project.
   32768 tokens for a 0.6B model; the existing int8 paged-KV serving path
   (`crates/qwen3/src/serve.rs`) was not wired into the `embed` action, which
   stays fp32 and decode-only (no paged batching).
-- An embedding model carries no fingerprint in `/v1/models`: the card's
-  `digest` and `system_fingerprint` are filled for models whose resident hashes
-  its base (the text-generation residents with an adapter registry), and an
-  embedder reports none. Its fingerprint should cover the weights digest,
-  tokenizer digest, pooling, normalisation, instruction convention and
-  dimensions. Without it a caller cannot tell when it must rebuild a vector
+- An embedder's card names its weights (`revision`, `digest`, `system_fingerprint` from the weights digest) and
+  `embedding_dim`/`max_input_tokens`, but its fingerprint does not yet cover the tokenizer digest, pooling,
+  normalisation and instruction convention, so a change to those alone does not tell a caller to rebuild a vector
   index (BRAIN-005, BRAIN-009).
 - Decoding an `embed` outcome into a vector (pooled blob or `mean`) is done in
   the HTTP handler only. The SDK needs one typed output, so that no caller

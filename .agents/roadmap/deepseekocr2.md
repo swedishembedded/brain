@@ -21,6 +21,10 @@ serving crate, an ONNX/NPU export of the resampler, and user docs.
 
 ## Not started (outside this release)
 
+- A serving test of the paged engine on the real decoder (the serving matrix's `serve` cell, as DeepSeek-OCR's
+  `serve_real.rs`): without it the architecture stays `preview` on the model card although its cancel and batch
+  cells are certified.
+
 - An ONNX export of SAM's windowed attention with decomposed relative-position
   bias (the vision tower's NPU path).
 - A native fast path for SAM's CPU forward; bf16 tensor-core linears in the
