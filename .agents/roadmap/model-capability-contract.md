@@ -53,14 +53,19 @@ Scope: What a caller (an orchestrator, an examination service, an agent runtime)
 ## Measured
 
 - **Host-side answer mask, Qwen3 vocabulary (151 669 tokens).** `crates/data/tests/it/json_constraint_cost.rs`
-  (`--ignored --nocapture`, release profile, Xeon E5-2690 v3, 48 threads shared with other jobs at load average
-  about 39, 2026-12-14): trie built once per tokenizer in 185 ms. Per constrained step, answers drawn uniformly among
-  allowed tokens: a free string field 70 ms median (p90 87 ms, max 108 ms); an invoice schema 0.2 ms median but p90
-  78 ms (its string steps). A string-content step walks most of the trie, so on a P40 decode step of tens of
-  milliseconds the host mask dominates every string token of a constrained row. Phase 2 (a mask on the device, or a
-  per-state allowed-set cache for string interiors) is warranted before structured output is offered for long
-  free-text fields at batch; short enum/number answers are cheap. The full-row readback per constrained step on the
-  P40 decoders is still unmeasured (needs a GPU).
+  (`--ignored --nocapture`, release profile, Xeon E5-2690 v3, 48 threads shared with other jobs, answers drawn
+  uniformly among allowed tokens). Walking the whole trie at every step (2026-12-15, load average 95-122): a free
+  string field 69.0 ms median (p90 84.9 ms, max 101.6 ms); an invoice schema 0.18 ms median, p90 67.2 ms (its string
+  steps). With the vocabulary classified once per string state (`StringClass`: tokens that stay inside, sorted by
+  the room below `maxLength` they need; tokens that close the string, as a trie over their bytes after the quote,
+  walked from the matcher with the string closed), same benchmark, same day, load average 127-141: free string
+  0.54 ms median (p90 0.55 ms; max 20.4 ms is a state's first use, which builds its class), invoice 0.21 ms median
+  (p90 0.55 ms, max 3.6 ms). Exactness: the class lookup equals the whole-trie walk at every step of random walks on
+  a synthetic vocabulary of quote, escape and split-UTF-8 pieces, and on the real Qwen3 vocabulary
+  (`json_constraint::tests::the_string_interior_mask_equals_a_walk_*`). At about half a millisecond the host mask no
+  longer dominates a P40 decode step of tens of milliseconds, so the device-side mask is not built; it is reopened
+  only if the per-step full-row readback of a constrained row, still unmeasured on the P40 decoders (needs a GPU),
+  turns out to dominate.
 
 ## Needs a GPU run or hardware
 

@@ -23,8 +23,11 @@
 //! - Numbers are bounded in digits ([`MAX_INT_DIGITS`], [`MAX_FRAC_DIGITS`], [`MAX_EXP_DIGITS`]) and whitespace between
 //!   tokens in run length ([`MAX_WS_RUN`]), so a model cannot stall in either.
 //! - [`ConstraintVocab`] is a tokenizer's vocabulary as a byte trie, built once; [`Constraint`] walks it with the
-//!   matcher to find the tokens that keep the answer valid. Special tokens never write text: one is allowed only where
-//!   the grammar names it ([`Item::Special`]), and the stop tokens only once the answer is complete.
+//!   matcher to find the tokens that keep the answer valid. Inside a string, where nearly every token continues, the
+//!   vocabulary is instead classified once per string state (stays inside, needing so much room below `maxLength`;
+//!   closes the string, followed by these bytes), so such a step is a lookup plus a walk of the closing tokens only.
+//!   Special tokens never write text: one is allowed only where the grammar names it ([`Item::Special`]), and the stop
+//!   tokens only once the answer is complete.
 
 use std::sync::Arc;
 
@@ -587,7 +590,7 @@ impl Matcher {
                     Fed::No
                 }
             }
-            Frm::Str { min, max, chars, at } => self.string(min, max, chars, at, b),
+            Frm::Str { min, max, chars, at } => string(min, max, chars, at, b),
             Frm::Num { integer, at } => number(integer, at, b),
             Frm::Object { node, next, at } => {
                 let Node::Object(props) = &g.nodes[node] else { unreachable!("an object frame is over an object node") };
@@ -803,49 +806,59 @@ impl Matcher {
         }
     }
 
-    fn string(&self, min: usize, max: Option<usize>, chars: usize, at: StrAt, b: u8) -> Fed {
-        let more = max.is_none_or(|max| chars < max);
-        let next = |chars, at| Fed::Took(vec![Frm::Str { min, max, chars, at }]);
-        match at {
-            StrAt::Plain => match b {
-                b'"' if chars >= min => Fed::Took(vec![]),
-                b'"' => Fed::No,
-                b'\\' if more => next(chars, StrAt::Escape),
-                0x00..=0x1f => Fed::No,
-                0x20..=0x7f if more => next(chars + 1, StrAt::Plain),
-                0xc2..=0xdf if more => next(chars + 1, StrAt::Utf8 { left: 1, lo: 0x80, hi: 0xbf }),
-                0xe0 if more => next(chars + 1, StrAt::Utf8 { left: 2, lo: 0xa0, hi: 0xbf }),
-                0xed if more => next(chars + 1, StrAt::Utf8 { left: 2, lo: 0x80, hi: 0x9f }),
-                0xe1..=0xef if more => next(chars + 1, StrAt::Utf8 { left: 2, lo: 0x80, hi: 0xbf }),
-                0xf0 if more => next(chars + 1, StrAt::Utf8 { left: 3, lo: 0x90, hi: 0xbf }),
-                0xf4 if more => next(chars + 1, StrAt::Utf8 { left: 3, lo: 0x80, hi: 0x8f }),
-                0xf1..=0xf3 if more => next(chars + 1, StrAt::Utf8 { left: 3, lo: 0x80, hi: 0xbf }),
-                _ => Fed::No,
-            },
-            StrAt::Utf8 { left, lo, hi } => {
-                if !(lo..=hi).contains(&b) {
-                    return Fed::No;
-                }
-                if left == 1 {
-                    next(chars, StrAt::Plain)
-                } else {
-                    next(chars, StrAt::Utf8 { left: left - 1, lo: 0x80, hi: 0xbf })
-                }
-            }
-            StrAt::Escape => match b {
-                b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => next(chars + 1, StrAt::Plain),
-                b'u' => next(chars + 1, StrAt::Hex(4)),
-                _ => Fed::No,
-            },
-            // A `\u` escape is one character; a surrogate pair written as two escapes counts as two, as a validator
-            // counting UTF-16 units would, which can only make a written string shorter than its bound.
-            StrAt::Hex(left) => {
-                if !b.is_ascii_hexdigit() {
-                    return Fed::No;
-                }
-                next(chars, if left == 1 { StrAt::Plain } else { StrAt::Hex(left - 1) })
-            }
-        }
+}
+
+fn string(min: usize, max: Option<usize>, chars: usize, at: StrAt, b: u8) -> Fed {
+    match str_byte(at, b) {
+        StrByte::Close if chars >= min => Fed::Took(vec![]),
+        StrByte::On { at, counts, guarded } if !guarded || max.is_none_or(|max| chars < max) => Fed::Took(vec![Frm::Str { min, max, chars: chars + usize::from(counts), at }]),
+        _ => Fed::No,
+    }
+}
+
+/// What one byte does inside a string, before the string's length bounds apply.
+#[derive(Clone, Copy, Debug)]
+enum StrByte {
+    /// The closing quote (allowed once the string reaches its `minLength`).
+    Close,
+    /// The string goes on in state `at`. `counts` when the byte starts a character; `guarded` when it may come only
+    /// while the string is below its `maxLength` (it starts a character, or an escape that will).
+    On { at: StrAt, counts: bool, guarded: bool },
+    No,
+}
+
+fn str_byte(at: StrAt, b: u8) -> StrByte {
+    let starts = |at| StrByte::On { at, counts: true, guarded: true };
+    let then = |at, counts| StrByte::On { at, counts, guarded: false };
+    match at {
+        StrAt::Plain => match b {
+            b'"' => StrByte::Close,
+            b'\\' => StrByte::On { at: StrAt::Escape, counts: false, guarded: true },
+            0x00..=0x1f => StrByte::No,
+            0x20..=0x7f => starts(StrAt::Plain),
+            0xc2..=0xdf => starts(StrAt::Utf8 { left: 1, lo: 0x80, hi: 0xbf }),
+            0xe0 => starts(StrAt::Utf8 { left: 2, lo: 0xa0, hi: 0xbf }),
+            0xed => starts(StrAt::Utf8 { left: 2, lo: 0x80, hi: 0x9f }),
+            0xe1..=0xef => starts(StrAt::Utf8 { left: 2, lo: 0x80, hi: 0xbf }),
+            0xf0 => starts(StrAt::Utf8 { left: 3, lo: 0x90, hi: 0xbf }),
+            0xf4 => starts(StrAt::Utf8 { left: 3, lo: 0x80, hi: 0x8f }),
+            0xf1..=0xf3 => starts(StrAt::Utf8 { left: 3, lo: 0x80, hi: 0xbf }),
+            _ => StrByte::No,
+        },
+        StrAt::Utf8 { left, lo, hi } => match (lo..=hi).contains(&b) {
+            false => StrByte::No,
+            true if left == 1 => then(StrAt::Plain, false),
+            true => then(StrAt::Utf8 { left: left - 1, lo: 0x80, hi: 0xbf }, false),
+        },
+        StrAt::Escape => match b {
+            b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => then(StrAt::Plain, true),
+            b'u' => then(StrAt::Hex(4), true),
+            _ => StrByte::No,
+        },
+        // A `\u` escape is one character; a surrogate pair written as two escapes counts as two, as a validator
+        // counting UTF-16 units would, which can only make a written string shorter than its bound.
+        StrAt::Hex(left) if b.is_ascii_hexdigit() => then(if left == 1 { StrAt::Plain } else { StrAt::Hex(left - 1) }, false),
+        StrAt::Hex(_) => StrByte::No,
     }
 }
 
@@ -911,50 +924,161 @@ fn seq_from(g: &Grammar, node: NodeId, index: usize) -> Vec<Frm> {
     }
 }
 
+/// A byte trie whose nodes carry values (token ids, or indices into a table) where an inserted byte string ends.
+#[derive(Debug)]
+struct Trie {
+    /// `children[n]` are `(byte, node)` pairs; node 0 is the root.
+    children: Vec<Vec<(u8, u32)>>,
+    /// The values whose bytes end at each node.
+    ends: Vec<Vec<u32>>,
+}
+
+impl Trie {
+    fn new() -> Trie {
+        Trie { children: vec![Vec::new()], ends: vec![Vec::new()] }
+    }
+
+    fn insert(&mut self, bytes: &[u8], value: u32) {
+        let mut at = 0usize;
+        for &b in bytes {
+            at = match self.children[at].iter().find(|(c, _)| *c == b) {
+                Some(&(_, n)) => n as usize,
+                None => {
+                    self.children.push(Vec::new());
+                    self.ends.push(Vec::new());
+                    let n = self.children.len() - 1;
+                    self.children[at].push((b, n as u32));
+                    n
+                }
+            };
+        }
+        self.ends[at].push(value);
+    }
+
+    /// Call `on_end` with every value whose bytes `start` reads in full, depth first. `path[d]` is the matcher after
+    /// the first `d` bytes of the current prefix, each reused in place so a walk allocates no matchers once warm.
+    fn walk(&self, start: &Matcher, path: &mut Vec<Matcher>, mut on_end: impl FnMut(u32)) {
+        self.ends[0].iter().for_each(|&v| on_end(v));
+        if path.is_empty() {
+            path.push(start.clone());
+        } else {
+            path[0].clone_from(start);
+        }
+        let mut walk: Vec<(u32, usize, usize)> = vec![(0, 0, 0)]; // (trie node, depth, next child)
+        while let Some(&mut (node, depth, ref mut child)) = walk.last_mut() {
+            let kids = &self.children[node as usize];
+            if *child >= kids.len() {
+                walk.pop();
+                continue;
+            }
+            let (b, next) = kids[*child];
+            *child += 1;
+            if path.len() <= depth + 1 {
+                let m = path[depth].clone();
+                path.push(m);
+            } else {
+                let (head, tail) = path.split_at_mut(depth + 1);
+                tail[0].clone_from(&head[depth]);
+            }
+            if path[depth + 1].step(b) {
+                self.ends[next as usize].iter().for_each(|&v| on_end(v));
+                walk.push((next, depth + 1, 0));
+            }
+        }
+    }
+}
+
+/// The vocabulary sorted by what each token does to a string entered in one [`StrAt`] state, so the mask inside a
+/// string is a lookup rather than a walk of the whole trie. Only the tokens that close the string depend on what the
+/// grammar expects after it; those are walked, from the matcher with the string closed.
+#[derive(Debug)]
+struct StringClass {
+    /// The tokens whose bytes all stay inside the string, as `(room, token)` ascending by the characters of room
+    /// below the string's `maxLength` each needs.
+    inside: Vec<(u32, u32)>,
+    /// The tokens that close the string: a trie over the bytes after the closing quote, whose values index `closers`.
+    after_close: Trie,
+    closers: Vec<Closer>,
+}
+
+/// A token that closes a string: the characters it writes before the quote and the room it needs for them.
+#[derive(Clone, Copy, Debug)]
+struct Closer {
+    token: u32,
+    chars: u32,
+    room: u32,
+}
+
+impl StringClass {
+    fn new(vocab: &ConstraintVocab, start: StrAt) -> StringClass {
+        let mut class = StringClass { inside: Vec::new(), after_close: Trie::new(), closers: Vec::new() };
+        'tokens: for (token, bytes) in vocab.bytes.iter().enumerate() {
+            let Some(bytes) = bytes else { continue };
+            let (mut at, mut chars, mut room) = (start, 0u32, 0u32);
+            for (i, &b) in bytes.iter().enumerate() {
+                match str_byte(at, b) {
+                    StrByte::Close => {
+                        class.after_close.insert(&bytes[i + 1..], class.closers.len() as u32);
+                        class.closers.push(Closer { token: token as u32, chars, room });
+                        continue 'tokens;
+                    }
+                    StrByte::On { at: next, counts, guarded } => {
+                        if guarded {
+                            room = chars + 1;
+                        }
+                        chars += u32::from(counts);
+                        at = next;
+                    }
+                    StrByte::No => continue 'tokens,
+                }
+            }
+            class.inside.push((room, token as u32));
+        }
+        class.inside.sort_unstable();
+        class
+    }
+}
+
 /// A tokenizer's vocabulary as a byte trie, for [`Constraint`]: built once per tokenizer and shared.
 pub struct ConstraintVocab {
-    /// Trie nodes; node 0 is the root. `children[n]` are `(byte, node)` pairs.
-    children: Vec<Vec<(u8, u32)>>,
-    /// The tokens whose bytes end at each node.
-    ends: Vec<Vec<u32>>,
+    trie: Trie,
     /// The bytes each token writes; `None` for one left out of the trie.
     bytes: Vec<Option<Box<[u8]>>>,
+    /// The [`StringClass`] of each string state met so far, built on first use (at most one per [`StrAt`] value).
+    strings: std::sync::Mutex<Vec<(StrAt, Arc<StringClass>)>>,
 }
 
 impl ConstraintVocab {
     /// The trie over every token `bytes_of` gives bytes for; `None` leaves the token out (a special token, which never
     /// writes text, or an id the tokenizer does not use).
     pub fn new(vocab: usize, bytes_of: impl Fn(u32) -> Option<Vec<u8>>) -> ConstraintVocab {
-        let mut children: Vec<Vec<(u8, u32)>> = vec![Vec::new()];
-        let mut ends: Vec<Vec<u32>> = vec![Vec::new()];
+        let mut trie = Trie::new();
         let mut table = Vec::with_capacity(vocab);
         for id in 0..vocab as u32 {
             let Some(bytes) = bytes_of(id).filter(|b| !b.is_empty()) else {
                 table.push(None);
                 continue;
             };
-            let mut at = 0usize;
-            for &b in &bytes {
-                at = match children[at].iter().find(|(c, _)| *c == b) {
-                    Some(&(_, n)) => n as usize,
-                    None => {
-                        children.push(Vec::new());
-                        ends.push(Vec::new());
-                        let n = children.len() - 1;
-                        children[at].push((b, n as u32));
-                        n
-                    }
-                };
-            }
-            ends[at].push(id);
+            trie.insert(&bytes, id);
             table.push(Some(bytes.into_boxed_slice()));
         }
-        ConstraintVocab { children, ends, bytes: table }
+        ConstraintVocab { trie, bytes: table, strings: std::sync::Mutex::new(Vec::new()) }
     }
 
     /// The bytes token `id` writes; `None` for a token left out (special, or unused).
     pub fn bytes(&self, id: u32) -> Option<&[u8]> {
         self.bytes.get(id as usize).and_then(|b| b.as_deref())
+    }
+
+    fn string_class(&self, at: StrAt) -> Arc<StringClass> {
+        // A poisoned lock held only finished classes: what it holds is still sound.
+        let mut known = self.strings.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, class)) = known.iter().find(|(state, _)| *state == at) {
+            return class.clone();
+        }
+        let class = Arc::new(StringClass::new(self, at));
+        known.push((at, class.clone()));
+        class
     }
 }
 
@@ -964,7 +1088,7 @@ pub struct Constraint {
     matcher: Matcher,
     /// The tokens that end the sequence, allowed exactly when the answer is complete.
     stops: Vec<u32>,
-    /// Matchers along the trie walk, reused between steps.
+    /// Matchers along a trie walk, reused between steps.
     path: Vec<Matcher>,
     allowed: Vec<bool>,
 }
@@ -983,13 +1107,14 @@ impl Constraint {
     /// special token the grammar names next, the stop tokens once the answer is complete, else every token whose bytes
     /// the matcher reads. A matcher that refused a token (which the mask never offers) allows only the stop tokens.
     pub fn allowed(&mut self, row_len: usize) -> &[bool] {
+        self.fill(row_len, true)
+    }
+
+    /// [`Self::allowed`]; inside a string by its [`StringClass`] when `by_class`, else by walking the whole trie (the
+    /// reference the class lookup is tested against).
+    fn fill(&mut self, row_len: usize, by_class: bool) -> &[bool] {
         self.allowed.clear();
         self.allowed.resize(row_len, false);
-        let allow = |allowed: &mut Vec<bool>, id: u32| {
-            if let Some(slot) = allowed.get_mut(id as usize) {
-                *slot = true;
-            }
-        };
         if self.matcher.complete() || self.matcher.dead {
             for &s in &self.stops {
                 allow(&mut self.allowed, s);
@@ -1011,34 +1136,11 @@ impl Constraint {
             allow(&mut self.allowed, id);
             return &self.allowed;
         }
-        // Depth-first over the trie: `path[d]` is the matcher after the first `d` bytes of the current prefix, each
-        // reused in place so a walk allocates nothing once warm.
-        if self.path.is_empty() {
-            self.path.push(self.matcher.clone());
-        } else {
-            self.path[0].clone_from(&self.matcher);
-        }
-        let mut walk: Vec<(u32, usize, usize)> = vec![(0, 0, 0)]; // (trie node, depth, next child)
-        while let Some(&mut (node, depth, ref mut child)) = walk.last_mut() {
-            let kids = &self.vocab.children[node as usize];
-            if *child >= kids.len() {
-                walk.pop();
-                continue;
-            }
-            let (b, next) = kids[*child];
-            *child += 1;
-            if self.path.len() <= depth + 1 {
-                let m = self.path[depth].clone();
-                self.path.push(m);
-            } else {
-                let (head, tail) = self.path.split_at_mut(depth + 1);
-                tail[0].clone_from(&head[depth]);
-            }
-            if self.path[depth + 1].step(b) {
-                for &id in &self.vocab.ends[next as usize] {
-                    allow(&mut self.allowed, id);
-                }
-                walk.push((next, depth + 1, 0));
+        match self.matcher.stack.last() {
+            Some(&Frm::Str { min, max, chars, at }) if by_class => self.fill_string(min, max, chars, at),
+            _ => {
+                let allowed = &mut self.allowed;
+                self.vocab.trie.walk(&self.matcher, &mut self.path, |id| allow(allowed, id));
             }
         }
         if !self.allowed.iter().any(|&a| a) {
@@ -1048,6 +1150,34 @@ impl Constraint {
             }
         }
         &self.allowed
+    }
+
+    /// The tokens allowed inside a string that has `chars` characters, bounded by `min` and `max`, and is in state
+    /// `at`: every token that stays inside and fits, and every token that closes it at a length it allows and whose
+    /// bytes after the quote the grammar reads.
+    fn fill_string(&mut self, min: usize, max: Option<usize>, chars: usize, at: StrAt) {
+        let class = self.vocab.string_class(at);
+        let room = max.map(|max| max.saturating_sub(chars));
+        let fits = |need: u32| room.is_none_or(|room| need as usize <= room);
+        for &(need, token) in &class.inside {
+            if !fits(need) {
+                break;
+            }
+            allow(&mut self.allowed, token);
+        }
+        if class.closers.is_empty() {
+            return;
+        }
+        let mut closed = self.matcher.clone();
+        closed.stack.pop();
+        closed.ws_run = 0;
+        let allowed = &mut self.allowed;
+        class.after_close.walk(&closed, &mut self.path, |i| {
+            let c = class.closers[i as usize];
+            if chars + c.chars as usize >= min && fits(c.room) {
+                allow(allowed, c.token);
+            }
+        });
     }
 
     /// Advance past `token`, the one drawn: a stop token changes nothing.
@@ -1072,6 +1202,12 @@ impl Constraint {
             }
             None => self.matcher.dead = true,
         }
+    }
+}
+
+fn allow(allowed: &mut [bool], id: u32) {
+    if let Some(slot) = allowed.get_mut(id as usize) {
+        *slot = true;
     }
 }
 
@@ -1256,6 +1392,75 @@ mod tests {
             c.accept(*b as u32);
         }
         assert_eq!(allowed_ids(&mut c), [STOP]);
+    }
+
+    /// The mask inside a string (looked up by the string's state) offers exactly what a walk of the whole trie offers,
+    /// on a vocabulary of pieces that open, escape, close and leave strings mid-token and split multi-byte characters.
+    #[test]
+    fn the_string_interior_mask_equals_a_walk_of_the_whole_trie() {
+        const BYTES: &[u8] = b"\"\\u0a9F ,:}{[]1nt\x01\xc3\xa4\xe2\x82\xac\xf0\x9f\x98\x80\xed\xa0\xff";
+        let mut rng = crate::rng::Lcg::new(11);
+        let mut pick = |n: usize| ((rng.unit() * n as f32) as usize).min(n - 1);
+        let mut pieces: Vec<Vec<u8>> = (0x20u8..0x7f).map(|b| vec![b]).collect();
+        pieces.extend(["ä", "€", "😀", "\\\"", "\\u00e4"].map(|s| s.as_bytes().to_vec()));
+        for _ in 0..3000 {
+            let len = 1 + pick(6);
+            pieces.push((0..len).map(|_| BYTES[pick(BYTES.len())]).collect());
+        }
+        let (special, stop) = (pieces.len() as u32, pieces.len() as u32 + 1);
+        let row = pieces.len() + 2;
+        let vocab = Arc::new(ConstraintVocab::new(row, |id| pieces.get(id as usize).cloned()));
+        let grammars = [
+            schema(json!({"type": "object", "properties": {"a": {"type": "string", "minLength": 2, "maxLength": 5}, "b": {"enum": ["x\"y", 1]}, "c": {"type": "array", "items": {"type": "string", "maxLength": 3}, "maxItems": 3}}, "required": ["a", "c"]})),
+            grammar(json!({"type": "json_object"})),
+            schema(json!({"type": "string", "minLength": 1})),
+            Grammar::framed(vec![Frame::Special(special), Frame::Object(vec![("q".into(), json!({"type": "string", "maxLength": 4}))]), Frame::Special(special)]).unwrap().into_shared(),
+        ];
+        let mut strings_seen = 0;
+        for g in grammars {
+            for _ in 0..40 {
+                let mut c = Constraint::new(vocab.clone(), g.clone(), vec![stop]);
+                for _ in 0..60 {
+                    strings_seen += usize::from(matches!(c.matcher.stack.last(), Some(Frm::Str { .. })));
+                    let walked = c.fill(row, false).to_vec();
+                    let looked_up = c.allowed(row).to_vec();
+                    assert_eq!(looked_up, walked, "at {:?}", c.matcher.stack);
+                    let ids: Vec<u32> = looked_up.iter().enumerate().filter(|(_, &a)| a).map(|(i, _)| i as u32).collect();
+                    let next = ids[pick(ids.len())];
+                    if next == stop {
+                        break;
+                    }
+                    c.accept(next);
+                }
+            }
+        }
+        assert!(strings_seen > 200, "the walks spent {strings_seen} steps inside strings");
+    }
+
+    /// The same on Qwen3's 151k-token vocabulary, whose byte-level pieces split characters and carry quotes.
+    #[test]
+    #[ignore = "needs Qwen/Qwen3-8B's tokenizer in the model store"]
+    fn the_string_interior_mask_equals_a_walk_on_a_real_vocabulary() {
+        let Some(dir) = brain_testutil::stored_model("Qwen/Qwen3-8B") else { return };
+        let tok = crate::qwen_tokenizer::QwenBpe::from_file(dir.join("tokenizer.json").to_str().expect("utf-8 path")).expect("tokenizer");
+        let row = crate::tokenizer::Tokenizer::vocab_size(&tok);
+        let stop = tok.special_id("<|im_end|>").expect("Qwen3 end of turn");
+        let g = schema(json!({"type": "object", "properties": {"k": {"type": "string", "maxLength": 40}, "v": {"type": "array", "items": {"type": "string"}, "maxItems": 3}}, "required": ["k", "v"]}));
+        let mut rng = crate::rng::Lcg::new(5);
+        for _ in 0..3 {
+            let mut c = Constraint::new(tok.constraint_vocab(), g.clone(), vec![stop]);
+            for _ in 0..60 {
+                let walked = c.fill(row, false).to_vec();
+                let looked_up = c.allowed(row).to_vec();
+                assert_eq!(looked_up, walked, "at {:?}", c.matcher.stack);
+                let ids: Vec<u32> = looked_up.iter().enumerate().filter(|(_, &a)| a).map(|(i, _)| i as u32).collect();
+                let next = ids[((rng.unit() * ids.len() as f32) as usize).min(ids.len() - 1)];
+                if next == stop {
+                    break;
+                }
+                c.accept(next);
+            }
+        }
     }
 
     /// Drawing uniformly among the allowed tokens at every step always ends in an answer that parses and validates,

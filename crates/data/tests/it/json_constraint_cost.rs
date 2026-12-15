@@ -7,8 +7,9 @@
 // procure our services by sending an email to info@swedishembedded.com.
 
 //! What the host-side answer mask costs per decode step on a real vocabulary (Qwen3's 151k tokens): building the byte
-//! trie once per tokenizer, then one `allowed` walk per constrained step, measured over answers drawn uniformly among
-//! the allowed tokens (the worst case for string content, whose steps walk most of the trie). A benchmark: it asserts
+//! trie once per tokenizer, then one `allowed` mask per constrained step, measured over answers drawn uniformly among
+//! the allowed tokens. A string-content step is a lookup by the string's state (each state's token classes are built
+//! on its first use, which the maximum shows) plus a walk of the tokens that close the string. A benchmark: it asserts
 //! only that every answer that ends parses, and prints the figures.
 //!
 //! ```text
