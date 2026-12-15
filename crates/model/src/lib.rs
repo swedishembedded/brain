@@ -91,6 +91,7 @@ pub mod looped;
 pub mod lora;
 pub mod lightning_index;
 pub mod lsa;
+pub mod kl;
 pub mod lossw;
 pub mod lut4;
 pub mod gated_residual;

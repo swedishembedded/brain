@@ -121,6 +121,7 @@ brain-model	anchor_memory	3
 brain-model	flash_ext	3
 brain-model	gdn	3
 brain-model	glu	3
+brain-model	kl	3
 brain-model	kvcalib	3
 brain-model	memplan	3
 brain-model	message_gate	3
