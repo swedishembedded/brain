@@ -309,6 +309,19 @@ on an architecture without token objectives is refused before the first step wit
 capability. A weight on an unsupervised message, out of range, or on a rollout record is refused by rule
 `loss_weight`, naming the field.
 
+A supervised message may also weigh stretches of its own content: `"loss_spans": [{"start", "end", "weight"}]`,
+offsets counting the characters (Unicode scalar values, a Python `str` index) of its string `content`, sorted,
+non-empty and disjoint. A span of weight 0 is context: its tokens stay in the sequence for the model to read and leave
+the loss and its denominator, as a truncated or compacted part of a trajectory should. Any other weight (a finite
+number above 0) scales its tokens as `loss_weight` scales a message's; the rest of the message, and the template's
+framing of it, keeps the message's weight. Every encoding (the whole conversation, each answer as asked, packed
+answers, observations in place, the no-think rendering) finds the content where the template renders it and encodes
+the stretches between span boundaries separately, so no token straddles a boundary: put boundaries where the text
+breaks anyway (a word, a line) to train on the tokens inference sees. Refused by rule `loss_weight`, naming
+`messages[i].loss_spans` or the span: spans on an unsupervised message, an empty list, offsets past the content, a
+weight below 0, spans out of order or overlapping, a content given as a list of parts, a rollout record, a template
+that does not render the content verbatim, and a family whose own chat encoding replaces the template.
+
 The three fine-tuners (`ChatFineTune`, `ChatFullFineTune`,
 `PreferenceFineTune`) take `.arch("qwen3")` or `.arch("qwen35")`, the
 architecture's `brain_arch` id. `ChatFineTune` on `qwen35`, the Qwen3.8-27B

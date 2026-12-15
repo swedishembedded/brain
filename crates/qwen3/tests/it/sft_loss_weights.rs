@@ -49,6 +49,20 @@ fn dataset(tag: &str, weight: Option<f32>) -> brain_testutil::Scratch {
     dir
 }
 
+/// A prepared dataset of the given encoded records, both splits holding all of them.
+fn dataset_of(tag: &str, records: &[data::chat::EncodedSample]) -> brain_testutil::Scratch {
+    let dir = brain_testutil::Scratch::dir(&format!("qwen3-sft-loss-spans-{tag}"));
+    let mut split = data::chat::EncodedSplit::default();
+    for record in records {
+        split.push_rollout(record, &[], None);
+    }
+    for name in ["train", "val"] {
+        data::chat::write_split(dir.path(), name, &split).unwrap();
+    }
+    std::fs::write(dir.path().join("meta.json"), data::binio::Meta::vocab_only(VOCAB as usize)).unwrap();
+    dir
+}
+
 fn cfg() -> QwenConfig {
     QwenConfig { vocab: VOCAB, block_size: BLOCK, max_position_embeddings: BLOCK, ..QwenConfig::tiny() }
 }
@@ -111,4 +125,29 @@ fn a_weight_scales_its_positions_share_of_the_gradient_and_the_held_out_loss() {
     assert!(worst(&gw, &line) < 1e-4, "a weight of 0.3 is {:e} (relative) off 0.3 of the record's share", worst(&gw, &line));
     let expected = e0 + 0.3 * (e1 - e0);
     assert!((ew - expected).abs() < 1e-5 * expected.abs().max(1.0), "held-out loss {ew} vs {expected}");
+}
+
+/// RS-B3: a span of an answer marked context (`loss_spans` weight 0) contributes nothing to the step, and the rest
+/// of the answer trains exactly as it does with that span as context before it: the record's step equals the step of
+/// the same ids with the span's positions unsupervised. Keeping the span supervised at weight 0 instead would still
+/// count its positions in the denominator, which this step must not do.
+#[brain_testutil::test]
+fn a_masked_span_trains_the_rest_of_its_answer_as_if_the_span_were_context() {
+    use data::chat::{ChatSample, RenderOpts, TextOnly};
+    let tok = data::tokenizer::CharTokenizer::from_corpus("abcdefghijklmnop");
+    let tmpl = data::chat_template::ChatTemplate::compile("{% for m in messages %}{{ m.content }}{% endfor %}").unwrap();
+    let encode = |line: &str| ChatSample::from_json_line_with(line, &TextOnly::TRAINER).unwrap().encode_rollout(&tok, &tmpl, RenderOpts::default()).unwrap();
+    let short = encode(r#"{"messages":[{"role":"user","content":"ab","train":false},{"role":"assistant","content":"c","train":true}]}"#);
+    let spanned = encode(r#"{"messages":[{"role":"user","content":"de","train":false},{"role":"assistant","content":"fghijk","train":true,"loss_spans":[{"start":0,"end":3,"weight":0}]}]}"#);
+    assert_eq!(spanned.mask, [false, false, false, false, false, true, true, true], "the span is context");
+    let by_hand = |mask: Vec<bool>, loss_weights: Option<Vec<f32>>| data::chat::EncodedSample { ids: spanned.ids.clone(), behavior: vec![f32::NAN; mask.len()], mask, loss_weights, ..Default::default() };
+    let as_context = by_hand(vec![false, false, false, false, false, true, true, true], None);
+    let weighted_zero = by_hand(vec![false, false, true, true, true, true, true, true], Some(vec![1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]));
+
+    let (got, got_eval) = step(dataset_of("spanned", &[short.clone(), spanned.clone()]).path());
+    let (want, want_eval) = step(dataset_of("context", &[short.clone(), as_context]).path());
+    assert!(worst(&got, &want) < 1e-6, "the masked span's step is {:e} (relative) off the step with the span as context", worst(&got, &want));
+    assert!((got_eval - want_eval).abs() <= 1e-6 * want_eval.abs(), "held-out loss {got_eval} vs {want_eval}");
+    let (zero, _) = step(dataset_of("weight-zero", &[short, weighted_zero]).path());
+    assert!(worst(&zero, &want) > 1e-3, "a weight of 0 keeps the positions in the denominator, a span of weight 0 does not");
 }

@@ -8,9 +8,24 @@ Scope: brain's share of the cross-project research upgrades.
 ## Status
 
 Brain's share of the research-to-stack items (RS-B1..B5); the agent runtime's and the application's shares
-are named by id in their own repositories. RS-B3 has started: a
-chat record's per-message `loss_weight` reaches every supervised token as
-`<split>.weight.bin`. RS-B4, a verifier scoring call, is covered by the
+are named by id in their own repositories. RS-B3 (SPL-005/006) is built for
+spans inside a message: a chat record's per-message `loss_weight` reaches every
+supervised token as `<split>.weight.bin`, and a supervised message's
+`loss_spans` (`[{start, end, weight}]`, character offsets into its string
+content) weigh stretches of it, weight 0 making a stretch context (out of the
+loss and its denominator). `data::chat_spans` validates them at the record
+boundary (rule `loss_weight`, the span named: unsupervised message, empty list,
+offsets past the content, weight below 0, unsorted or overlapping, parts
+content, rollout record) and every encoding path (whole conversation, answer as
+asked, packed answers, observations in place, no-think rendering) locates the
+content by a sentinel probe and encodes the stretches separately; a family's
+own encoder refuses them. Specs: `crates/data/tests/it/chat_loss_spans.rs`
+and `crates/qwen3/tests/it/sft_loss_weights.rs`
+(`a_masked_span_trains_the_rest_of_its_answer_as_if_the_span_were_context`:
+a tiny random Qwen3 on the CPU, the step equals the step with the span as
+context, and differs from weight 0 kept in the denominator). Tradeoff: a
+boundary splits a tokenizer merge across it. Still open: compacted-prefix
+trajectories (a record whose kept prefix is a summary). RS-B4, a verifier scoring call, is covered by the
 `score` action (generic-learning GL-R2).
 
 RS-B1, evaluation arithmetic for small exams, is built in `promote::stats` (beside the sign test it extends; the
@@ -41,8 +56,8 @@ conservative interval.
   tool results in place (`ChatSample::observations_in_place`). Specs:
   `crates/qwen3/tests/it/sft_loss_weights.rs` (weights of one train as no
   weights; a weight scales its share) and
-  `crates/data/tests/it/chat_supervised_observations.rs`. Still open: spans
-  inside a message and compacted-prefix trajectories.
+  `crates/data/tests/it/chat_supervised_observations.rs`. Spans inside a
+  message: built (see Status). Still open: compacted-prefix trajectories.
 - RS-B2 (S) LoRA defaults audit and a rank/target report. - Confirm which
   linears each LoRA-capable family adapts (attention and MLP projections) and
   print them in the adapter card; add a `finetune` check that refuses

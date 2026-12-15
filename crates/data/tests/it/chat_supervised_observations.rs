@@ -22,7 +22,7 @@ use data::chat_rollout::RecordRule;
 use data::chat_template::ChatTemplate;
 use data::tokenizer::{CharTokenizer, Tokenizer};
 
-const TEMPLATE: &str = "{% for m in messages %}\
+pub(crate) const TEMPLATE: &str = "{% for m in messages %}\
 {% if m.role == 'tool' %}\
 {% if loop.first or messages[loop.index0 - 1].role != 'tool' %}<|im_start|>user{% endif %}\
 \n<tool_response>\n{{ m.content }}\n</tool_response>\

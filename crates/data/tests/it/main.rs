@@ -11,6 +11,7 @@ mod chat_conversation_encoder;
 mod chat_dataset_generic;
 mod chat_final_turn_mask;
 mod chat_image_parts;
+mod chat_loss_spans;
 mod chat_packed_answers;
 mod chat_rollout_records;
 mod chat_rollout_sampled;

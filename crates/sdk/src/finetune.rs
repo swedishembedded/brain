@@ -3014,7 +3014,7 @@ mod tests {
             let calls = m["tool_calls"].as_array().map(|calls| calls.iter().map(|c| data::chat::ToolCall { id: c["id"].as_str().map(str::to_string), name: c["function"]["name"].as_str().unwrap().to_string(), arguments: c["function"]["arguments"].to_string() }).collect()).unwrap_or_default();
             let assistant = m["role"] == "assistant";
             let train = assistant && (!std::mem::take(&mut first) || train_first_assistant);
-            data::chat::ChatMessage { role: m["role"].as_str().unwrap().to_string(), content: m["content"].as_str().unwrap_or_default().to_string(), tool_calls: calls, tool_call_id: None, reasoning_content: m["reasoning_content"].as_str().map(str::to_string), train, loss_weight: 1.0 }
+            data::chat::ChatMessage { role: m["role"].as_str().unwrap().to_string(), content: m["content"].as_str().unwrap_or_default().to_string(), tool_calls: calls, tool_call_id: None, reasoning_content: m["reasoning_content"].as_str().map(str::to_string), train, loss_weight: 1.0, loss_spans: Vec::new() }
         });
         (ChatSample { messages: messages.collect(), ..ChatSample::default() }, case)
     }

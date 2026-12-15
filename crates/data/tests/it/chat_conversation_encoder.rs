@@ -79,4 +79,8 @@ fn a_loss_weight_the_encoding_cannot_apply_is_refused() {
     record.messages[1].loss_weight = 2.0;
     let err = record.encode_with(&tokenizer(), &tmpl, RenderOpts::default()).unwrap_err().to_string();
     assert!(err.contains("messages[1]") && err.contains("loss_weight"), "{err}");
+    let mut record = sample();
+    record.messages[1].loss_spans = vec![data::chat::LossSpan { start: 0, end: 1, weight: 0.0 }];
+    let err = record.encode_with(&tokenizer(), &tmpl, RenderOpts::default()).unwrap_err().to_string();
+    assert!(err.contains("messages[1]") && err.contains("loss_spans"), "{err}");
 }

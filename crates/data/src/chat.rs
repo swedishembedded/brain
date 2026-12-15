@@ -29,6 +29,8 @@ use std::path::Path;
 
 use crate::binio;
 use crate::chat_rollout::{self, BehaviorSupport, BehaviorTop, PerMessage, Provenance, RecordError, RecordFault, RecordRule, Rollout, SampledIds, Teacher, WireSupport, WireTop};
+pub use crate::chat_spans::LossSpan;
+use crate::chat_spans;
 use crate::chat_template::{ChatTemplate, TemplateError};
 use crate::tokenizer::Tokenizer;
 
@@ -117,25 +119,28 @@ pub struct ChatMessage {
     /// default, is plain cross-entropy). Meaningful only when `train` is set;
     /// the wire format refuses it anywhere else.
     pub loss_weight: f32,
+    /// Stretches of a supervised message's content that weigh differently in the loss, a weight of 0 making a stretch
+    /// context ([`crate::chat_spans`]); empty for none. Byte offsets into `content`, sorted and disjoint.
+    pub loss_spans: Vec<LossSpan>,
 }
 
 impl ChatMessage {
     pub fn system(content: impl Into<String>) -> ChatMessage {
-        ChatMessage { role: "system".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0 }
+        ChatMessage { role: "system".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new() }
     }
     pub fn user(content: impl Into<String>) -> ChatMessage {
-        ChatMessage { role: "user".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0 }
+        ChatMessage { role: "user".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new() }
     }
     pub fn assistant(content: impl Into<String>, train: bool) -> ChatMessage {
-        ChatMessage { role: "assistant".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0 }
+        ChatMessage { role: "assistant".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new() }
     }
     pub fn assistant_tool_calls(content: impl Into<String>, tool_calls: Vec<ToolCall>, train: bool) -> ChatMessage {
-        ChatMessage { role: "assistant".into(), content: content.into(), tool_calls, tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0 }
+        ChatMessage { role: "assistant".into(), content: content.into(), tool_calls, tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new() }
     }
     /// A tool result. Never trainable; the template merges consecutive
     /// `"tool"`-role messages into one wrapping turn on its own.
     pub fn tool_result(content: impl Into<String>) -> ChatMessage {
-        ChatMessage { role: "tool".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0 }
+        ChatMessage { role: "tool".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new() }
     }
 
     /// This message as the JSON-shaped value a chat template reads
@@ -288,9 +293,27 @@ pub struct RenderedSegment {
     pub loss_weight: f32,
 }
 
+impl From<chat_spans::SpanFault> for TemplateError {
+    fn from(fault: chat_spans::SpanFault) -> TemplateError {
+        TemplateError::new(fault.to_string())
+    }
+}
+
 impl RenderedSegment {
     fn context(text: &str) -> RenderedSegment {
         RenderedSegment { text: text.to_string(), supervised: false, behavior_logprobs: None, behavior_top: None, behavior_support: None, token_ids: None, teacher_logprobs: None, message: 0, loss_weight: 1.0 }
+    }
+
+    /// The supervised rendering `text` of message `at`, whose content starts at byte `offset` of it, cut at the
+    /// message's loss spans ([`chat_spans::pieces`]): a span of weight 0 is context.
+    fn weighted(text: &str, offset: usize, message: &ChatMessage, at: usize) -> Vec<RenderedSegment> {
+        chat_spans::pieces(text, offset, &message.loss_spans, message.loss_weight)
+            .into_iter()
+            .map(|(piece, weight)| match weight {
+                Some(loss_weight) => RenderedSegment { text: piece.to_string(), supervised: true, behavior_logprobs: None, behavior_top: None, behavior_support: None, token_ids: None, teacher_logprobs: None, message: at, loss_weight },
+                None => RenderedSegment::context(piece),
+            })
+            .collect()
     }
 }
 
@@ -394,7 +417,8 @@ impl ChatSample {
             .map(|m| {
                 let answer = m.role == "assistant" && m.train && m.tool_calls.is_empty() && !m.content.contains(THINK_END);
                 if answer {
-                    ChatMessage { content: format!("{block}{}", m.content), ..m.clone() }
+                    let loss_spans = m.loss_spans.iter().map(|s| LossSpan { start: s.start + block.len(), end: s.end + block.len(), weight: s.weight }).collect();
+                    ChatMessage { content: format!("{block}{}", m.content), loss_spans, ..m.clone() }
                 } else {
                     m.clone()
                 }
@@ -455,6 +479,20 @@ impl ChatSample {
         Ok(Some(out))
     }
 
+    /// The supervised `completion` of this sample's last message `at`, as the template renders it, cut at the
+    /// message's loss spans; `render` renders the same completion for the messages given (the content replaced by a
+    /// sentinel), which locates the content in it ([`chat_spans::locate`]).
+    fn answer_spans(&self, tmpl: &ChatTemplate, at: usize, completion: &str, render: impl FnOnce(&[minijinja::Value]) -> Result<String, TemplateError>) -> Result<Vec<RenderedSegment>, TemplateError> {
+        let message = &self.messages[at];
+        chat_spans::check_message(at, &message.content, &message.loss_spans)?;
+        let offset = chat_spans::locate::<TemplateError>(at, &message.content, completion, |sentinel| {
+            let mut probed = self.messages.clone();
+            probed[at].content = sentinel.to_string();
+            render(&probed.iter().map(|m| m.to_template_value(tmpl.reads_argument_objects())).collect::<Vec<_>>())
+        })?;
+        Ok(RenderedSegment::weighted(completion, offset, message, at))
+    }
+
     /// The first `len` messages as a sample of their own.
     fn until(&self, len: usize) -> ChatSample {
         ChatSample { messages: self.messages[..len].to_vec(), tools: self.tools.clone(), rendered: None, media: self.media.clone(), rollout: self.rollout.as_ref().map(|r| r.derived(r.first_messages(len), r.teacher.as_ref().map(|t| Teacher { sample: Box::new(t.sample.until(len + t.inserted)), inserted: t.inserted }))) }
@@ -467,8 +505,21 @@ impl ChatSample {
     fn rendered_final_turn(&self, tmpl: &ChatTemplate, thinking: bool, is_rollout: bool) -> Result<ChatSample, TemplateError> {
         let values: Vec<minijinja::Value> = self.messages.iter().map(|m| m.to_template_value(tmpl.reads_argument_objects())).collect();
         let tools = (!self.tools.is_empty()).then(|| minijinja::Value::from(self.tools.clone()));
-        let (full, answer) = tmpl.render_with_supervised_suffix(&values, tools, thinking)?;
+        let (full, answer) = tmpl.render_with_supervised_suffix(&values, tools.clone(), thinking)?;
         let (prompt, completion) = full.split_at(answer.start);
+        if self.messages.last().is_some_and(|m| !m.loss_spans.is_empty()) {
+            let at = self.messages.len() - 1;
+            if is_rollout {
+                return Err(TemplateError::new(format!("messages[{at}].loss_spans: a rollout's answer is weighed by its advantage, never by spans")));
+            }
+            let segments = self.answer_spans(tmpl, at, completion, |probed| {
+                let (full, answer) = tmpl.render_with_supervised_suffix(probed, tools.clone(), thinking)?;
+                Ok(full[answer.start..].to_string())
+            })?;
+            let mut rendered = Rendered { segments: vec![RenderedSegment::context(prompt)] };
+            rendered.segments.extend(segments);
+            return Ok(ChatSample { messages: Vec::new(), tools: self.tools.clone(), rendered: Some(rendered), media: self.media.clone(), rollout: None });
+        }
         let sampled = Sampled {
             behavior_logprobs: self.rollout.as_ref().and_then(|r| r.behavior_logprobs.last().cloned().flatten()),
             behavior_top: self.rollout.as_ref().and_then(|r| r.behavior_top.last().cloned().flatten()),
@@ -553,6 +604,12 @@ impl ChatSample {
                 if !tail.is_empty() {
                     segments.push(RenderedSegment::context(tail));
                 }
+            } else if !self.messages[at].loss_spans.is_empty() {
+                let probe_tools = (!self.tools.is_empty()).then(|| minijinja::Value::from(self.tools.clone()));
+                segments.extend(self.until(at + 1).answer_spans(tmpl, at, completion, |probed| {
+                    let (full, answer) = tmpl.render_with_supervised_suffix(probed, probe_tools, thinking)?;
+                    Ok(full[answer.start..].to_string())
+                })?);
             } else {
                 segments.push(RenderedSegment { text: completion.to_string(), supervised: true, behavior_logprobs: behavior, behavior_top: behavior_top.clone(), behavior_support: behavior_support.clone(), token_ids, teacher_logprobs, message: at, loss_weight: self.messages[at].loss_weight });
             }
@@ -644,7 +701,8 @@ impl ChatSample {
             rebuilt.push_str(context);
             rebuilt.push_str(content);
             segments.push(RenderedSegment::context(context));
-            segments.push(RenderedSegment { text: content.clone(), supervised: true, behavior_logprobs: None, behavior_top: None, behavior_support: None, token_ids: None, teacher_logprobs: None, message: at, loss_weight: messages[at].loss_weight });
+            chat_spans::check_message(at, content, &messages[at].loss_spans)?;
+            segments.extend(RenderedSegment::weighted(content, 0, &messages[at], at));
             from = start + sentinel.len();
         }
         rebuilt.push_str(&probe[from..]);
@@ -866,6 +924,9 @@ impl ChatSample {
             if let Some(at) = self.messages.iter().position(|m| m.loss_weight != 1.0) {
                 return Err(TemplateError::new(format!("messages[{at}]: this family's own chat encoding does not weight the loss per message; drop \"loss_weight\"")));
             }
+            if let Some(at) = self.messages.iter().position(|m| !m.loss_spans.is_empty()) {
+                return Err(TemplateError::new(format!("messages[{at}]: this family's own chat encoding does not weight stretches of a message; drop \"loss_spans\"")));
+            }
             let tools = serde_json::to_string(&self.tools).map_err(|e| TemplateError::new(format!("tools: {e}")))?;
             let (ids, mask) = encoder.encode(tok, &wire_messages(&self.messages), &tools).map_err(TemplateError::new)?;
             let behavior = vec![f32::NAN; ids.len()];
@@ -881,14 +942,31 @@ impl ChatSample {
         };
         let values: Vec<minijinja::Value> = messages.iter().map(|m| m.to_template_value(tmpl.reads_argument_objects())).collect();
         let tools = (!self.tools.is_empty()).then(|| minijinja::Value::from(self.tools.clone()));
-        let (full, ranges) = tmpl.render_with_message_boundaries(&values, tools)?;
+        let (full, ranges) = tmpl.render_with_message_boundaries(&values, tools.clone())?;
+        let restore = |text: &str| if opts.keep_reasoning { text.replace(THINK_END_SENTINEL, THINK_END) } else { text.to_string() };
 
         let mut ids = Vec::new();
         let mut mask = Vec::new();
         let mut weights = Vec::new();
-        for (m, range) in self.messages.iter().zip(ranges) {
-            let text = &full[range];
-            let tid = if opts.keep_reasoning { tok.encode(&text.replace(THINK_END_SENTINEL, THINK_END)) } else { tok.encode(text) };
+        for (at, (m, range)) in self.messages.iter().zip(ranges).enumerate() {
+            let text = restore(&full[range]);
+            if m.train && !m.loss_spans.is_empty() {
+                chat_spans::check_message(at, &m.content, &m.loss_spans)?;
+                let offset = chat_spans::locate::<TemplateError>(at, &m.content, &text, |sentinel| {
+                    let mut probed = values.clone();
+                    probed[at] = ChatMessage { content: sentinel.to_string(), ..messages[at].clone() }.to_template_value(tmpl.reads_argument_objects());
+                    let (full, ranges) = tmpl.render_with_message_boundaries(&probed, tools.clone())?;
+                    Ok(restore(&full[ranges[at].clone()]))
+                })?;
+                for (piece, weight) in chat_spans::pieces(&text, offset, &m.loss_spans, m.loss_weight) {
+                    let tid = tok.encode(piece);
+                    mask.extend(std::iter::repeat_n(weight.is_some(), tid.len()));
+                    weights.extend(std::iter::repeat_n(weight.unwrap_or(1.0), tid.len()));
+                    ids.extend(tid);
+                }
+                continue;
+            }
+            let tid = tok.encode(&text);
             mask.extend(std::iter::repeat_n(m.train, tid.len()));
             weights.extend(std::iter::repeat_n(if m.train { m.loss_weight } else { 1.0 }, tid.len()));
             ids.extend(tid);
@@ -1115,6 +1193,10 @@ pub(crate) struct WireMessage {
     /// Only on a supervised message: the weight of its tokens in the loss ([`ChatMessage::loss_weight`]).
     #[serde(default)]
     pub(crate) loss_weight: Option<f32>,
+    /// Only on a supervised message with a string content: stretches of it that weigh differently in the loss
+    /// ([`ChatMessage::loss_spans`]), offsets in characters.
+    #[serde(default)]
+    pub(crate) loss_spans: Option<Vec<chat_spans::WireLossSpan>>,
     /// Only on a supervised assistant message: a teacher model's log-probability of each token of the answer, for
     /// token-level distillation ([`crate::chat_rollout`]).
     #[serde(default)]
@@ -1162,12 +1244,32 @@ pub(crate) struct WireFunction {
 /// `benchlib/datasets/formats/schema.py`'s `validate_record` (structural)
 /// plus `build.py`'s automatic tool-call-resolution check (semantic) are the
 /// bench-side half.
-fn sample_from_wire(record: WireRecord, reader: &dyn ImageReader) -> Result<ChatSample, RecordError> {
+fn sample_from_wire(mut record: WireRecord, reader: &dyn ImageReader) -> Result<ChatSample, RecordError> {
     if record.messages.is_empty() {
         return Err("\"messages\" is empty".to_string().into());
     }
-    let weighted = check_loss_weights(&record.messages)?;
-    let WireConversation { messages, media, top, support, mut sampled, teacher_logprob } = messages_from_wire_with(record.messages, reader)?;
+    let mut weighted = check_loss_weights(&record.messages)?.map(|at| format!("messages[{at}].loss_weight"));
+    let mut spans = Vec::with_capacity(record.messages.len());
+    for (at, m) in record.messages.iter_mut().enumerate() {
+        let content = match &m.content {
+            WireContent::Text(text) => Some(text.as_str()),
+            WireContent::Parts(_) => None,
+        };
+        let given = m
+            .loss_spans
+            .take()
+            .map(|wire| chat_spans::from_wire(at, m.train, content, &wire))
+            .transpose()
+            .map_err(|fault| RecordError::of(RecordFault::new(RecordRule::LossWeight, &fault.field), fault.to_string()))?;
+        if given.is_some() && weighted.is_none() {
+            weighted = Some(format!("messages[{at}].loss_spans"));
+        }
+        spans.push(given.unwrap_or_default());
+    }
+    let WireConversation { mut messages, media, top, support, mut sampled, teacher_logprob } = messages_from_wire_with(record.messages, reader)?;
+    for (m, spans) in messages.iter_mut().zip(spans) {
+        m.loss_spans = spans;
+    }
     reader.check_record(&media)?;
     let teacher = record.teacher_context.map(|context| teacher_view(&messages, &record.tools, &media, context)).transpose()?;
     if record.advantage.is_some() {
@@ -1251,8 +1353,7 @@ fn sample_from_wire(record: WireRecord, reader: &dyn ImageReader) -> Result<Chat
             Some(Rollout { outcome, truncated, behavior_logprobs, token_ids, teacher, teacher_logprobs, tokenizer_digest: record.tokenizer_digest, baseline_only: record.baseline_only, behavior_top, behavior_support, policy_version, sampler })
         }
     };
-    if let (Some(_), Some(at)) = (&rollout, weighted) {
-        let field = format!("messages[{at}].loss_weight");
+    if let (Some(_), Some(field)) = (&rollout, weighted) {
         return Err(RecordError::of(RecordFault::new(RecordRule::LossWeight, &field), format!("{field}: the record is a rollout, whose supervised tokens a policy gradient weighs by the rollout's advantage; a loss weight belongs to a supervised (imitation) record")));
     }
     Ok(ChatSample { messages, tools: record.tools, rendered: None, media, rollout })
@@ -1350,7 +1451,7 @@ fn teacher_view(messages: &[ChatMessage], tools: &[minijinja::Value], media: &[I
         if m.content.trim().is_empty() {
             return refuse(format!("messages[{k}]: \"content\" is empty"));
         }
-        inserted.push(ChatMessage { role: role.to_string(), content: m.content, tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0 });
+        inserted.push(ChatMessage { role: role.to_string(), content: m.content, tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new() });
     }
     let count = inserted.len();
     let mut seen = messages.to_vec();
@@ -1411,6 +1512,9 @@ fn messages_from_wire_with(wire: Vec<WireMessage>, reader: &dyn ImageReader) -> 
             tool_calls.push(ToolCall { id: tc.id, name: tc.function.name, arguments: tc.function.arguments });
         }
 
+        if m.loss_spans.is_some() {
+            return Err(format!("messages[{i}]: \"loss_spans\" weigh a supervised chat record's message; this record kind does not read them"));
+        }
         if m.reasoning_content.is_some() && !matches!(m.role, WireRole::Assistant) {
             return Err(format!("messages[{i}]: only an \"assistant\" message carries \"reasoning_content\""));
         }
@@ -1448,7 +1552,7 @@ fn messages_from_wire_with(wire: Vec<WireMessage>, reader: &dyn ImageReader) -> 
         }
         token_ids.push(m.token_ids.clone().map(|answer| SampledIds { answer, prompt: m.prompt_token_ids.clone() }));
         let content = m.content.into_text(reader, m.train, &mut media).map_err(|e| format!("messages[{i}]: {e}"))?;
-        messages.push(ChatMessage { role: role.to_string(), content, tool_calls, tool_call_id: m.tool_call_id, reasoning_content: m.reasoning_content, train: m.train, loss_weight: m.loss_weight.unwrap_or(1.0) });
+        messages.push(ChatMessage { role: role.to_string(), content, tool_calls, tool_call_id: m.tool_call_id, reasoning_content: m.reasoning_content, train: m.train, loss_weight: m.loss_weight.unwrap_or(1.0), loss_spans: Vec::new() });
     }
     check_tool_pairing(&messages)?;
     Ok(WireConversation { messages, media, top, support, sampled: PerMessage { behavior_logprobs: behavior, behavior_top: Vec::new(), behavior_support: Vec::new(), token_ids, teacher_logprobs }, teacher_logprob })
@@ -1932,7 +2036,7 @@ mod tests {
 
 
     fn answering(content: &str, train: bool) -> ChatMessage {
-        ChatMessage { role: "assistant".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0 }
+        ChatMessage { role: "assistant".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new() }
     }
 
     /// A model asked not to reason is trained on what it is asked from: each
@@ -1963,7 +2067,7 @@ mod tests {
     #[test]
     fn each_answer_of_a_dialogue_is_trained_as_the_model_is_asked_for_it() {
         let tmpl = ChatTemplate::compile(&std::fs::read_to_string(brain_testutil::testdata("qwen3/chat_template.jinja")).unwrap()).unwrap();
-        let turn = |role: &str, text: &str, train: bool| ChatMessage { role: role.into(), content: text.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0 };
+        let turn = |role: &str, text: &str, train: bool| ChatMessage { role: role.into(), content: text.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new() };
         let dialogue = ChatSample {
             messages: vec![turn("system", "s", false), turn("user", "q1", false), turn("assistant", "a1", true), turn("user", "q2", false), turn("assistant", "a2", true)],
             ..ChatSample::default()
