@@ -12,6 +12,7 @@ mod adapter_kinds_fd_qwen35;
 mod attn_bidir_fd;
 mod attn_cross_fd;
 mod backend_parity;
+mod champion_kl_fd;
 mod col2im_kernels;
 mod conv3d_kernels;
 mod convtr2d_kernels;

@@ -168,6 +168,10 @@ pub use modernbert::{check_modernbert, check_modernbert_ff1_elementwise};
 /// small decoder with every part of the real one, directionally and the shared small tensors per entry.
 pub mod qwen4exp;
 pub use qwen4exp::{check_qwen4exp, check_qwen4exp_shared};
+/// `check_champion_kl_qwen3` / `check_champion_kl_gpt2` - the KL-to-champion term ([`model::kl`]) through the shared
+/// weighted cross-entropy backward, on the whole objective a step with rehearsal tokens trains.
+pub mod champion_kl;
+pub use champion_kl::{check_champion_kl_gpt2, check_champion_kl_qwen3};
 
 /// A model the checker can drive: a fixed batch must already be set.
 pub trait CheckModel {
