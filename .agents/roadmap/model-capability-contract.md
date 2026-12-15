@@ -83,7 +83,18 @@ Scope: What a caller (an orchestrator, an examination service, an agent runtime)
 - **B-1 on one Tesla P40 (BRAIN-003/004/005/007, 2026-12-15).** Release build of a6ab0911e,
   `brain --device gpu0 --backend cuda serve --openai 18791` with plain defaults (Qwen3-8B safetensors held at int8,
   `--max-batch` 64); the other card was held by another workload and not used; host load average 90-140 on 48
-  shared threads. A bounded client, each function under `timeout 300`:
+  shared threads. The figures below are what `brain perf served` reports (`docs/guides/hardware/benchmarking.md`),
+  one workload at a time against the running server; to repeat them, with `S="--url http://127.0.0.1:18791 --model
+  <id> --api-key-file <keys.json>"` and each command under `timeout 300`:
+  `brain perf served chat $S --model Qwen/Qwen3-8B --streams 1,8,16 --tokens 128`,
+  `brain perf served toolcall $S --model Qwen/Qwen3-8B --turns 6`,
+  `brain perf served structured $S --model Qwen/Qwen3-8B --runs 3`,
+  `brain perf served embed $S --model Qwen/Qwen3-Embedding-0.6B --batch 16,64 --concurrent 64`,
+  `brain perf served ocr $S --model deepseek-ai/DeepSeek-OCR --page <invoice page image> --concurrency 1,4 --tokens 512`.
+  Each prints its conditions (model, the devices the card names, concurrency, input sizes, UTC times) with the result.
+  The figures here were taken with an earlier client that was not kept; its prompts differ from the ones `perf served`
+  sends (the tool-call prompt is shorter than 245 tokens, the OCR page was generated), so a re-run is the reproducible
+  baseline and these stay as the first reading:
   - Qwen/Qwen3-8B chat, 128 tokens per stream (`ignore_eos`) after a warm-up: 1 stream 27.8 tok/s (35.4 ms per
     token, prefill 69 ms), 8 streams 144.6 tok/s together (18.1 each), 16 streams 179.0 tok/s (11.2 each).
   - Tool-call turn, a 245-token prompt with two tools (240 cached): `auto` 1.27 s median (31 tokens), forced
@@ -125,13 +136,15 @@ Scope: What a caller (an orchestrator, an examination service, an agent runtime)
   input 0.56 s against 2.9 s for eight on the CPU; on one idle Tesla P40 (`--device gpu0 --backend cuda`, same test)
   one input 52 ms (19.1/s at the forward) against 193 ms for a full forward of eight (41.5/s), the cost every single
   request paid before. The served rate (4.2/s one at a time in B-1, about 240 ms a request, so about 45 ms outside the
-  forward) is not re-measured: it needs a release `brain serve` run (the B-1 client). Still open: a 64-row forward of
+  forward) is not re-measured: it needs a release `brain serve` run measured with `brain perf served embed`. Still open: a 64-row forward of
   a 0.6B fp32 model at 52 ms is about five times its weight-read time; profile it (`nsys`) and the per-request
   serving overhead before a remote embedder is chosen for bulk ingestion. Not re-measured yet: at the next attempt
   (release build of c8227389f) both cards were held by other workloads (gpu0 21.6 GiB at 100 %, gpu1 at 98 %), so
   no server was left running and no profile taken. To run when gpu0 is idle: `brain --device gpu0 --backend cuda
-  serve --openai PORT`, then 64 single-passage `/v1/embeddings` requests in sequence after one warm-up pass (each
-  length key built), each request bounded, then 16 and 64 per request; and `nsys profile` of
+  serve --openai PORT --api-keys-out KEYS`, then `brain perf served embed --url http://127.0.0.1:PORT --model
+  Qwen/Qwen3-Embedding-0.6B --api-key-file KEYS --batch 16,64` (64 single-passage requests in sequence after a warm-up
+  pass that builds each length key, then 16 and 64 per request and 64 at once, each request bounded by `--timeout`);
+  and `nsys profile` of
   `make test/one P=brain-qwen3 T=it ARGS="embed_cost --ignored --device gpu0 --backend cuda"` for the forward. The
   local-vs-remote decision for embeddings stands as written above until then.
 

@@ -160,6 +160,37 @@ measures the sharing.
 steps, and marks the artifact as smoke so it is never compared against a full
 run.
 
+## Measuring a running server (`perf served`)
+
+`brain perf run` drives an engine in process. `brain perf served` is the view of a caller: it sends the requests an
+agent runtime or an ingestion job sends to a `brain serve` that is already running, over the OpenAI-compatible API,
+and times them from the client. It reads nothing from the environment: the server, the model and the workload are
+flags.
+
+```bash
+brain serve --openai 8080 --api-keys-out /tmp/keys.json &        # the server, on the cards you chose
+S="--url http://127.0.0.1:8080 --model Qwen/Qwen3-8B --api-key-file /tmp/keys.json"
+brain perf served chat       $S --streams 1,8,16 --tokens 128   # tokens/s per stream and together
+brain perf served toolcall   $S --turns 6                        # agent turn latency, auto and forced
+brain perf served structured $S --runs 3                         # decode cost per token with and without a schema
+brain perf served embed      $S --model Qwen/Qwen3-Embedding-0.6B # passages/s: sequential, batched, simultaneous
+brain perf served ocr        $S --model deepseek-ai/DeepSeek-OCR --page page.png --concurrency 1,4
+```
+
+Each run prints one JSON document: `conditions` (URL, model, client start and finish time in UTC, the server's
+`/v1/health`, and the model's card with the devices and backends it runs on), `parameters` (the workload as sent:
+concurrency, token budgets, passage count and characters, page files and sizes) and `results`. The rules are the suite's:
+a figure the server did not report (`brain.resources` is the scheduler's, and not every model reports it) is `null`,
+never `0`; a request that did not answer counts as `failed` with its reason and stays in the denominator; a run in which
+no request answered exits 1. `chat` generates to the token budget past end-of-sequence (`--ignore-eos false` for a
+model that does not take the field), so every stream does the same work.
+
+`embed` sends the committed passage set `crates/perf/passages/served-sv.txt` (64 Swedish sentences, so two runs
+measure the same input; `--passages FILE` substitutes one of your own, one passage per line). Each form runs
+`--rounds` passes; the first builds the server's state for each input length, so the headline `passages_per_s` is the
+median of the later passes and every pass's rate is listed. Run one model per server and one workload at a time on
+a card: a figure taken beside another job on the same card is a figure of that contention.
+
 ## Comparing over time
 
 Each run writes a JSON artifact under `results/`. `brain perf compare`

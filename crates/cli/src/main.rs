@@ -34,6 +34,7 @@ mod perf_inkling2;
 mod perf_ouro;
 mod perf_qwen35;
 mod perf_ricursive;
+mod perf_served;
 mod perf_qwen35moe;
 mod placement;
 mod plan_cli;

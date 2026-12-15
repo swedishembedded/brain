@@ -615,9 +615,9 @@ test/parity/wan:
 	@test -n "$(BRAIN_WAN_DIT)" || (echo "set BRAIN_WAN_DIT/_VAE (and BRAIN_TESTDATA if the goldens are not in ./testdata)"; exit 2)
 	BRAIN_REQUIRE_FIXTURES=1 $(CARGO_TEST) -p brain-wan --test dit_parity --test vae_parity -- --input wan-dit=$(BRAIN_WAN_DIT) $(if $(BRAIN_WAN_VAE),--input wan-vae=$(BRAIN_WAN_VAE))
 
-## test/e2e - default: every fast end-to-end bats suite (api-conformance, video-api, shutdown, samples, ready, route, cluster-launch)
+## test/e2e - default: every fast end-to-end bats suite (api-conformance, video-api, shutdown, samples, ready, route, served-measure, cluster-launch)
 ##   Opt-in and heavier: claude-code, scheduler, quickstart, deb, results-hygiene, s3dit-int8.
-test/e2e: test/e2e/api-conformance test/e2e/video-api test/e2e/shutdown test/e2e/samples test/e2e/ready test/e2e/route test/e2e/cluster-launch
+test/e2e: test/e2e/api-conformance test/e2e/video-api test/e2e/shutdown test/e2e/samples test/e2e/ready test/e2e/route test/e2e/served-measure test/e2e/cluster-launch
 
 # End-to-end: HTTP API conformance over a real socket against a single `brain serve`
 # backed by the built-in deterministic mock model (brain serve --mock) - no weights, no GPU,
@@ -650,6 +650,13 @@ test/e2e/cluster-launch:
 ## test/e2e/route - a router over two mock servers: listing, routing, drain, failover, refusals
 test/e2e/route: $(E2E_BUILD)
 	BRAIN_BIN=$(BRAIN_BIN) bats tests/e2e/route.bats
+
+# End-to-end: `brain perf served`, the measurement client for a running server, against the mock model of a real
+# `brain serve --mock` over loopback: the conditions each result carries, nulls for figures the server does not
+# report, and failures counted rather than dropped. The figures themselves are not performance numbers.
+## test/e2e/served-measure - `brain perf served` against a mock server: conditions, nulls, failures
+test/e2e/served-measure: $(E2E_BUILD)
+	BRAIN_BIN=$(BRAIN_BIN) bats tests/e2e/served_measure.bats
 
 # End-to-end: the OpenRouter /videos contract over a real socket against the mock
 # video model (brain serve --mock): list, submit, poll, download, edit. No weights, no GPU.

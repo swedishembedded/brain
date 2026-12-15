@@ -61,6 +61,7 @@ pub mod metrics;
 pub mod report;
 pub mod scenarios;
 pub mod schema;
+pub mod served;
 /// Latency statistics live in the shared stats crate.
 pub use brain_stats::latency as stats;
 pub mod target;
