@@ -26,6 +26,7 @@
 //! * [`timeline`]: `timeline_train`, a timeline model trained and published as a checkpoint, and `timeline_synthesize`, the
 //!   synthetic population with known hazards.
 //! * [`install`]: `install_checkpoint`, a checkpoint published by its manifest digest installed as `local/<name>`.
+//! * [`served`]: what a job installed, served by the running server at once.
 //! * [`speech`]: `speech_sft`, a Qwen3-TTS checkpoint trained on recorded speech and published in its upstream layout.
 //! * [`surgery`]: `speech_surgery`, a Qwen3-TTS checkpoint made physically smaller by a calibrated weight-surgery plan.
 //! * [`edit`]: `edit`, associations written into a chat model's weights by a constrained solve, no training run.
@@ -70,6 +71,7 @@ pub mod store;
 pub mod stream;
 pub mod timeline;
 pub mod install;
+pub mod served;
 pub mod vision;
 pub mod vision_data;
 pub mod vision_edit;

@@ -49,6 +49,8 @@ pub struct JobEnv {
     pub largest_card_bytes: Option<u64>,
     /// The serving adapter bank a streaming job publishes each new version to; empty on a server that serves none.
     pub bank: crate::bank::BankSlot,
+    /// Where a job hands a checkpoint it installed to be served at once; empty on a server that serves none.
+    pub installed: crate::served::InstalledServing,
 }
 
 /// What a server was started with to take part in jobs spread over several servers (a request's `job`): the job
@@ -1204,7 +1206,7 @@ mod tests {
     use capability::Media;
 
     fn env_with(root: &Path, max_job_staging_bytes: u64, store: Option<ArtifactStore>) -> JobEnv {
-        JobEnv { store, models_dir: None, work_root: root.to_path_buf(), quotas: Quotas { max_job_staging_bytes, ..Quotas::default() }, job_access: None, largest_card_bytes: None, bank: Default::default() }
+        JobEnv { store, models_dir: None, work_root: root.to_path_buf(), quotas: Quotas { max_job_staging_bytes, ..Quotas::default() }, job_access: None, largest_card_bytes: None, bank: Default::default(), installed: Default::default() }
     }
 
     fn blobs(sizes: &[(&str, usize)]) -> BTreeMap<String, Blob> {

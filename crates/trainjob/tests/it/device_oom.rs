@@ -20,7 +20,7 @@ use crate::support::{invocation, plain, rig, work_is_clean, BASE};
 #[test]
 fn a_run_whose_card_runs_out_of_memory_mid_way_continues_from_its_last_saved_step() {
     let rig = rig("run-oom", 16 << 30, false);
-    let env = JobEnv { store: None, models_dir: Some(rig.dir.join("models")), work_root: rig.work_root.clone(), quotas: trainjob::Quotas::default(), job_access: None, largest_card_bytes: None, bank: Default::default() };
+    let env = JobEnv { store: None, models_dir: Some(rig.dir.join("models")), work_root: rig.work_root.clone(), quotas: trainjob::Quotas::default(), job_access: None, largest_card_bytes: None, bank: Default::default(), installed: Default::default() };
     let data = json!({"train": {"blob": "dataset"}}).to_string();
     let params = json!({"base": BASE, "arch": "qwen35", "steps": 30, "rank": 2, "lr": 2e-2, "max_block": 128, "data": data, "return_adapter": true});
     let inv = invocation(params, &[("dataset", plain())]).unwrap();

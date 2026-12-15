@@ -44,8 +44,22 @@ fn a_full_fine_tune_publishes_its_checkpoint_by_manifest_installs_it_and_a_later
     let files = published_files(&rig, report);
     assert!(files.contains_key("model.safetensors") && files.contains_key("tokenizer.json"), "{:?}", files.keys());
     assert_eq!(report["installed_as"], "local/tuned-1");
+    assert_eq!(report["installed_manifest_digest"], report["checkpoint_digest"], "the installation holds the published checkpoint: {report}");
+    assert!(report["base_manifest_digest"].as_str().is_some_and(|d| trainjob::Digest::parse(d).is_ok()) && report["base_manifest_digest"] != report["checkpoint_digest"], "{report}");
+    assert_eq!(report["served"], false, "a server that serves no installation reports it unserved: {report}");
     assert!(work_is_clean(&rig.work_root));
     assert_reservation_returned(&rig);
+
+    // A checkpoint trained from the installed one names it as its base by the digest it was installed with.
+    let next = json!({"base": "local/tuned-1", "steps": 1, "lr": 1e-3, "seed": 7, "max_block": 128, "data": json!({"train": {"digest": train.hex()}}).to_string()});
+    let next = run_action(&rig, FULL_ACTION, &full_spec(), next, &[], &Frames::default()).expect("a run on the installed base").outputs;
+    assert_eq!(next["base_manifest_digest"], report["installed_manifest_digest"], "{next}");
+    assert!(next["installed_manifest_digest"].is_null() && next["served"].is_null(), "nothing installed, nothing served: {next}");
+
+    // The published checkpoint installed again under another name is the same checkpoint by content.
+    let copy = json!({"checkpoint_digest": report["checkpoint_digest"], "install_as": "copy-1"});
+    let copied = run_action(&rig, trainjob::install::ACTION, &trainjob::install::spec(), copy, &[], &Frames::default()).expect("the install").outputs;
+    assert_eq!((copied["installed_as"].as_str(), &copied["installed_manifest_digest"], &copied["served"]), (Some("local/copy-1"), &report["checkpoint_digest"], &json!(false)), "{copied}");
 
     // The installed checkpoint is a base like any other: an adapter trains on it.
     let sft = json!({"base": "local/tuned-1", "steps": 1, "rank": 2, "seed": 7, "max_block": 128, "data": json!({"train": {"digest": train.hex()}}).to_string(), "return_adapter": true});
@@ -70,6 +84,8 @@ fn a_merge_folds_an_adapter_into_its_base_and_the_merged_checkpoint_differs_from
     let merged = published_files(&rig, &by_digest.outputs);
     let base_weights = std::fs::read(rig.dir.join("models").join("local").join("toy").join("model.brain.safetensors")).unwrap();
     assert_ne!(merged["model.safetensors"], base_weights, "the adapter changed the weights");
+    assert_eq!(by_digest.outputs["installed_manifest_digest"], by_digest.outputs["checkpoint_digest"]);
+    assert!(by_digest.outputs["base_manifest_digest"].as_str().is_some_and(|d| trainjob::Digest::parse(d).is_ok()), "{}", by_digest.outputs);
 
     // The same adapter attached as a blob folds to the same checkpoint.
     let bytes = std::fs::read(rig.store.root().join(&adapter_digest)).unwrap();

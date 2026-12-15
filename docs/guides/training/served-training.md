@@ -97,11 +97,27 @@ digits, `.`, `_`, `-`; a name that exists is refused), where a later job names i
 artifact store can only install. The files of an installed checkpoint are as large as the model: the operator owns
 the model store's disk.
 
+An installed checkpoint is served by the running server at once, under `local/<install_as>`, with no restart: it is
+listed in `GET /v1/models` when the job's result is ready and loaded on its first request within the server's memory
+budget, evicting an idle model by the server's eviction policy when it needs the room. It is built, named,
+licence-checked and sized exactly as the startup scan builds a model it finds; one that could never fit the devices
+the server may use is not listed (as at startup) and the server's log says why. The result says which: `served`
+(`true` once it is listed). A request may name only a model of the store, by `<vendor>/<repo>`: a name never resolves
+to a path outside it.
+
+Every checkpoint has a **manifest digest**: the digest of the manifest above, built over its files in name order. The
+result carries `installed_manifest_digest` (the installed files' manifest digest; equal to `checkpoint_digest` when the
+server published it), and `full_train` and `merge` also `base_manifest_digest`, the manifest digest of the base
+directory they started from. A base that a job installed has the manifest digest that job reported, so a chain of
+candidates is recorded by these digests alone. (`base_digest` is the `sha256:` of the base's weights file, the identity
+an adapter's provenance names.)
+
 `install_checkpoint` installs a checkpoint that was published and not installed (a release, or a job of another
 server sharing the artifact store) by its `checkpoint_digest`, as `local/<install_as>`: every file the manifest lists
 is copied out of the store verified against its digest, and the directory appears in the model store whole or not at
 all. Installing the same checkpoint again under the same name is a no-op; another one under a taken name is refused. A
-manifest naming a path outside the checkpoint is refused before anything is copied.
+manifest naming a path outside the checkpoint is refused before anything is copied. Its result carries `installed_as`,
+`checkpoint_digest`, `installed_manifest_digest`, `served` and `files`, and the model is served at once as above.
 
 `export` writes a checkpoint as a quantized GGUF, the conversion `brain quantize` runs, and publishes the file to the
 artifact store by digest (so a server needs `--artifact-store`). The checkpoint is a model of the model store
@@ -235,7 +251,7 @@ the report (`objective: "speech_sft"`, `base`, `seed`, `initial_loss`, `final_lo
 `held_out_loss`), `checkpoint` (`"last"`, or `"best"` when the run selected on held-out loss, with `best`: its `step`
 and `held_out_loss`), `stopped_early`, `languages` and `voices` with the codec row of each,
 `tts_model_type`, `trained_tensors`, and on several cards `parallel`: the group as `train` reports it), `checkpoint_digest` and `files`, and with `install_as` the installed id. Installed as
-`local/<name>`, the checkpoint is served as a model of its own under that id, from its first request (no restart):
+`local/<name>`, the checkpoint is served as a model of its own under that id at once (no restart):
 `POST /v1/audio/speech` with `"model": "local/<name>"`, `"voice": "<voice>"` and `"language": "<language>"`.
 
 ## Vision models

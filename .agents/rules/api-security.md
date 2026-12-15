@@ -249,6 +249,11 @@ Training is a model of the same server, so every item above applies to it; these
       `a_subscribed_job_outlives_its_client_and_is_listed_and_cancelled_from_a_new_connection`, `residency` `jobs`.
 - [ ] The event stream is a per-caller view of the job like its status and result (another caller gets 404), is
       bounded (4096 frames kept, 8 followers a job) and carries the run's statistics and refusals, not data.
+- [ ] A checkpoint a job installs is served by the name it was installed as and nothing else: `local/<install_as>`
+      (checked by `check_install_name`), resolved in the model store by `ModelRef::parse` and `Store::local` as any
+      served name is, built and sized as the startup scan builds a model (`serving::model_dir::discover_entry`, the
+      licence and never-fits checks included). The result says only whether it is served (`served`); why not is logged
+      server-side, since it may name the server's files. Test `brain-cli` `serve_installed`.
 - [ ] Anyone holding the key can occupy a card with a run: training is off unless the operator passes
       `--training`, and its admission obeys the surface's deadline (429), but there is no per-caller quota.
 

@@ -400,6 +400,16 @@ fn copy_hashing(from: &mut dyn Read, to: &mut dyn Write, limit: u64, reserve: &m
     Ok((hasher.finalize(), total))
 }
 
+/// The digest the file at `path` would be published under, and its length, read in chunks.
+pub fn digest_of_file(path: &Path) -> std::io::Result<(Digest, u64)> {
+    let mut file = File::open(path)?;
+    let (hash, size) = copy_hashing(&mut file, &mut std::io::sink(), u64::MAX, &mut |_| Ok(())).map_err(|e| match e {
+        CopyError::Io(e) => e,
+        CopyError::TooLong | CopyError::Refused(_) => unreachable!("an unbounded copy that reserves nothing is refused nothing"),
+    })?;
+    Ok((Digest::of(&hash), size))
+}
+
 /// The digest `bytes` would be published under.
 pub fn digest_of(bytes: &[u8]) -> Digest {
     Digest::of(&blake3::hash(bytes))

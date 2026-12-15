@@ -1361,7 +1361,7 @@ pub fn run_serve(args: &[String]) {
                 }
                 None => trainjob::job::default_work_root(),
             };
-            Some(serving::TrainKnobs { artifact_store, quotas, job_access, bank: trainjob::bank::BankSlot::default(), work_root })
+            Some(serving::TrainKnobs { artifact_store, quotas, job_access, bank: trainjob::bank::BankSlot::default(), installed: trainjob::served::InstalledServing::default(), work_root })
         }
     };
 
@@ -1810,6 +1810,8 @@ fn run_apis(a: RunApis) {
     let training = a.knobs.train.is_some();
     // Filled once the served bases exist (below): a streaming job publishes each new policy version to their banks.
     let train_bank = a.knobs.train.as_ref().map(|t| t.bank.clone());
+    // Filled once the models are sized (below): a checkpoint a job installs is served from then on, by the supplier.
+    let train_installed = a.knobs.train.as_ref().map(|t| t.installed.clone());
     let widest = widest_batch(&a.knobs);
     let reserve = card_reserve(a.reserve_gb, widest);
     if reserve.activation_fallback > 0 {
@@ -1883,6 +1885,12 @@ fn run_apis(a: RunApis) {
     // before the ready file; one that could never fit is withdrawn by name, and a configuration that leaves its
     // adapters, or everything, unservable refuses to start.
     crate::servable::check(&executor);
+    if let (Some(slot), Some(sup)) = (&train_installed, &supplier) {
+        if let Err(e) = slot.fill(executor.clone(), sup.clone()) {
+            eprintln!("brain serve: {e}");
+            std::process::exit(1);
+        }
+    }
 
     // Started once the models are sized, so loading them does not count against the window; the surfaces bind next.
     if let Some(after) = a.idle_exit {

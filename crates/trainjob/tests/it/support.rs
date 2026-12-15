@@ -145,7 +145,7 @@ fn rig_built(tag: &str, budgets: Budgets, store: bool, card: Option<u64>, made: 
     let work_root = dir.join("work");
     // As a server counts them: one run in flight per card, and at least one.
     let devices = budgets.gpus().len().max(1);
-    let config = TrainConfig { models_dir: Some(models.clone()), store: store.then(|| store_handle.clone()), work_root: work_root.clone(), largest_card_bytes: card, devices, quotas, free_space: Arc::new(trainjob::DiskFree), job_access, bank };
+    let config = TrainConfig { models_dir: Some(models.clone()), store: store.then(|| store_handle.clone()), work_root: work_root.clone(), largest_card_bytes: card, devices, quotas, free_space: Arc::new(trainjob::DiskFree), job_access, bank, installed: Default::default() };
     let mut served = vec![trainjob::resident(config)];
     served.extend(extra(&base.join("model.brain.safetensors")));
     let exec = Executor::start(served, budgets, Policy::default());

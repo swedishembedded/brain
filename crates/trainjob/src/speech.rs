@@ -700,7 +700,7 @@ mod tests {
     /// A cancelled job stops before it reads anything.
     #[test]
     fn a_cancelled_job_stops_before_any_work() {
-        let env = JobEnv { store: None, models_dir: None, work_root: std::env::temp_dir(), quotas: Default::default(), job_access: None, largest_card_bytes: None, bank: Default::default() };
+        let env = JobEnv { store: None, models_dir: None, work_root: std::env::temp_dir(), quotas: Default::default(), job_access: None, largest_card_bytes: None, bank: Default::default(), installed: Default::default() };
         let mut inv = Invocation::new();
         inv.cancel = capability::CancelToken::armed();
         inv.cancel.cancel();

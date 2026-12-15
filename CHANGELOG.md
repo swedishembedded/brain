@@ -31,6 +31,7 @@ major version; a new capability bumps the minor version, a fix the patch version
 - `validate_only` on the `brain/train` `train` action: the request, the base and its trainer and the memory on a card are checked as for a run, every dataset is read as the trainer reads it, and the answer (`status: valid`, the base's tier, the card bytes, per-dataset counts) comes without queuing a run; a refused record is a 422 naming its line.
 - `check_dataset` with `render` returns each record of a page as the trainer trains on it: per example, the runs of its chat-template rendering with one loss-mask value each (`per_record_rendered`), at most 4 MiB of renderings a page.
 - The `export` action of `brain/train` writes a model of the model store, or a checkpoint named by its manifest digest, as a quantized GGUF published to the artifact store by digest; `brain::GgufExport` is the same conversion in the SDK, and `brain quantize` runs it.
+- A checkpoint a `brain/train` job installs (`install_as`, `install_checkpoint`) is served by the running server at once: listed in `/v1/models` when the job's result is ready, loaded on its first request within the memory budget, and reported by the result's `served`. The result also carries `installed_manifest_digest`, and `full_train` and `merge` carry `base_manifest_digest`, the checkpoint-manifest digest of the base they trained from.
 
 ### Changed
 

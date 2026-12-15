@@ -88,7 +88,7 @@ pub(crate) fn open_run(env: &JobEnv, action: &str, key: Option<&str>, inv: &Invo
 }
 
 fn install_param() -> ParamSpec {
-    ParamSpec::new("install_as", ParamType::Str, "also install the checkpoint in the server's model store as `local/<this name>` (letters, digits, `.`, `_`, `-`; it must not exist yet), where a later job names it as its base")
+    ParamSpec::new("install_as", ParamType::Str, "also install the checkpoint in the server's model store as `local/<this name>` (letters, digits, `.`, `_`, `-`; it must not exist yet), where a later job names it as its base and the running server serves it at once (the result's `served`)")
 }
 
 /// What `full_train` is.
@@ -293,14 +293,47 @@ pub(crate) fn checkpoint_files(dir: &Path) -> Result<Vec<(String, PathBuf)>, Str
     Ok(files)
 }
 
+/// One file of a checkpoint manifest: its path in the checkpoint, its digest and its length.
+pub(crate) struct ManifestEntry {
+    pub(crate) name: String,
+    pub(crate) digest: Digest,
+    pub(crate) bytes: u64,
+}
+
+/// The manifest document listing `entries`, in the order given (by name, as [`checkpoint_files`] lists them). Its
+/// bytes, and so the digest that names the checkpoint, depend on the files alone.
+pub(crate) fn manifest_document(entries: &[ManifestEntry]) -> Value {
+    let listed: Vec<Value> = entries.iter().map(|e| json!({"name": e.name, "digest": e.digest.hex(), "bytes": e.bytes})).collect();
+    json!({"format": MANIFEST_FORMAT, "files": listed})
+}
+
+/// The digest the manifest of `entries` is published under: what names a checkpoint by content.
+pub(crate) fn manifest_digest_of(entries: &[ManifestEntry]) -> Digest {
+    crate::store::digest_of(manifest_document(entries).to_string().as_bytes())
+}
+
+/// The manifest digest of the checkpoint directory `dir`, every file hashed as publishing it would: the name a
+/// checkpoint has by content without being published (a base of the model store, a checkpoint installed by a server
+/// with no artifact store). A directory a job published or installed has the digest the job reported.
+pub(crate) fn manifest_digest(dir: &Path) -> Result<Digest, String> {
+    let entries = checkpoint_files(dir)?
+        .into_iter()
+        .map(|(name, path)| {
+            let (digest, bytes) = crate::store::digest_of_file(&path).map_err(|e| format!("train: reading the checkpoint file \"{name}\": {e}"))?;
+            Ok(ManifestEntry { name, digest, bytes })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(manifest_digest_of(&entries))
+}
+
 /// Publishes every file of `dir` and then the manifest naming them; the manifest's digest names the checkpoint.
 fn publish_checkpoint(store: &ArtifactStore, dir: &Path) -> Result<(Digest, Value), String> {
-    let mut listed = Vec::new();
+    let mut entries = Vec::new();
     for (name, path) in checkpoint_files(dir)? {
         let (digest, bytes) = store.publish(&path).map_err(|e| store_failure(&e))?;
-        listed.push(json!({"name": name, "digest": digest.hex(), "bytes": bytes}));
+        entries.push(ManifestEntry { name, digest, bytes });
     }
-    let manifest = json!({"format": MANIFEST_FORMAT, "files": listed});
+    let manifest = manifest_document(&entries);
     let digest = store.publish_bytes(manifest.to_string().as_bytes()).map_err(|e| store_failure(&e))?;
     Ok((digest, manifest))
 }
@@ -340,19 +373,13 @@ pub(crate) fn install(models_dir: &Path, name: &str, dir: &Path, accept_identica
     result.map(|()| format!("local/{name}"))
 }
 
-/// Whether the checkpoint directories `a` and `b` hold the same files with the same bytes.
+/// Whether the checkpoint directories `a` and `b` hold the same files with the same bytes: the same manifest digest.
 fn same_files(a: &Path, b: &Path) -> Result<bool, String> {
     let (fa, fb) = (checkpoint_files(a)?, checkpoint_files(b)?);
     if fa.iter().map(|(n, _)| n).ne(fb.iter().map(|(n, _)| n)) {
         return Ok(false);
     }
-    for ((_, pa), (_, pb)) in fa.iter().zip(&fb) {
-        let read = |p: &Path| std::fs::read(p).map_err(|e| format!("train: reading the checkpoint: {e}"));
-        if crate::store::digest_of(&read(pa)?) != crate::store::digest_of(&read(pb)?) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    Ok(manifest_digest(a)? == manifest_digest(b)?)
 }
 
 /// What a finished checkpoint job returns: its report, with the checkpoint's manifest digest and where it was installed.
@@ -368,14 +395,24 @@ pub(crate) fn checkpoint_outcome_of(env: &JobEnv, dir: &Path, install_as: Option
         report["resume"] = run.report(*at);
     }
     let mut result = Outcome::new();
+    let mut published = None;
     if let Some(store) = &env.store {
         let (digest, manifest) = publish_checkpoint(store, dir)?;
         report["checkpoint_digest"] = json!(digest.hex());
         report["files"] = manifest["files"].clone();
+        published = Some(digest);
     }
     if let Some(name) = install_as {
         let models_dir = env.models_dir.as_deref().ok_or("train: this server has no model store to install into")?;
-        report["installed_as"] = json!(install(models_dir, name, dir, resumed)?);
+        let installed = install(models_dir, name, dir, resumed)?;
+        // The installation holds exactly the checkpoint's files, so its manifest digest is the published one.
+        let installed_digest = match published {
+            Some(digest) => digest,
+            None => manifest_digest(dir)?,
+        };
+        report["installed_manifest_digest"] = json!(installed_digest.hex());
+        report["served"] = json!(env.installed.serve(&installed));
+        report["installed_as"] = json!(installed);
     }
     if let Some((run, _)) = run {
         run.complete(&report)?;
@@ -473,6 +510,8 @@ pub fn run_full(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], p
     };
     let base_dir = job::resolve_base(env.models_dir.as_deref(), &p.base)?;
     let (_, sharded) = full_plan(env, &request, &base_dir)?;
+    // Before any training: the checkpoint is reported with the base it came from.
+    let base_manifest = manifest_digest(&base_dir)?;
     let work = Workdir::create(env)?;
     progress(Progress::event(0, p.steps, json!({"type": "stage", "stage": "staging the datasets", "phase": crate::observe::STAGING})));
     let staged = job::stage(&request.data, &inv.blobs, env.store.as_ref(), &work)?;
@@ -533,7 +572,8 @@ pub fn run_full(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], p
         return Ok(result);
     }
     let checkpoint = outcome.checkpoint.clone().ok_or("train: the run completed with no checkpoint")?;
-    let report = outcome.report();
+    let mut report = outcome.report();
+    report["base_manifest_digest"] = json!(base_manifest.hex());
     let resumed_at = outcome.resumed_at;
     let mut result = checkpoint_outcome_of(env, &checkpoint, p.install_as.as_deref(), report, run.map(|r| (r, resumed_at)))?;
     // A server with no artifact store has nowhere to publish a checkpoint; it can only install one.
@@ -550,6 +590,7 @@ pub fn run_merge(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progre
     let request = MergeRequest::from_invocation(inv)?;
     let p = &request.params;
     let base_dir = job::resolve_base(env.models_dir.as_deref(), &p.base)?;
+    let base_manifest = manifest_digest(&base_dir)?;
     let work = Workdir::create(env)?;
     let adapter = work.path().join("adapter.safetensors");
     bring(&request.adapter, &inv.blobs, env.store.as_ref(), work.staging(), &adapter)?;
@@ -561,7 +602,7 @@ pub fn run_merge(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progre
         brain::Error::Cancelled => capability::failure::CANCELLED.to_string(),
         e => trainer_failure(e),
     })?;
-    let report = json!({"status": "completed", "objective": "merge", "weights_sha256": merged.weights_digest});
+    let report = json!({"status": "completed", "objective": "merge", "weights_sha256": merged.weights_digest, "base_manifest_digest": base_manifest.hex()});
     work.ensure_within_quota()?;
     checkpoint_outcome(env, &merged.dir, p.install_as.as_deref(), report)
 }

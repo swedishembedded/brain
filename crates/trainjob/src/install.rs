@@ -9,6 +9,9 @@
 //! another server that did not install it) installed in the model store as `local/<name>`, where the model-dir scan
 //! serves it.
 //!
+//! A checkpoint a job installs is also served by the running server at once ([`crate::served`]): listed under
+//! `local/<name>` and loaded on its first request, without a restart.
+//!
 //! The manifest is the one [`crate::consolidate`] publishes: `{format, files: [{name, digest, bytes}]}`. Every file
 //! is copied out of the artifact store verified against its digest into a private directory, which is renamed into
 //! the store whole, so a model is never half-installed. Installing the same files again under the same name is a
@@ -22,7 +25,7 @@ use std::path::{Component, Path};
 use capability::{ActionResult, ActionSpec, Invocation, Outcome, ParamSpec, ParamType};
 use serde_json::{json, Value};
 
-use crate::consolidate::{check_install_name, install, MANIFEST_FORMAT, MAX_CHECKPOINT_DEPTH, MAX_CHECKPOINT_FILES};
+use crate::consolidate::{check_install_name, install, manifest_digest_of, ManifestEntry, MANIFEST_FORMAT, MAX_CHECKPOINT_DEPTH, MAX_CHECKPOINT_FILES};
 use crate::job::{store_failure, JobEnv, Workdir, MAX_INPUT_BYTES};
 use crate::store::{ArtifactStore, Digest};
 
@@ -35,7 +38,7 @@ const MAX_MANIFEST_BYTES: u64 = 1 << 20;
 pub fn spec() -> ActionSpec {
     ActionSpec::new(
         ACTION,
-        "install a checkpoint published to the artifact store (named by its manifest digest) in the model store as `local/<install_as>`, where it is served as a model of its own",
+        "install a checkpoint published to the artifact store (named by its manifest digest) in the model store as `local/<install_as>`, where the running server serves it at once as a model of its own (the result's `served`)",
     )
     .cancellable()
     .training()
@@ -122,9 +125,21 @@ pub fn run(env: &JobEnv, inv: &Invocation) -> ActionResult {
     // Identical files already installed under the name are this checkpoint: accepting them makes the action
     // idempotent for a caller that retries, or cannot tell whether an earlier call landed.
     let installed = install(models_dir, &name, &dir, true)?;
+    // The manifest as this server writes one: the digest the installed files have whatever the published manifest's
+    // own spelling, comparable with a job's `base_manifest_digest` when the installation is trained on.
+    let entries = files
+        .iter()
+        .map(|f| Ok(ManifestEntry { name: f.name.clone(), digest: f.digest, bytes: std::fs::metadata(dir.join(&f.name)).map_err(|e| format!("{ACTION}: {}: {e}", f.name))?.len() }))
+        .collect::<Result<Vec<ManifestEntry>, String>>()
+        .map(|mut entries| {
+            entries.sort_by(|a, b| a.name.cmp(&b.name));
+            entries
+        })?;
     let listing: Vec<Value> = files.iter().map(|f| json!({"name": f.name, "digest": f.digest.hex()})).collect();
     Ok(Outcome::new()
         .set("installed_as", json!(installed))
         .set("checkpoint_digest", json!(digest.hex()))
+        .set("installed_manifest_digest", json!(manifest_digest_of(&entries).hex()))
+        .set("served", json!(env.installed.serve(&installed)))
         .set("files", json!(listing)))
 }

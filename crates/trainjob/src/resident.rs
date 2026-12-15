@@ -80,6 +80,8 @@ pub struct TrainConfig {
     pub job_access: Option<crate::job::JobAccess>,
     /// The serving adapter bank a streaming job publishes to, filled once the served bases exist.
     pub bank: crate::bank::BankSlot,
+    /// Where a job hands a checkpoint it installed, filled once the server's executor exists.
+    pub installed: crate::served::InstalledServing,
 }
 
 /// One action's run, given the progress sink it reports to.
@@ -99,7 +101,7 @@ const HOST_PREFIX: &str = "host:";
 
 impl TrainResident {
     pub fn new(config: TrainConfig) -> TrainResident {
-        TrainResident { env: JobEnv { store: config.store, models_dir: config.models_dir, work_root: config.work_root, quotas: config.quotas, job_access: config.job_access, largest_card_bytes: config.largest_card_bytes, bank: config.bank }, devices: config.devices.max(1), footprints: FootprintCache::default(), free_space: config.free_space }
+        TrainResident { env: JobEnv { store: config.store, models_dir: config.models_dir, work_root: config.work_root, quotas: config.quotas, job_access: config.job_access, largest_card_bytes: config.largest_card_bytes, bank: config.bank, installed: config.installed }, devices: config.devices.max(1), footprints: FootprintCache::default(), free_space: config.free_space }
     }
 
     /// Everything about `inv` that can be known without a device: the request, the base, the artifact store it
@@ -652,7 +654,7 @@ mod tests {
 
     fn service(free: u64) -> TrainResident {
         let quotas = Quotas { min_free_bytes: 1000, ..Quotas::default() };
-        TrainResident::new(TrainConfig { models_dir: None, store: None, work_root: PathBuf::from("/nonexistent/work"), largest_card_bytes: None, devices: 1, quotas, free_space: Arc::new(Free(free)), job_access: None, bank: Default::default() })
+        TrainResident::new(TrainConfig { models_dir: None, store: None, work_root: PathBuf::from("/nonexistent/work"), largest_card_bytes: None, devices: 1, quotas, free_space: Arc::new(Free(free)), job_access: None, bank: Default::default(), installed: Default::default() })
     }
 
     #[test]
