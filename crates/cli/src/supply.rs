@@ -27,14 +27,15 @@
 //! `loader::supply` -- any embedder wants the same "fetch and convert a
 //! checkpoint" primitive, not just this CLI. What stays here is everything
 //! that constructs or registers a CLI-local `ResidentModel`
-//! (`StoreSupplier::ensure` calling `serving::model_dir::resident_for_local`).
+//! (`StoreSupplier::ensure` calling `serving::model_dir::discover_entry`).
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use brain_modelref::ModelRef;
 use brain_modelstore::{Hub, Step, Store};
 use residency::{Executor, ModelSupplier, Supply};
+use serving::model_dir::ScanSettings;
 
 /// The 10%-bucket to report for one file's download progress (`got`/`total`
 /// bytes), given the last bucket already reported for THIS file (`None` if
@@ -147,35 +148,63 @@ pub struct StoreSupplier {
     /// Held for the whole of one fetch: models are fetched one at a time, so
     /// requests naming many repos cannot start that many downloads at once.
     fetching: Mutex<()>,
-    /// `--worker-hosted`: a fetched model of a family it names is served from a worker, as the startup scan serves
-    /// one already on disk.
-    hosting: Option<residency::supervised::WorkerHosting>,
+    /// How a model found on disk is built: the settings the server scanned its store with, once it has
+    /// ([`StoreSupplier::scanned_with`]), so a model that reaches the store later is built, named, licence-checked
+    /// and placed as a restart's scan would build it.
+    scan: RwLock<ScanSettings>,
 }
 
 impl StoreSupplier {
     pub fn new(store: Store, hub: Box<dyn Hub>) -> StoreSupplier {
-        StoreSupplier { store, hub: Some(hub), fetching: Mutex::new(()), hosting: None }
+        StoreSupplier { store, hub: Some(hub), fetching: Mutex::new(()), scan: RwLock::default() }
     }
 
     /// A supplier that fetches nothing: a model that reached the store after the server started (a training job's
     /// `install_as`, `install_checkpoint`, a `brain pull` beside the server) is served on its first request, from
     /// disk; anything else is unknown, with no network I/O.
     pub fn offline(store: Store) -> StoreSupplier {
-        StoreSupplier { store, hub: None, fetching: Mutex::new(()), hosting: None }
+        StoreSupplier { store, hub: None, fetching: Mutex::new(()), scan: RwLock::default() }
     }
 
-    /// Register the model `reference` names that is already on disk.
+    /// Register the model `reference` names that is already on disk, built as the startup scan builds it
+    /// ([`serving::model_dir::discover_entry`]) and held to the startup's servability check: one that could never fit
+    /// the devices this process may use is withdrawn again, so it is listed only while it can be served.
     fn register_local(&self, model: &str, reference: &ModelRef, exec: &Executor) -> Result<(), String> {
         let local = self.store.local(reference).ok_or_else(|| format!("{model}: not in the model store (fetching is off: pass --autofetch to fetch it)"))?;
-        let resident = serving::model_dir::resident_for_local(&local, catalog::resident_llm::QwenServeConfig::default(), catalog::resident_qwen35::Qwen35Sizing::default(), None, self.hosting.as_ref()).map_err(|e| format!("{model}: {e}"))?;
-        exec.register_if_absent(resident);
-        Ok(())
+        let settings = self.scan.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let found = serving::model_dir::discover_entry(&local, &settings);
+        if let Some(e) = found.errors.first() {
+            return Err(format!("{model}: {}", e.reason));
+        }
+        let mut registered = Vec::new();
+        for resident in found.residents {
+            let name = resident.manifest().model;
+            if exec.register_if_absent(resident) {
+                registered.push(name);
+            }
+        }
+        for resident in found.multi {
+            let name = resident.manifest().model;
+            if !exec.manifests().iter().any(|m| m.model == name) {
+                exec.register_multi(resident);
+                registered.push(name);
+            }
+        }
+        if registered.is_empty() && !exec.manifests().iter().any(|m| m.model == model) {
+            return Err(format!("{model}: not servable on this server (its log says why)"));
+        }
+        crate::servable::withdraw_unservable(exec, &registered).map_err(|e| format!("{model}: {e}"))
     }
 
     /// Serve each fetched model of a family `hosting` names from a supervised worker.
-    pub fn with_worker_hosting(mut self, hosting: Option<residency::supervised::WorkerHosting>) -> StoreSupplier {
-        self.hosting = hosting;
+    pub fn with_worker_hosting(self, hosting: Option<residency::supervised::WorkerHosting>) -> StoreSupplier {
+        self.scan.write().unwrap_or_else(std::sync::PoisonError::into_inner).worker_hosting = hosting;
         self
+    }
+
+    /// Build every model found on disk from now on with `settings`, the ones the server scanned its store with.
+    pub fn scanned_with(&self, settings: ScanSettings) {
+        *self.scan.write().unwrap_or_else(std::sync::PoisonError::into_inner) = settings;
     }
 
     fn do_ensure(&self, model: &str, exec: &Executor, progress: &mut dyn FnMut(&str, u32, u32), cancel: &capability::CancelToken) -> Result<(), String> {
@@ -245,10 +274,6 @@ impl StoreSupplier {
         if self.store.local(&plan.reference).is_none() {
             return Err(format!("{model}: fetched but not found on disk (unexpected)"));
         }
-        // `QwenServeConfig::default()`, not the live server's real serving policy flags/VRAM budget: this supplier is
-        // built before `brain serve`'s own device probe runs (`run_cli::build_auto_fetch_supplier` predates
-        // `build_serving_executor`), so a model first served through it gets the historical 24576 default rather
-        // than auto-sized context, unlike one already on disk at startup (`model_dir::discover`).
         self.register_local(model, &plan.reference, exec)
     }
 }
@@ -314,6 +339,14 @@ pub(crate) mod tests {
     fn exec() -> Executor {
         let mut budgets = Budgets::new();
         budgets.set(Device::Cpu, 1 << 30, 0);
+        Executor::start(vec![], budgets, Policy::default())
+    }
+
+    /// [`exec`] with a 24 GiB card budgeted too: room a real-size model is planned against (nothing is placed).
+    fn exec_with_card() -> Executor {
+        let mut budgets = Budgets::new();
+        budgets.set(Device::Cpu, 1 << 30, 0);
+        budgets.set(Device::Gpu(0), 24 << 30, 0);
         Executor::start(vec![], budgets, Policy::default())
     }
 
@@ -540,6 +573,45 @@ pub(crate) mod tests {
         assert_eq!(names, vec!["toy-qwen-gguf".to_string()]);
     }
 
+    /// The directory a full fine-tune installs as `local/<name>`: a toy `qwen3` checkpoint (`config.json`, weights,
+    /// tokenizer) at the real vocabulary size, with no card of its own.
+    fn installed_checkpoint(store: &Store, name: &str) {
+        let dir = store.root().join("local").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = qwen3::QwenConfig { vocab: 151_936, block_size: 128, max_position_embeddings: 128, ..qwen3::QwenConfig::tiny() };
+        let tensors: Vec<(String, Vec<u64>, Vec<f32>)> = cfg.param_list().into_iter().map(|(name, numel)| (name, vec![numel as u64], vec![0.01; numel])).collect();
+        checkpoint::st::save_safetensors(dir.join("model.safetensors").to_str().unwrap(), &tensors, &cfg.to_json(), None).unwrap();
+        std::fs::write(dir.join("config.json"), qwen3::export::hf_config(&cfg, qwen3::export::HfDtype::F32).unwrap().to_string()).unwrap();
+        let byte_encoder = data::bpe::bytes_to_unicode();
+        let vocab: serde_json::Map<String, serde_json::Value> = (b'a'..=b'w').enumerate().map(|(id, b)| (byte_encoder[b as usize].to_string(), serde_json::json!(id as u32))).collect();
+        let added = serde_json::json!([{"content": "<|endoftext|>", "id": 151_643}, {"content": "<|im_start|>", "id": 151_644}, {"content": "<|im_end|>", "id": 151_645}]);
+        std::fs::write(dir.join("tokenizer.json"), serde_json::json!({"model": {"vocab": vocab, "merges": []}, "added_tokens": added}).to_string()).unwrap();
+    }
+
+    /// A checkpoint installed under `local/` after the server started is served under its install name, built as the
+    /// startup scan builds it; one that could never fit the devices the server may use is withdrawn at once, as the
+    /// startup check withdraws it, so it is never listed.
+    #[test]
+    fn an_installed_checkpoint_is_served_by_its_name_and_one_that_never_fits_is_not_listed() {
+        let store = store("supply-test-installed");
+        installed_checkpoint(&store, "tuned-1");
+        let offline = StoreSupplier::offline(Store::new(store.root().to_path_buf()));
+        let e = exec();
+        offline.ensure("local/tuned-1", &e, &mut |_, _, _| {}, &capability::CancelToken::default()).unwrap();
+        assert_eq!(e.manifests().iter().map(|m| m.model.as_str()).collect::<Vec<_>>(), ["local/tuned-1"]);
+
+        let mut budgets = Budgets::new();
+        budgets.set(Device::Cpu, 1 << 20, 0);
+        let small = Executor::start(vec![], budgets, Policy::default());
+        let refused = offline.ensure("local/tuned-1", &small, &mut |_, _, _| {}, &capability::CancelToken::default()).unwrap_err();
+        assert!(refused.contains("local/tuned-1") && refused.contains("MiB"), "the refusal names the model and its size: {refused}");
+        assert!(small.manifests().is_empty(), "a model that could never fit is not listed");
+
+        for outside in ["local/never-installed", "local/../tuned-1", "../local/tuned-1"] {
+            assert!(matches!(offline.classify(outside), Supply::Unknown(_)), "{outside}");
+        }
+    }
+
     /// With fetching off, a model that reaches the store after the server started (a training job's install, a
     /// `brain pull` beside it) is served on its first request, from disk alone; one that is not there is unknown,
     /// and nothing is fetched for it.
@@ -627,7 +699,8 @@ pub(crate) mod tests {
         hub.add_file("Tongyi-MAI", "Z-Image-Turbo", "main", "model_index.json", br#"{"_class_name": "ZImagePipeline"}"#.to_vec());
         let dir = store("supply-test-zimage-compound").root().to_path_buf();
         let supplier = StoreSupplier::new(Store::new(dir.clone()), Box::new(hub));
-        let e = exec();
+        // A model of this size is servable only where a card could hold it.
+        let e = exec_with_card();
         supplier.ensure("Tongyi-MAI/Z-Image-Turbo", &e, &mut |_, _, _| {}, &capability::CancelToken::default()).unwrap();
 
         let names: Vec<String> = e.manifests().iter().map(|m| m.model.clone()).collect();
@@ -779,7 +852,8 @@ pub(crate) mod tests {
         }
         let dir = store("supply-test-wan-compound").root().to_path_buf();
         let supplier = StoreSupplier::new(Store::new(dir.clone()), Box::new(hub));
-        let e = exec();
+        // A model of this size is servable only where a card could hold it.
+        let e = exec_with_card();
         supplier.ensure("Wan-AI/Wan2.1-T2V-1.3B", &e, &mut |_, _, _| {}, &capability::CancelToken::default()).unwrap();
 
         let names: Vec<String> = e.manifests().iter().map(|m| m.model.clone()).collect();

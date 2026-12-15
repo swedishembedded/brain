@@ -86,11 +86,10 @@ pub fn decide(sized: &[SizedAction]) -> Decision {
     Decision { withdrawn, refuse }
 }
 
-/// Size every model `executor` serves, report each unservable one, and withdraw it; exit 1 when [`decide`] refuses
-/// the start. Runs before any surface binds, so a refused start never touches the ready file.
-pub fn check(executor: &residency::Executor) {
+/// Every action of each model `executor` serves that `wanted` accepts, sized by the residency plan.
+fn sized(executor: &residency::Executor, wanted: impl Fn(&str) -> bool) -> Vec<SizedAction> {
     let mut sized = Vec::new();
-    for manifest in executor.manifests().iter() {
+    for manifest in executor.manifests().iter().filter(|m| wanted(&m.model)) {
         for action in &manifest.actions {
             let Ok(plan) = executor.plan(&manifest.model, &action.name, capability::Invocation::default()) else { continue };
             let required = plan.required.vram.max(plan.required.ram).max(plan.required.npu);
@@ -103,6 +102,29 @@ pub fn check(executor: &residency::Executor) {
             });
         }
     }
+    sized
+}
+
+/// The start's check for `models`, registered while the server runs: each one whose every action could never fit is
+/// withdrawn again, so it is neither listed nor accepted. `Err` names them with their sizes.
+pub fn withdraw_unservable(executor: &residency::Executor, models: &[String]) -> Result<(), String> {
+    if models.is_empty() {
+        return Ok(());
+    }
+    let withdrawn = decide(&sized(executor, |m| models.iter().any(|w| w == m))).withdrawn;
+    for (model, _) in &withdrawn {
+        executor.unregister(model);
+    }
+    match withdrawn.is_empty() {
+        true => Ok(()),
+        false => Err(format!("not served: {}", withdrawn.into_iter().map(|(_, line)| line).collect::<Vec<_>>().join("; "))),
+    }
+}
+
+/// Size every model `executor` serves, report each unservable one, and withdraw it; exit 1 when [`decide`] refuses
+/// the start. Runs before any surface binds, so a refused start never touches the ready file.
+pub fn check(executor: &residency::Executor) {
+    let sized = sized(executor, |_| true);
     let decision = decide(&sized);
     for (_, line) in &decision.withdrawn {
         eprintln!("brain serve: UNSERVABLE {line}");

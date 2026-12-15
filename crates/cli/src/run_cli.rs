@@ -1761,7 +1761,7 @@ const SHUTDOWN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 ///
 /// A fetched model of a family `hosting` names (`--worker-hosted`) is served
 /// from a worker, as one already on disk at startup is.
-fn build_auto_fetch_supplier(models_dir: Option<&Path>, autofetch: bool, hosting: Option<residency::supervised::WorkerHosting>) -> Option<Arc<dyn residency::ModelSupplier>> {
+fn build_auto_fetch_supplier(models_dir: Option<&Path>, autofetch: bool, hosting: Option<residency::supervised::WorkerHosting>) -> Option<Arc<crate::supply::StoreSupplier>> {
     // The SAME models directory `build_serving_executor`'s startup scan
     // reads, so a freshly auto-fetched model lands exactly where a restart's
     // scan would find it again.
@@ -1803,7 +1803,8 @@ fn run_apis(a: RunApis) {
     // supplier and the healer - so the flag decides the store everywhere.
     let models_dir = loader::model_dir::resolve(a.models_dir.as_deref());
     let store = a.pins.with_models_dir(models_dir.clone());
-    let supplier = build_auto_fetch_supplier(models_dir.as_deref(), a.autofetch, a.knobs.worker_hosting.clone());
+    let store_supplier = build_auto_fetch_supplier(models_dir.as_deref(), a.autofetch, a.knobs.worker_hosting.clone());
+    let supplier = store_supplier.clone().map(|s| s as Arc<dyn residency::ModelSupplier>);
     // `--training` is the one switch for every training action, not only
     // `brain/train`'s: without it every surface refuses them.
     let training = a.knobs.train.is_some();
@@ -1817,7 +1818,11 @@ fn run_apis(a: RunApis) {
             reserve.activation_fallback >> 30
         );
     }
-    let serving::Serving { executor, qwen, qwen_scanned, qwen35, ricursive, inkling2 } = build_serving_executor(reserve, &store, a.scheduler, a.knobs);
+    let serving::Serving { executor, qwen, qwen_scanned, qwen35, ricursive, inkling2, scan } = build_serving_executor(reserve, &store, a.scheduler, a.knobs);
+    // A model that reaches the store from now on is built as this scan built the ones it found.
+    if let (Some(s), Some(scan)) = (&store_supplier, scan) {
+        s.scanned_with(scan);
+    }
     refuse_unread_pins(&store);
     let manifests = executor.manifests();
     let served: Vec<&str> = manifests.iter().map(|m| m.model.as_str()).collect();
@@ -2161,6 +2166,7 @@ mod tests {
     /// lets it fetch.
     #[test]
     fn the_supplier_fetches_only_when_fetching_is_enabled() {
+        use residency::ModelSupplier;
         let dir = std::env::temp_dir().join(format!("run-cli-autofetch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let offline = super::build_auto_fetch_supplier(Some(&dir), false, None).expect("a store to serve installed models from");

@@ -172,29 +172,8 @@ pub fn discover(dir: &Path, settings: &ScanSettings) -> Discovered {
             // building it here too would double it, or report it unservable.
             continue;
         }
-        if local.roles.is_some() {
-            // A compound model has no single weights path (`local.weights` is
-            // the manifest file itself) -- `register`/`resident_for` is the
-            // single-file dispatcher and must never see one of these; go
-            // through the compound-aware dispatch instead.
-            register_compound(local, &mut scan, &mut errors);
-            continue;
-        }
-        if is_released_gguf(local) {
-            let shares_repo = released_per_repo.get(&local.dir).copied().unwrap_or(0) > 1;
-            let card = local.card.clone().map(|c| ModelCard { id: released_gguf_id(&local.reference, shares_repo), ..c });
-            scan.register(&local.weights, &card, &local.dir);
-            continue;
-        }
-        // A model the training service installed (`install_as`, under the reserved `local` vendor) is served under the
-        // name it was installed as: its card carries the id its family writes for every checkpoint (`brain/ouro`),
-        // which two installed models would share.
-        if local.reference.vendor() == "local" {
-            let card = local.card.clone().map(|c| ModelCard { id: local.reference.to_string(), ..c });
-            scan.register(&local.weights, &card, &local.dir);
-            continue;
-        }
-        scan.register(&local.weights, &local.card, &local.dir);
+        let shares_repo = released_per_repo.get(&local.dir).copied().unwrap_or(0) > 1;
+        register_base(local, shares_repo, &mut scan, &mut errors);
     }
 
     discover_flat(dir, &mut scan);
@@ -202,10 +181,52 @@ pub fn discover(dir: &Path, settings: &ScanSettings) -> Discovered {
     for local in adapters {
         scan.register_adapter(local);
     }
-    let qwen35 = scan.qwen35_bases.values().cloned().collect();
-    let qwen = scan.qwen_bases.values().cloned().collect();
-    let inkling2 = scan.inkling2_bases.values().cloned().collect();
-    Discovered { residents: scan.out, multi: scan.multi, qwen, qwen35, ricursive: scan.ricursive, inkling2, errors }
+    scan.discovered(errors)
+}
+
+/// What [`discover`] builds for the one base entry `local` of the store, with the same settings: a model that reached
+/// the store after the server started (a job's installation, a fetch) is built, named, licence-checked and placed
+/// exactly as the startup scan would have, from a store lookup alone (no other entry is read, no adapter is offered
+/// on it). Nothing when it is not servable, with the reason in [`Discovered::errors`] or the log, as the scan reports
+/// it.
+pub fn discover_entry(local: &brain_modelstore::LocalModel, settings: &ScanSettings) -> Discovered {
+    let mut errors = Vec::new();
+    let mut scan = Scan::new(settings, &[]);
+    if local.adapter.is_some() {
+        errors.push(DiscoveryError { dir: local.dir.clone(), family: local.card.as_ref().map(|c| c.family.clone()).unwrap_or_default(), reason: "an adapter is served by the base it rides on, not built as a model of its own".to_string() });
+    } else {
+        // A release asked for by one quantisation is served under the name that quantisation was asked by.
+        register_base(local, local.reference.quant().is_some(), &mut scan, &mut errors);
+    }
+    scan.discovered(errors)
+}
+
+/// Builds the base entry `local` into `scan`: a compound model through its roles, a released GGUF under its served
+/// id (`shares_repo`: other quantisations sit in its repo), an installed model under its install name, anything else
+/// under its card id.
+fn register_base(local: &brain_modelstore::LocalModel, shares_repo: bool, scan: &mut Scan, errors: &mut Vec<DiscoveryError>) {
+    if local.roles.is_some() {
+        // A compound model has no single weights path (`local.weights` is
+        // the manifest file itself) -- `register`/`resident_for` is the
+        // single-file dispatcher and must never see one of these; go
+        // through the compound-aware dispatch instead.
+        register_compound(local, scan, errors);
+        return;
+    }
+    if is_released_gguf(local) {
+        let card = local.card.clone().map(|c| ModelCard { id: released_gguf_id(&local.reference, shares_repo), ..c });
+        scan.register(&local.weights, &card, &local.dir);
+        return;
+    }
+    // A model the training service installed (`install_as`, under the reserved `local` vendor) is served under the
+    // name it was installed as: its card carries the id its family writes for every checkpoint (`brain/ouro`),
+    // which two installed models would share.
+    if local.reference.vendor() == "local" {
+        let card = local.card.clone().map(|c| ModelCard { id: local.reference.to_string(), ..c });
+        scan.register(&local.weights, &card, &local.dir);
+        return;
+    }
+    scan.register(&local.weights, &local.card, &local.dir);
 }
 
 /// `local`, read from the copy among `copies` made of its entry directory, if there is one.
@@ -318,6 +339,14 @@ struct Scan {
 }
 
 impl Scan {
+    /// What the scan built, with the `errors` the compound models produced.
+    fn discovered(self, errors: Vec<DiscoveryError>) -> Discovered {
+        let qwen35 = self.qwen35_bases.values().cloned().collect();
+        let qwen = self.qwen_bases.values().cloned().collect();
+        let inkling2 = self.inkling2_bases.values().cloned().collect();
+        Discovered { residents: self.out, multi: self.multi, qwen, qwen35, ricursive: self.ricursive, inkling2, errors }
+    }
+
     fn new(settings: &ScanSettings, adapters: &[&brain_modelstore::LocalModel]) -> Scan {
         let qwen_cfg = settings.qwen.clone();
         let mut banks: BTreeMap<String, AdapterBankSettings> = BTreeMap::new();
@@ -728,7 +757,7 @@ impl Built {
 }
 
 /// [`register`]'s dedup-then-construct-then-free-on-failure dance, for a
-/// compound model dispatched through [`resident_for_local`] instead of
+/// compound model dispatched through [`build_for_local`] instead of
 /// [`resident_for`] -- kept a separate function (not folded into `register`,
 /// which takes a bare weights path a compound model doesn't have) so the two
 /// dispatchers stay independently readable.
@@ -1036,34 +1065,9 @@ fn resident_for(weights: &str, card: &ModelCard, tokenizer: Option<&str>, qwen_c
     other.map(Built::Other)
 }
 
-/// [`resident_for`] over a [`brain_modelstore::LocalModel`] -- the same
-/// family dispatch [`discover`] uses for the store's scan, reused by the
-/// auto-fetch supplier (`supply` in `crates/cli`) so there is exactly one
-/// "weights file -> resident" mapping regardless of how the file was found.
-/// A compound (multi-file, `local.roles.is_some()`) model has no single
-/// weights path, so it dispatches separately, by family, before the
-/// single-path case below even applies.
-///
-/// `Err` names WHY, rather than printing and returning `None` -- both
-/// callers decide for themselves what to do with the reason (`discover`
-/// collects it as a [`DiscoveryError`]; `supply::StoreSupplier::ensure`
-/// folds it into the error it already returns to ITS caller).
-///
-/// An adapter is not a resident of its own: it is served as a view over the
-/// base it rides on (`discover`), so `local` must be a base.
-///
-/// No card is offered here: a model that spans cards is never auto-fetched
-/// (it has no default reference), so it reaches serving only through
-/// [`discover`], which hands it the cards it may use.
-///
-/// A model of a family `hosting` covers is served from a supervised worker,
-/// as the scan serves it ([`ScanSettings::worker_hosting`]).
-pub fn resident_for_local(local: &brain_modelstore::LocalModel, qwen_cfg: catalog::resident_llm::QwenServeConfig, qwen35_sizing: catalog::resident_qwen35::Qwen35Sizing, encoder_batch: Option<u32>, hosting: Option<&residency::supervised::WorkerHosting>) -> Result<Arc<dyn ResidentModel>, String> {
-    // A Qwen3 base holds its hosted form itself, so the views of its adapters build through it.
-    let qwen_cfg = catalog::resident_llm::QwenServeConfig { worker_hosting: hosting.cloned().or(qwen_cfg.worker_hosting), ..qwen_cfg };
-    build_for_local(local, qwen_cfg, qwen35_sizing, encoder_batch, &[]).map(|built| built.served(hosting))
-}
-
+/// [`resident_for`] over a [`brain_modelstore::LocalModel`], placed on `gpus`: the family dispatch of a compound
+/// model ([`register_compound`]). `Err` names why it is not built. An adapter is not a resident of its own: it is
+/// served as a view over the base it rides on, so `local` must be a base.
 fn build_for_local(local: &brain_modelstore::LocalModel, qwen_cfg: catalog::resident_llm::QwenServeConfig, qwen35_sizing: catalog::resident_qwen35::Qwen35Sizing, encoder_batch: Option<u32>, gpus: &[u32]) -> Result<Built, String> {
     let card = local.card.as_ref().ok_or_else(|| "no model card".to_string())?;
     if local.adapter.is_some() {
@@ -1533,8 +1537,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// A model supplied on demand (`resident_for_local`, what an auto-fetch builds) is hosted as the scan hosts
-    /// it: in a worker when its family is named, in process otherwise.
+    /// A model supplied on demand ([`discover_entry`], what the supplier builds) is hosted as the scan hosts it: in a
+    /// worker when its family is named, in process otherwise.
     #[test]
     #[cfg(unix)]
     fn an_encoder_supplied_on_demand_runs_in_a_worker_when_its_family_is_hosted() {
@@ -1551,12 +1555,27 @@ mod tests {
             adapter: None,
             roles: None,
         };
-        let build = |hosting: Option<&residency::supervised::WorkerHosting>| resident_for_local(&local, Default::default(), Default::default(), None, hosting).expect("the encoder builds");
-        let hosting = refusing_lfm_hosting();
-        let err = activation_error(&*build(Some(&hosting)));
+        let build = |hosting: Option<residency::supervised::WorkerHosting>| discover_entry(&local, &ScanSettings { worker_hosting: hosting, ..Default::default() }).residents.pop().expect("the encoder builds");
+        let err = activation_error(&*build(Some(refusing_lfm_hosting())));
         assert!(err.contains("refused by the test worker"), "activation went to the worker: {err}");
         let err = activation_error(&*build(None));
         assert!(!err.contains("refused by the test worker"), "without hosting the encoder is built in process: {err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A model installed under the reserved `local` vendor is served under its install name, whatever id its card
+    /// carries, when it is built on its own after start as when the startup scan finds it: two installations of one
+    /// family never share a name.
+    #[test]
+    fn an_installed_model_is_served_under_its_install_name_on_its_own_as_in_the_scan() {
+        let dir = tmp_dir("installed-name");
+        let repo = dir.join("local").join("tuned-1");
+        std::fs::create_dir_all(&repo).unwrap();
+        write_tokenizer(&repo);
+        write_st(&repo, "model.brain.safetensors", "brain/family-default", "lfm");
+        let local = brain_modelstore::Store::new(dir.clone()).local(&brain_modelref::ModelRef::parse("local/tuned-1").unwrap()).expect("in the store");
+        assert_eq!(ids(&discover_entry(&local, &ScanSettings::default()).residents), ["local/tuned-1"]);
+        assert_eq!(ids(&discover(&dir, &ScanSettings::default()).residents).into_iter().filter(|id| id.contains("tuned")).collect::<Vec<_>>(), ["local/tuned-1"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 

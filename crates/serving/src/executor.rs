@@ -61,6 +61,9 @@ pub struct Serving {
     /// The Inkling 2 directories the model scan registered, as concrete handles: `--serve-adapters` binds the adapters
     /// of its directory whose card names one of them to it.
     pub inkling2: Vec<Arc<catalog::resident_inkling2::Inkling2Resident>>,
+    /// The settings the model directory was scanned with (`None` without a models directory): a model that reaches the
+    /// store later is built with them too ([`crate::model_dir::discover_entry`]).
+    pub scan: Option<crate::model_dir::ScanSettings>,
 }
 
 /// `model`, registered with `arch` (an id of `brain_arch::ARCHS`) declared on
@@ -431,6 +434,7 @@ pub fn build_executor(machine: &Machine, reserve: Reserve, store: &catalog::Serv
     let mut ricursive_discovered = Vec::new();
     let mut inkling2_discovered = Vec::new();
     let mut qwen_scanned = Vec::new();
+    let mut scan = None;
     if let Some(dir) = store.models_dir() {
         let existing: std::collections::BTreeSet<String> = models.iter().map(|m| m.manifest().model).collect();
         // A `--checkpoint` staged onto node-local disk names a copy of a store entry the scan also finds. The copy is
@@ -439,6 +443,7 @@ pub fn build_executor(machine: &Machine, reserve: Reserve, store: &catalog::Serv
         let copies = qwen.iter().filter_map(|env| brain_modelstore::stage::staged_entry(std::path::Path::new(env.weights_path()))).collect();
         let settings = crate::model_dir::ScanSettings { qwen: qwen_cfg, qwen35: qwen35.clone(), ricursive, gpus: gpus.clone(), reserved, encoder_batch: max_batch, worker_hosting: worker_hosting.clone(), copies };
         let discovered = crate::model_dir::discover(dir, &settings);
+        scan = Some(settings);
         // The env-selected resident and a model-dir entry may be the same
         // checkpoint. Two residents would be two instances: two copies of the
         // weights, and base and adapter requests that never share a batch.
@@ -557,7 +562,7 @@ pub fn build_executor(machine: &Machine, reserve: Reserve, store: &catalog::Serv
         let largest = largest_card_bytes(machine, reserved);
         exec.register(trainjob::resident(trainjob::TrainConfig { models_dir: store.models_dir().map(std::path::Path::to_path_buf), store: train.artifact_store, work_root: train.work_root, largest_card_bytes: largest, devices: gpus.len().max(1), quotas: train.quotas, free_space: std::sync::Arc::new(trainjob::DiskFree), job_access: train.job_access, bank: train.bank }));
     }
-    Serving { executor: exec, qwen, qwen_scanned, qwen35: qwen35_discovered, ricursive: ricursive_discovered, inkling2: inkling2_discovered }
+    Serving { executor: exec, qwen, qwen_scanned, qwen35: qwen35_discovered, ricursive: ricursive_discovered, inkling2: inkling2_discovered, scan }
 }
 
 /// The most one card of `machine` can give a training run: the largest card's size less `reserved`. A run is refused at

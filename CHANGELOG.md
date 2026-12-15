@@ -34,6 +34,7 @@ major version; a new capability bumps the minor version, a fix the patch version
 
 ### Changed
 
+- A model that reaches the store while `brain serve` runs (a job's installation, `--autofetch`, a `brain pull` beside the server) is built with the server's own serving settings, named, licence-checked and sized as the startup scan builds a model it finds, and one that could never fit the server's devices is not listed; it was built with default settings and listed whatever its size. An installed model whose card names its family's checkpoint id is served under its install name.
 - An edit's report states each solve's write gain. Editing the real Qwen4 release needs preserved text several times the width of the edited matrix's input (the base's own continuations are best): with 24 sentences the preserved-key matrix is nearly singular and the write is far larger than the weight; with the release's own continuations of 48 sentence openings the three control prompts stay within 0.1 nats of the base and the exact prompt, two paraphrases and a chat question all answer with the new fact.
 - `brain quantize` of a checkpoint directory declares the architecture its `config.json` names (in its GGUF spelling) when `--arch` is not given, rather than the output file's stem.
 
