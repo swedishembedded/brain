@@ -18,6 +18,8 @@ major version; a new capability bumps the minor version, a fix the patch version
 
 ## [Unreleased]
 
+## [9.1.0] - 2026-12-15
+
 ### Added
 
 - `brain perf served <chat|toolcall|structured|embed|ocr>` measures a running `brain serve` over its HTTP API from the client: tokens/s at N streams, agent turn latency, the decode cost of a `response_format`, embedder passages/s over a committed Swedish passage set, OCR pages/s. The server, model and workload are flags; the JSON result carries its conditions, and a figure the server does not report is `null`.
