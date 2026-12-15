@@ -15,12 +15,6 @@ checkpoints, saved run state and run identities). A change that removes or
 renames any of them, refuses what was accepted, or makes a stored artifact stop
 loading or resuming as it did is listed under **Breaking Changes** and bumps the
 major version; a new capability bumps the minor version, a fix the patch version.
-- A GGUF split into parts whose later parts omit `general.architecture` (how `gguf-split` writes them) opens; it was refused as having no architecture.
-- The GGUF pre-tokenizer name `qwen4` is recognized.
-- A K-quant expert slot computes the same bits at every batch size on CUDA; from seven batched rows up a different kernel ran and int8 requantization turned its last-bit differences into a relative error of 0.1 at the logits, so a sequence's tokens depended on the batch.
-- A Qwen4 dense bf16, f32 or int8 product computes every row exactly as it computes it alone, at any row count; past eight rows each tier left its decode GEMV for a kernel that sums in a different order.
-- A Qwen4 GGUF served from the store is named by its store reference, not by the name in its metadata.
-- A clipped LoRA step of the Qwen3.5 streaming trainer and of Qwen4's device trainer sums the gradient norm in the model's declared parameter order; the adapter factors were registered by iterating a hash map, so each new trainer summed in a different order, its clip coefficient and update differed in the last bits, and a resumed run could not equal the uninterrupted one.
 
 ## [Unreleased]
 
@@ -90,6 +84,12 @@ major version; a new capability bumps the minor version, a fix the patch version
 - A FLUX.2 adapter file whose A and B factors are swapped is refused on load (shapes are checked, not only lengths), and a Wan adapter file is checked for its family tag like every other pair file.
 - The SDK decision pipeline's Laya head refuses a training run of more than 4,294,967,295 steps with `InvalidRequest` instead of silently truncating its learning-rate schedule.
 - A host fine-tune of a forecaster (Chronos-2, FinCast) returns an error for a gradient whose length does not match its parameter, where it panicked or updated the wrong elements; its gradient clip is `min(1, c/(norm+1e-6))` as documented.
+- A GGUF split into parts whose later parts omit `general.architecture` (how `gguf-split` writes them) opens; it was refused as having no architecture.
+- The GGUF pre-tokenizer name `qwen4` is recognized.
+- A K-quant expert slot computes the same bits at every batch size on CUDA; from seven batched rows up a different kernel ran and int8 requantization turned its last-bit differences into a relative error of 0.1 at the logits, so a sequence's tokens depended on the batch.
+- A Qwen4 dense bf16, f32 or int8 product computes every row exactly as it computes it alone, at any row count; past eight rows each tier left its decode GEMV for a kernel that sums in a different order.
+- A Qwen4 GGUF served from the store is named by its store reference, not by the name in its metadata.
+- A clipped LoRA step of the Qwen3.5 streaming trainer and of Qwen4's device trainer sums the gradient norm in the model's declared parameter order; the adapter factors were registered by iterating a hash map, so each new trainer summed in a different order, its clip coefficient and update differed in the last bits, and a resumed run could not equal the uninterrupted one.
 
 ## [8.0.0] - 2026-12-05
 
