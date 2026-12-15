@@ -127,25 +127,29 @@ pub struct ChatMessage {
     /// Those tokens are rehearsal tokens, trained by the KL-to-champion term instead of cross-entropy
     /// ([`crate::loader::split_champion_path`]). `None` for an ordinary answer.
     pub champion_logprobs: Option<Vec<f32>>,
+    /// This (unsupervised) message is the summary an agent runtime put in place of the conversation before it, all
+    /// but the leading system messages, when it compacted its context: an answer after it was asked after the system
+    /// messages, this summary and what followed it ([`ChatSample::compacted_views`]).
+    pub compaction: bool,
 }
 
 impl ChatMessage {
     pub fn system(content: impl Into<String>) -> ChatMessage {
-        ChatMessage { role: "system".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None }
+        ChatMessage { role: "system".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None, compaction: false }
     }
     pub fn user(content: impl Into<String>) -> ChatMessage {
-        ChatMessage { role: "user".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None }
+        ChatMessage { role: "user".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None, compaction: false }
     }
     pub fn assistant(content: impl Into<String>, train: bool) -> ChatMessage {
-        ChatMessage { role: "assistant".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None }
+        ChatMessage { role: "assistant".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None, compaction: false }
     }
     pub fn assistant_tool_calls(content: impl Into<String>, tool_calls: Vec<ToolCall>, train: bool) -> ChatMessage {
-        ChatMessage { role: "assistant".into(), content: content.into(), tool_calls, tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None }
+        ChatMessage { role: "assistant".into(), content: content.into(), tool_calls, tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None, compaction: false }
     }
     /// A tool result. Never trainable; the template merges consecutive
     /// `"tool"`-role messages into one wrapping turn on its own.
     pub fn tool_result(content: impl Into<String>) -> ChatMessage {
-        ChatMessage { role: "tool".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None }
+        ChatMessage { role: "tool".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None, compaction: false }
     }
 
     /// This message as the JSON-shaped value a chat template reads
@@ -475,6 +479,7 @@ impl ChatSample {
     /// # Errors
     /// The template renders an answer that does not follow its prompt.
     pub fn answers_as_asked(&self, tmpl: &ChatTemplate, thinking: bool) -> Result<Option<Vec<ChatSample>>, TemplateError> {
+        self.refuse_compaction()?;
         if tmpl.encoder().is_some() {
             return Ok(None);
         }
@@ -571,6 +576,7 @@ impl ChatSample {
     /// rendered with an end-of-turn marker in the next answer's prompt: no
     /// boundary is guessed.
     pub fn answers_packed(&self, tmpl: &ChatTemplate, thinking: bool) -> Result<Option<ChatSample>, TemplateError> {
+        self.refuse_compaction()?;
         if tmpl.encoder().is_some() {
             return Ok(None);
         }
@@ -662,6 +668,7 @@ impl ChatSample {
     /// template does not place a supervised content verbatim and exactly once:
     /// no boundary is guessed.
     pub fn observations_in_place(&self, tmpl: &ChatTemplate, thinking: bool) -> Result<Option<ChatSample>, TemplateError> {
+        self.refuse_compaction()?;
         if tmpl.encoder().is_some() {
             return Ok(None);
         }
@@ -748,6 +755,7 @@ impl ChatSample {
     /// # Errors
     /// The template renders the answer so that it does not follow its prompt.
     pub fn final_turn_as_asked(&self, tmpl: &ChatTemplate, thinking: bool) -> Result<Option<ChatSample>, TemplateError> {
+        self.refuse_compaction()?;
         if tmpl.encoder().is_some() {
             return Ok(None);
         }
@@ -939,6 +947,7 @@ impl ChatSample {
             let behavior_support = BehaviorSupport::assemble(&support_parts);
             return Ok(EncodedSample { ids, mask, behavior, loss_weights, teacher: None, teacher_logprobs, champion_logprobs, truncated: self.rollout.as_ref().is_some_and(|r| r.truncated), behavior_top, behavior_support, provenance: self.provenance() });
         }
+        self.refuse_compaction()?;
         if let Some(at) = self.messages.iter().position(|m| m.champion_logprobs.is_some()) {
             let field = format!("messages[{at}].champion_logprobs");
             return Err(TemplateError::of_record(RecordFault::new(RecordRule::ChampionLogprobs, &field), format!(
@@ -1010,6 +1019,45 @@ impl ChatSample {
         self.rollout.as_ref().map(Rollout::provenance).unwrap_or_default()
     }
 
+    /// This record as the contexts its answers were asked in ([`ChatMessage::compaction`]): one sample per context
+    /// that supervises something, in order. Before the first compaction the context is the history from the start;
+    /// after a compaction it is the leading system messages, the compaction's summary and what follows it up to the
+    /// next one, never the conversation the summary replaced. A rollout's per-answer data travels with its answer and
+    /// every sample is the same rollout. A record without a compaction is its own one sample.
+    ///
+    /// # Errors
+    /// The record carries a teacher context, which is inserted at an index into the whole record (the record
+    /// boundary refuses it; a sample built by hand is refused here too).
+    pub fn compacted_views(&self) -> Result<Vec<ChatSample>, String> {
+        if !self.messages.iter().any(|m| m.compaction) {
+            return Ok(vec![self.clone()]);
+        }
+        if self.rollout.as_ref().is_some_and(|r| r.teacher.is_some()) {
+            return Err("a compacted trajectory carries a teacher context, which is inserted at an index into the whole record".to_string());
+        }
+        Ok(compaction_contexts(&self.messages)
+            .into_iter()
+            .filter(|context| context.iter().any(|&i| self.messages[i].train))
+            .map(|context| {
+                let messages = context.iter().map(|&i| ChatMessage { compaction: false, ..self.messages[i].clone() }).collect();
+                let rollout = self.rollout.as_ref().map(|r| r.derived(r.messages(&context), None));
+                ChatSample { messages, tools: self.tools.clone(), rendered: None, media: self.media.clone(), rollout }
+            })
+            .collect())
+    }
+
+    /// Refuse to render a record that still holds a compaction as one conversation: its later answers were asked
+    /// after the summary, not after the history it replaced ([`Self::compacted_views`] cuts it first).
+    fn refuse_compaction(&self) -> Result<(), TemplateError> {
+        match self.messages.iter().position(|m| m.compaction) {
+            Some(at) => Err(TemplateError::of_record(
+                RecordFault::new(RecordRule::Compaction, &format!("messages[{at}].compaction")),
+                format!("messages[{at}].compaction: the record is a compacted trajectory, whose answers were asked in different contexts; cut it into them first (compacted_views)"),
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// Whether an answer is a rehearsal answer ([`ChatMessage::champion_logprobs`]), which only an answer rendered as
     /// asked can place.
     #[must_use]
@@ -1056,7 +1104,10 @@ impl ChatSample {
     /// A supervised assistant answer of an imitation record may carry
     /// `champion_logprobs`, the champion's log-probability of each token it
     /// trains, which makes those tokens rehearsal tokens
-    /// ([`ChatMessage::champion_logprobs`], rule `champion_logprobs`).
+    /// ([`ChatMessage::champion_logprobs`], rule `champion_logprobs`). An
+    /// unsupervised message marked `"compaction": true` is the summary that
+    /// replaced the conversation before it ([`ChatMessage::compaction`],
+    /// [`ChatSample::compacted_views`], rule `compaction`).
     ///
     /// A line may instead be a raw-text record, `{"text": ...}` ([`crate::text_record`], [`Self::document`]): a
     /// document trained whole with no conversation. A file holds one kind of line, never both.
@@ -1249,6 +1300,10 @@ pub(crate) struct WireMessage {
     /// each token the answer trains, for rehearsal ([`ChatMessage::champion_logprobs`]).
     #[serde(default)]
     pub(crate) champion_logprobs: Option<serde_json::Value>,
+    /// Only on an unsupervised message of a supervised or rollout record: the message is the summary that replaced
+    /// the conversation before it ([`ChatMessage::compaction`]).
+    #[serde(default)]
+    pub(crate) compaction: bool,
 }
 
 #[derive(Clone, serde::Deserialize)]
@@ -1295,6 +1350,7 @@ fn sample_from_wire(mut record: WireRecord, reader: &dyn ImageReader) -> Result<
     let mut weighted = check_loss_weights(&record.messages)?.map(|at| format!("messages[{at}].loss_weight"));
     let mut spans = Vec::with_capacity(record.messages.len());
     let mut champions = Vec::with_capacity(record.messages.len());
+    let mut compactions = Vec::with_capacity(record.messages.len());
     for (at, m) in record.messages.iter_mut().enumerate() {
         let content = match &m.content {
             WireContent::Text(text) => Some(text.as_str()),
@@ -1308,16 +1364,19 @@ fn sample_from_wire(mut record: WireRecord, reader: &dyn ImageReader) -> Result<
             .map_err(|fault| RecordError::of(RecordFault::new(RecordRule::LossWeight, &fault.field), fault.to_string()))?;
         let champion = m.champion_logprobs.take().map(|values| check_champion(at, m, given.is_some(), &values)).transpose()?;
         champions.push(champion);
+        compactions.push(std::mem::take(&mut m.compaction));
         if given.is_some() && weighted.is_none() {
             weighted = Some(format!("messages[{at}].loss_spans"));
         }
         spans.push(given.unwrap_or_default());
     }
     let WireConversation { mut messages, media, top, support, mut sampled, teacher_logprob } = messages_from_wire_with(record.messages, reader)?;
-    for ((m, spans), champion) in messages.iter_mut().zip(spans).zip(champions) {
+    for (((m, spans), champion), compaction) in messages.iter_mut().zip(spans).zip(champions).zip(compactions) {
         m.loss_spans = spans;
         m.champion_logprobs = champion;
+        m.compaction = compaction;
     }
+    check_compactions(&messages, record.teacher_context.is_some(), !media.is_empty())?;
     reader.check_record(&media)?;
     let teacher = record.teacher_context.map(|context| teacher_view(&messages, &record.tools, &media, context)).transpose()?;
     if record.advantage.is_some() {
@@ -1409,6 +1468,60 @@ fn sample_from_wire(mut record: WireRecord, reader: &dyn ImageReader) -> Result<
         return Err(RecordError::of(RecordFault::new(RecordRule::LossWeight, &field), format!("{field}: the record is a rollout, whose supervised tokens a policy gradient weighs by the rollout's advantage; a loss weight belongs to a supervised (imitation) record")));
     }
     Ok(ChatSample { messages, tools: record.tools, rendered: None, media, rollout })
+}
+
+/// The contexts a compacted trajectory's answers were asked in, as indexes into `messages`: before the first
+/// compaction, the history from the start; after each compaction, the leading system messages, the compaction's
+/// summary and what follows it up to the next. A record without a compaction is one context of every message.
+fn compaction_contexts(messages: &[ChatMessage]) -> Vec<Vec<usize>> {
+    let marks: Vec<usize> = (0..messages.len()).filter(|&i| messages[i].compaction).collect();
+    if marks.is_empty() {
+        return vec![(0..messages.len()).collect()];
+    }
+    let leading = messages.iter().take_while(|m| m.role == "system").count();
+    let mut contexts = vec![(0..marks[0]).collect::<Vec<_>>()];
+    for (k, &mark) in marks.iter().enumerate() {
+        let end = marks.get(k + 1).copied().unwrap_or(messages.len());
+        contexts.push((0..leading).chain(mark..end).collect());
+    }
+    contexts
+}
+
+/// Refuse a `"compaction": true` mark that cannot stand for a compaction (rule `compaction`): on a supervised
+/// message or a tool result, with nothing before it to replace but the leading system messages, in a record with a
+/// `teacher_context` (inserted by an index into the whole record) or images (a context would not know which of them
+/// it places), or followed by a tool result answering a call the summary replaced.
+fn check_compactions(messages: &[ChatMessage], teacher_context: bool, images: bool) -> Result<(), RecordError> {
+    let leading = messages.iter().take_while(|m| m.role == "system").count();
+    let refuse = |at: usize, why: &str| {
+        let field = format!("messages[{at}].compaction");
+        Err(RecordError::of(RecordFault::new(RecordRule::Compaction, &field), format!("{field}: {why}")))
+    };
+    for (at, m) in messages.iter().enumerate().filter(|(_, m)| m.compaction) {
+        if m.train {
+            return refuse(at, "a compaction's summary is context the answers after it read; it is not supervised");
+        }
+        if m.role == "tool" {
+            return refuse(at, "a compaction's summary is a message of its own, never a tool result");
+        }
+        if at <= leading {
+            return refuse(at, "nothing but system messages comes before it, so it replaces nothing; drop the mark");
+        }
+        if teacher_context {
+            return refuse(at, "a teacher context is inserted at an index into the whole record, which a compacted trajectory does not train as one conversation");
+        }
+        if images {
+            return refuse(at, "a compacted trajectory with images is not trained: its contexts would not know which images each places; send one record per context");
+        }
+    }
+    let marks: Vec<usize> = (0..messages.len()).filter(|&i| messages[i].compaction).collect();
+    for (context, mark) in compaction_contexts(messages).iter().skip(1).zip(marks) {
+        let seen: Vec<ChatMessage> = context.iter().map(|&i| messages[i].clone()).collect();
+        if let Err(why) = check_tool_pairing(&seen) {
+            return refuse(mark, &format!("the conversation after this compaction does not stand on its own: {why}"));
+        }
+    }
+    Ok(())
 }
 
 /// A message's `champion_logprobs` as the wire gives them, refused by rule `champion_logprobs` unless the message is a
@@ -1521,7 +1634,7 @@ fn teacher_view(messages: &[ChatMessage], tools: &[minijinja::Value], media: &[I
         if m.content.trim().is_empty() {
             return refuse(format!("messages[{k}]: \"content\" is empty"));
         }
-        inserted.push(ChatMessage { role: role.to_string(), content: m.content, tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None });
+        inserted.push(ChatMessage { role: role.to_string(), content: m.content, tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train: false, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None, compaction: false });
     }
     let count = inserted.len();
     let mut seen = messages.to_vec();
@@ -1588,6 +1701,9 @@ fn messages_from_wire_with(wire: Vec<WireMessage>, reader: &dyn ImageReader) -> 
         if m.champion_logprobs.is_some() {
             return Err(format!("messages[{i}]: \"champion_logprobs\" mark a supervised chat record's rehearsal answer; this record kind does not read them"));
         }
+        if m.compaction {
+            return Err(format!("messages[{i}]: \"compaction\" marks a compacted trajectory's summary in a chat record; this record kind does not read it"));
+        }
         if m.reasoning_content.is_some() && !matches!(m.role, WireRole::Assistant) {
             return Err(format!("messages[{i}]: only an \"assistant\" message carries \"reasoning_content\""));
         }
@@ -1625,7 +1741,7 @@ fn messages_from_wire_with(wire: Vec<WireMessage>, reader: &dyn ImageReader) -> 
         }
         token_ids.push(m.token_ids.clone().map(|answer| SampledIds { answer, prompt: m.prompt_token_ids.clone() }));
         let content = m.content.into_text(reader, m.train, &mut media).map_err(|e| format!("messages[{i}]: {e}"))?;
-        messages.push(ChatMessage { role: role.to_string(), content, tool_calls, tool_call_id: m.tool_call_id, reasoning_content: m.reasoning_content, train: m.train, loss_weight: m.loss_weight.unwrap_or(1.0), loss_spans: Vec::new(), champion_logprobs: None });
+        messages.push(ChatMessage { role: role.to_string(), content, tool_calls, tool_call_id: m.tool_call_id, reasoning_content: m.reasoning_content, train: m.train, loss_weight: m.loss_weight.unwrap_or(1.0), loss_spans: Vec::new(), champion_logprobs: None, compaction: false });
     }
     check_tool_pairing(&messages)?;
     Ok(WireConversation { messages, media, top, support, sampled: PerMessage { behavior_logprobs: behavior, behavior_top: Vec::new(), behavior_support: Vec::new(), token_ids, teacher_logprobs }, teacher_logprob })
@@ -2123,7 +2239,7 @@ mod tests {
 
 
     fn answering(content: &str, train: bool) -> ChatMessage {
-        ChatMessage { role: "assistant".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None }
+        ChatMessage { role: "assistant".into(), content: content.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None, compaction: false }
     }
 
     /// A model asked not to reason is trained on what it is asked from: each
@@ -2154,7 +2270,7 @@ mod tests {
     #[test]
     fn each_answer_of_a_dialogue_is_trained_as_the_model_is_asked_for_it() {
         let tmpl = ChatTemplate::compile(&std::fs::read_to_string(brain_testutil::testdata("qwen3/chat_template.jinja")).unwrap()).unwrap();
-        let turn = |role: &str, text: &str, train: bool| ChatMessage { role: role.into(), content: text.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None };
+        let turn = |role: &str, text: &str, train: bool| ChatMessage { role: role.into(), content: text.into(), tool_calls: Vec::new(), tool_call_id: None, reasoning_content: None, train, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None, compaction: false };
         let dialogue = ChatSample {
             messages: vec![turn("system", "s", false), turn("user", "q1", false), turn("assistant", "a1", true), turn("user", "q2", false), turn("assistant", "a2", true)],
             ..ChatSample::default()

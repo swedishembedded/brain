@@ -77,7 +77,8 @@
 //!   on every later answer that carries `behavior_logprobs` (they must name `token_ids` and `prompt_token_ids`, and
 //!   those must extend the session), and is refused otherwise (rule `session_not_append_only`, naming the first answer):
 //!   a template that renders an earlier answer otherwise than it was sampled (an earlier turn's reasoning dropped), or
-//!   a compacted history, is not append-only, and its producer sends the session as one record per call. Without
+//!   a compacted history not marked as one (`"compaction": true` on its summary, [`crate::chat::ChatSample::compacted_views`]),
+//!   is not append-only, and its producer sends the session as one record per call. Without
 //!   packing, the same record trains as one example per answer, each in its own request.
 //! * `"truncated": true` on the record: the rollout did not reach an outcome (the token budget cut it, a step timed
 //!   out), so its reward says nothing about the action. A policy-gradient run never trains on such a record and its
@@ -205,6 +206,10 @@ pub enum RecordRule {
     /// `loss_weight` or `loss_spans`, a value that is not a log-probability, or not one value per supervised token of
     /// the answer as the template renders it after its prompt.
     ChampionLogprobs,
+    /// A message marked `"compaction": true` (the summary that replaced the conversation before it) that cannot be
+    /// one: a supervised message, a tool result, one with nothing before it to replace but system messages, a tool
+    /// result after it answering a call it replaced, or a record with a `teacher_context`.
+    Compaction,
 }
 
 /// The training-record contract this build of brain holds records to: its name, as the example set's `manifest.json`
@@ -272,6 +277,7 @@ impl RecordRule {
             RecordRule::TeacherScores => "teacher_scores",
             RecordRule::SessionNotAppendOnly => "session_not_append_only",
             RecordRule::ChampionLogprobs => "champion_logprobs",
+            RecordRule::Compaction => "compaction",
         }
     }
 }
@@ -812,7 +818,15 @@ impl Rollout {
 
     /// The per-message data of the first `len` messages.
     pub(crate) fn first_messages(&self, len: usize) -> PerMessage {
-        PerMessage { behavior_logprobs: self.behavior_logprobs[..len].to_vec(), behavior_top: self.behavior_top[..len].to_vec(), behavior_support: self.behavior_support[..len].to_vec(), token_ids: self.token_ids[..len].to_vec(), teacher_logprobs: self.teacher_logprobs[..len].to_vec() }
+        self.messages(&(0..len).collect::<Vec<_>>())
+    }
+
+    /// The per-message data of the messages `picked` names, in that order.
+    pub(crate) fn messages(&self, picked: &[usize]) -> PerMessage {
+        fn take<T: Clone>(v: &[T], picked: &[usize]) -> Vec<T> {
+            picked.iter().map(|&i| v[i].clone()).collect()
+        }
+        PerMessage { behavior_logprobs: take(&self.behavior_logprobs, picked), behavior_top: take(&self.behavior_top, picked), behavior_support: take(&self.behavior_support, picked), token_ids: take(&self.token_ids, picked), teacher_logprobs: take(&self.teacher_logprobs, picked) }
     }
 }
 

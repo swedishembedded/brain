@@ -24,9 +24,23 @@ and `crates/qwen3/tests/it/sft_loss_weights.rs`
 (`a_masked_span_trains_the_rest_of_its_answer_as_if_the_span_were_context`:
 a tiny random Qwen3 on the CPU, the step equals the step with the span as
 context, and differs from weight 0 kept in the denominator). Tradeoff: a
-boundary splits a tokenizer merge across it. Still open: compacted-prefix
-trajectories (a record whose kept prefix is a summary). RS-B4, a verifier scoring call, is covered by the
-`score` action (generic-learning GL-R2).
+boundary splits a tokenizer merge across it. Compacted-prefix trajectories
+are built too: one record holds a trajectory whose context an agent runtime
+compacted, the summary an unsupervised message marked `"compaction": true`,
+and `ChatSample::compacted_views` cuts it into the contexts its answers were
+asked in (before the first compaction the whole history; after each, the
+leading system messages, the summary and what follows it, never the history
+it replaced), a rollout's per-answer data travelling with its answer; the SDK
+trains each context as a record of its own and every encoding path refuses a
+record that still holds a compaction. Rule `compaction` refuses a mark on a
+supervised message or a tool result, with nothing but system messages before
+it, followed by a tool result answering a call it replaced, or beside a
+`teacher_context` or images (a context would not know which images it
+places; not built). Specs: `crates/data/tests/it/chat_compaction.rs` and
+`finetune::tests::a_compacted_trajectory_trains_as_the_records_of_its_contexts`
+(the compacted record encodes exactly as the records of its contexts). RS-B4,
+a verifier scoring call, is covered by the `score` action (generic-learning
+GL-R2).
 
 RS-B1, evaluation arithmetic for small exams, is built in `promote::stats` (beside the sign test it extends; the
 `stats` crate is the serving snapshot and depends on the residency layer): `pass_at_k` (unbiased, from n samples),
@@ -41,23 +55,6 @@ conservative interval.
 
 ## Not started (outside this release)
 
-- RS-B3 (M) Per-token loss weights and masks for trajectories whose early
-  part was truncated or compacted (extends the TokenObjectives work already
-  planned). - A trajectory record may mark token spans as context-only
-  (present in the sequence, zero weight). Segment-level selection by the
-  caller is expressed the same way. - Acceptance: tiny-model CPU gradcheck
-  that a masked span contributes zero gradient and the unmasked span's
-  gradient equals training on that span alone with the masked prefix as
-  context; red on HEAD. `make test/gradcheck`. - Partly done (2026-11-22):
-  per-message weights. A chat record's `messages[].loss_weight` reaches every
-  supervised token of the message, through every encoding path, as
-  `<split>.weight.bin`. The shared causal-LM objective trains and evaluates
-  the weighted loss over the plain denominator. A record may also supervise
-  tool results in place (`ChatSample::observations_in_place`). Specs:
-  `crates/qwen3/tests/it/sft_loss_weights.rs` (weights of one train as no
-  weights; a weight scales its share) and
-  `crates/data/tests/it/chat_supervised_observations.rs`. Spans inside a
-  message: built (see Status). Still open: compacted-prefix trajectories.
 - RS-B2 (S) LoRA defaults audit and a rank/target report. - Confirm which
   linears each LoRA-capable family adapts (attention and MLP projections) and
   print them in the adapter card; add a `finetune` check that refuses

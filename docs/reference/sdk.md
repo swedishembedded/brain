@@ -335,6 +335,15 @@ is trained answer by answer as asked (or packed). Refused by rule `champion_logp
 that is not a supervised assistant answer, on a rollout record, beside `loss_weight` or `loss_spans`, a value above 0,
 or not one value per token the answer trains.
 
+One record may hold a whole trajectory whose context an agent runtime compacted: the summary it put in place of the
+conversation so far is an unsupervised message marked `"compaction": true`. Each answer is trained in the context its
+model was given: an answer before the compaction after the whole history, an answer after it after the leading system
+messages, the summary and what followed it, never the conversation the summary replaced
+(`ChatSample::compacted_views`; a context that supervises nothing is dropped). A rollout's per-answer data stays with
+its answer and every context is the same rollout. Refused by rule `compaction`, naming the field: the mark on a
+supervised message or a tool result, with nothing before it but system messages, a tool result after it answering a
+call the summary replaced, or a record with a `teacher_context` or images.
+
 The three fine-tuners (`ChatFineTune`, `ChatFullFineTune`,
 `PreferenceFineTune`) take `.arch("qwen3")` or `.arch("qwen35")`, the
 architecture's `brain_arch` id. `ChatFineTune` on `qwen35`, the Qwen3.8-27B

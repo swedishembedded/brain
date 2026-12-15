@@ -2574,6 +2574,14 @@ impl Asked<'_> {
         if record.rollout.as_ref().is_some_and(|r| r.baseline_only) {
             return Ok(vec![record.clone()]);
         }
+        // A compacted trajectory trains each answer in the context its model was given: one record per context.
+        if record.messages.iter().any(|m| m.compaction) {
+            let mut examples = Vec::new();
+            for view in record.compacted_views()? {
+                examples.extend(self.examples_of(&view)?);
+            }
+            return Ok(examples);
+        }
         // A record that supervises observations (tool results, user turns) trains their contents in place, in one
         // rendering of the conversation; it never reaches the answer paths below.
         if let Some(observed) = record.observations_in_place(self.tmpl, self.no_think.is_none()).map_err(|e| invalid(&e))? {
@@ -3036,7 +3044,7 @@ mod tests {
             let calls = m["tool_calls"].as_array().map(|calls| calls.iter().map(|c| data::chat::ToolCall { id: c["id"].as_str().map(str::to_string), name: c["function"]["name"].as_str().unwrap().to_string(), arguments: c["function"]["arguments"].to_string() }).collect()).unwrap_or_default();
             let assistant = m["role"] == "assistant";
             let train = assistant && (!std::mem::take(&mut first) || train_first_assistant);
-            data::chat::ChatMessage { role: m["role"].as_str().unwrap().to_string(), content: m["content"].as_str().unwrap_or_default().to_string(), tool_calls: calls, tool_call_id: None, reasoning_content: m["reasoning_content"].as_str().map(str::to_string), train, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None }
+            data::chat::ChatMessage { role: m["role"].as_str().unwrap().to_string(), content: m["content"].as_str().unwrap_or_default().to_string(), tool_calls: calls, tool_call_id: None, reasoning_content: m["reasoning_content"].as_str().map(str::to_string), train, loss_weight: 1.0, loss_spans: Vec::new(), champion_logprobs: None, compaction: false }
         });
         (ChatSample { messages: messages.collect(), ..ChatSample::default() }, case)
     }
@@ -3063,6 +3071,26 @@ mod tests {
         let encoded = samples[0].encode_rollout(&tok, &tmpl, render).unwrap();
         let placed: Vec<f32> = encoded.champion_logprobs.iter().zip(&encoded.mask).filter(|(_, m)| **m).map(|(c, _)| *c).collect();
         assert_eq!(placed, scores);
+    }
+
+    /// Spec: a compacted trajectory (its summary marked `"compaction": true`) trains exactly as the records of its
+    /// contexts would: the answer before the compaction after the whole history, the answer after it after the system
+    /// message and the summary.
+    #[test]
+    fn a_compacted_trajectory_trains_as_the_records_of_its_contexts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let toy = tmp.path().join("toy");
+        crate::toy::write_toy_chat_checkpoint(&toy, data::rng::random_seed()).unwrap();
+        let (tok, tmpl) = tokenizer_and_template(&toy).unwrap();
+        let render = data::chat::RenderOpts::default();
+        let parse = |messages: &[&str]| ChatSample::from_json_line_with(&format!(r#"{{"messages": [{}]}}"#, messages.join(",")), &data::chat::TextOnly::TRAINER).unwrap();
+        let (system, q, a1, a2) = (r#"{"role":"system","content":"s","train":false}"#, r#"{"role":"user","content":"q","train":false}"#, r#"{"role":"assistant","content":"a","train":true}"#, r#"{"role":"assistant","content":"b","train":true}"#);
+        let summary = r#"{"role":"user","content":"m","train":false}"#;
+        let compacted = parse(&[system, q, a1, &summary.replace("false}", "false,\"compaction\":true}"), a2]);
+        let contexts = [parse(&[system, q, a1]), parse(&[system, summary, a2])];
+        let reader = Asked { tok: &tok, tmpl: &tmpl, no_think: None, render, pack: false, images: &data::chat::TextOnly::TRAINER };
+        let encoded = |records: &[ChatSample]| -> Vec<(Vec<u32>, Vec<bool>)> { reader.samples(records, "records").unwrap().iter().map(|e| e.encode_with(&tok, &tmpl, render).unwrap()).collect() };
+        assert_eq!(encoded(std::slice::from_ref(&compacted)), encoded(&contexts));
     }
 
     /// Spec: a Qwen4 release ships its vocabulary in `tokenizer-compat/` and encodes conversations by its own protocol;
