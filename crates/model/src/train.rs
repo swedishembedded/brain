@@ -567,9 +567,18 @@ fn load(dir: &Path, opts: &FitOpts) -> std::io::Result<Loaded> {
     };
     let train_weights = data::loader::read_split_weights(dir, "train", train_tok.len())?;
     let val_weights = data::loader::read_split_weights(dir, "val", val_tok.len())?;
+    // Rehearsal tokens (`<split>.champion.bin`, [`data::loader::split_champion_path`]): trained by the KL-to-champion
+    // term instead of cross-entropy. Only an example dataset lays them out, one example per row.
+    let train_champion = data::loader::read_split_champion(dir, "train", train_tok.len(), train_mask.as_deref())?;
+    let val_champion = data::loader::read_split_champion(dir, "val", val_tok.len(), val_mask.as_deref())?;
+    let rehearsing = |ds: TokenDataset, champion: Option<Vec<f32>>, split: &str| match champion {
+        Some(_) if ds.example_count().is_none() => Err(std::io::Error::other(format!("{}: the {split} split carries champion log-probabilities but no example index; rehearsal tokens are laid out one example per row", dir.display()))),
+        Some(c) => Ok(ds.with_champion(c)),
+        None => Ok(ds),
+    };
     Ok(Loaded {
-        train: weighed(mk("train", train_tok, train_mask, train_starts)?, train_weights),
-        val: weighed(mk("validation", val_tok, val_mask, val_starts)?, val_weights),
+        train: rehearsing(weighed(mk("train", train_tok, train_mask, train_starts)?, train_weights), train_champion, "train")?,
+        val: rehearsing(weighed(mk("validation", val_tok, val_mask, val_starts)?, val_weights), val_champion, "validation")?,
         vocab,
         batch_cfg,
         itos,
@@ -696,6 +705,13 @@ struct CausalLm {
     /// Pack several whole examples into each row and send [`Batch::LmPacked`] ([`causal_lm_packed`]); the packer
     /// holds the example that did not fit the last row.
     packer: Option<RowPacker>,
+    /// The dataset carries rehearsal tokens (`<split>.champion.bin`): each batch's rehearsal positions train by the
+    /// KL-to-champion term ([`crate::kl`]) at weight [`crate::kl::CHAMPION_BETA`] instead of cross-entropy.
+    rehearsal: bool,
+    /// The KL-to-champion term summed over the micro-batches since the last [`Objective::step_work`], and their count.
+    champion_kl: (f64, u32),
+    /// The last completed step's mean KL-to-champion term per micro-batch, reported beside its tokens per second.
+    step_champion_kl: Option<f32>,
 }
 
 /// One drawn training batch: its rows, their targets, and how many of the rows'
@@ -709,6 +725,9 @@ struct Drawn {
     picks: Vec<Option<usize>>,
     /// The loss weight of each position, aligned with `y`, when the run trains a weighted loss.
     weights: Option<Vec<f32>>,
+    /// The champion log-probability of each position, aligned with `y` (NaN off the rehearsal tokens), when the run
+    /// rehearses.
+    champion: Option<Vec<f32>>,
     /// Each token's document id when the rows are packed ([`Batch::LmPacked`]).
     segments: Option<Vec<u32>>,
 }
@@ -721,7 +740,12 @@ fn example_len(ds: &TokenDataset, example: usize) -> usize {
 /// The packed batch of `rows` (examples the packer laid out, so they fit).
 fn packed_drawn(ds: &TokenDataset, cfg: &BatchConfig, rows: &[Vec<usize>]) -> Drawn {
     let batch = ds.packed_batch(cfg, rows).unwrap_or_else(|e| panic!("the packer laid out rows the dataset refuses: {e}"));
-    Drawn { x: batch.tokens, y: batch.targets, useful_tokens: batch.useful_tokens, picks: vec![None; rows.len()], weights: None, segments: Some(batch.segments) }
+    Drawn { x: batch.tokens, y: batch.targets, useful_tokens: batch.useful_tokens, picks: vec![None; rows.len()], weights: None, champion: None, segments: Some(batch.segments) }
+}
+
+/// The positions of `targets` that carry a target: what a batch's cross-entropy is divided by (at least 1).
+fn supervised_count(targets: &[u32]) -> f32 {
+    targets.iter().filter(|&&t| t != IGNORE).count().max(1) as f32
 }
 
 /// The token half of a micro-step's [`StepWork`]: what the drawn batch holds.
@@ -818,6 +842,9 @@ pub fn causal_lm_packed<M: Model>(train: TokenDataset, val: TokenDataset, batch_
     }
     if train.has_weights() || val.has_weights() {
         return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "packed rows do not carry per-token loss weights yet; train this weighted dataset unpacked"));
+    }
+    if train.has_champion() || val.has_champion() {
+        return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "packed rows do not carry rehearsal tokens yet; train this dataset unpacked"));
     }
     Ok(CausalLm { packer: Some(RowPacker::new()), ..CausalLm::new(train, val, batch_cfg, itos) })
 }
@@ -917,7 +944,7 @@ impl<M: Model> Objective<M> for CausalLm {
         let mut work = work_of(&drawn, &targets);
         work.prepare_secs = clock.elapsed().as_secs_f64();
         let pass = std::time::Instant::now();
-        let loss = model.forward();
+        let loss = model.forward() + self.champion_term(model, &drawn, supervised_count(&targets));
         work.forward_secs = pass.elapsed().as_secs_f64();
         work.computed_tokens = model.computed_tokens().unwrap_or(drawn.x.len() as u64);
         let pass = std::time::Instant::now();
@@ -944,7 +971,8 @@ impl<M: Model> Objective<M> for CausalLm {
         let mut work = StepWork { useful_tokens: drawn.iter().map(|d| d.useful_tokens).sum(), supervised_positions: targets.iter().flatten().filter(|&&t| t != IGNORE).count() as u64, ..StepWork::default() };
         let mean_supervised = work.supervised_positions as f32 / k.max(1) as f32;
         let denominator = (mean_supervised > 0.0 && model.token_objectives().is_some()).then_some(mean_supervised);
-        if k > 1 && !self.tag_examples && self.packer.is_none() {
+        // A rehearsing batch sets its backward's weights from its own forward, so the passes are not overlapped.
+        if k > 1 && !self.tag_examples && self.packer.is_none() && !self.rehearsal {
             let batches: Vec<Batch> = drawn
                 .iter()
                 .zip(&targets)
@@ -975,7 +1003,7 @@ impl<M: Model> Objective<M> for CausalLm {
             }
             work.prepare_secs += pass.elapsed().as_secs_f64();
             let pass = std::time::Instant::now();
-            total += model.forward();
+            total += model.forward() + self.champion_term(model, drawn, denominator.unwrap_or_else(|| supervised_count(targets)));
             work.forward_secs += pass.elapsed().as_secs_f64();
             work.computed_tokens += model.computed_tokens().unwrap_or(drawn.x.len() as u64);
             let pass = std::time::Instant::now();
@@ -987,14 +1015,27 @@ impl<M: Model> Objective<M> for CausalLm {
     }
 
     fn step_work(&mut self) -> Option<StepWork> {
+        if self.rehearsal {
+            let (sum, batches) = std::mem::take(&mut self.champion_kl);
+            self.step_champion_kl = (batches > 0).then(|| (sum / f64::from(batches)) as f32);
+        }
         self.work.take()
+    }
+
+    /// A rehearsing run's KL-to-champion term, per micro-batch over the step's supervised positions.
+    fn step_log(&self) -> Option<String> {
+        self.step_champion_kl.map(|kl| format!("champion_kl {kl:.4}"))
+    }
+
+    fn metrics(&self) -> Vec<(&'static str, f32)> {
+        self.step_champion_kl.map(|kl| vec![("champion_kl", kl)]).unwrap_or_default()
     }
 
     fn loss_probe(&mut self, model: &M, rng: &mut Rng) -> f32 {
         let drawn = self.sample(Split::Train, rng);
         let targets = targets_to_u32(&drawn.y);
         self.upload(model, Split::Train, &drawn, &targets);
-        model.forward()
+        model.forward() + self.held_out_champion_term(model, &drawn, supervised_count(&targets))
     }
 
     /// Held-out records are intentionally not sharded: the whole validation
@@ -1012,7 +1053,7 @@ impl<M: Model> Objective<M> for CausalLm {
             let drawn = self.sample(Split::Val, rng);
             let targets = targets_to_u32(&drawn.y);
             self.upload(model, Split::Val, &drawn, &targets);
-            total += model.forward();
+            total += model.forward() + self.held_out_champion_term(model, &drawn, supervised_count(&targets));
         }
         Some(total / batches.max(1) as f32)
     }
@@ -1024,8 +1065,37 @@ impl<M: Model> Objective<M> for CausalLm {
 
 impl CausalLm {
     fn new(train: TokenDataset, val: TokenDataset, batch_cfg: BatchConfig, itos: Option<Vec<char>>) -> CausalLm {
-        let weighted = train.has_weights() || val.has_weights();
-        CausalLm { train, val, batch_cfg, itos, order: None, shard: None, drawn_records: 0, work: None, tag_examples: false, weighted, packer: None }
+        let rehearsal = train.has_champion() || val.has_champion();
+        // Rehearsal tokens leave the cross-entropy through the batch's weights, so a rehearsing run is a weighted one.
+        let weighted = train.has_weights() || val.has_weights() || rehearsal;
+        CausalLm { train, val, batch_cfg, itos, order: None, shard: None, drawn_records: 0, work: None, tag_examples: false, weighted, packer: None, rehearsal, champion_kl: (0.0, 0), step_champion_kl: None }
+    }
+
+    /// After the forward of `drawn` (uploaded by [`Self::upload`]): the KL-to-champion term of its rehearsal tokens
+    /// over `denominator`, the count the forward's cross-entropy is divided by, with the backward's weights set for
+    /// it ([`crate::kl::apply_champion_kl`]); counted toward the step's report. 0 for a batch of a run that does not
+    /// rehearse.
+    fn champion_term<M: Model>(&mut self, model: &M, drawn: &Drawn, denominator: f32) -> f32 {
+        let term = self.held_out_champion_term(model, drawn, denominator);
+        if drawn.champion.is_some() {
+            self.champion_kl.0 += f64::from(term);
+            self.champion_kl.1 += 1;
+        }
+        term
+    }
+
+    /// [`Self::champion_term`] of a batch that is not trained on (a held-out or probe batch): not counted.
+    fn held_out_champion_term<M: Model>(&self, model: &M, drawn: &Drawn, denominator: f32) -> f32 {
+        let (Some(champion), Some(weights)) = (drawn.champion.as_deref(), drawn.weights.as_deref()) else { return 0.0 };
+        crate::kl::apply_champion_kl(crate::training::objectives(model), weights, champion, crate::kl::CHAMPION_BETA, denominator) as f32
+    }
+
+    /// The champion log-probabilities of the example batch `picks` names, when the run rehearses.
+    fn run_champion(&self, ds: &TokenDataset, picks: &[Option<usize>]) -> Option<Vec<f32>> {
+        if !self.rehearsal {
+            return None;
+        }
+        Some(ds.example_champion(&self.batch_cfg, picks).unwrap_or_else(|| vec![f32::NAN; picks.len() * self.batch_cfg.block_size]))
     }
 
     /// The weights a batch is uploaded with: `None` for an unweighted run, else the batch's own (1.0 everywhere for
@@ -1086,7 +1156,9 @@ impl CausalLm {
             model.set_batch(Batch::LmPacked { tokens, targets, segments });
             return;
         }
-        match (self.tag_examples, drawn.weights.as_deref()) {
+        // Rehearsal positions leave the forward's cross-entropy; their term is added after it ([`Self::champion_term`]).
+        let forward_weights = drawn.champion.as_deref().zip(drawn.weights.as_deref()).map(|(champion, weights)| crate::kl::forward_weights(weights, champion));
+        match (self.tag_examples, forward_weights.as_deref().or(drawn.weights.as_deref())) {
             (true, weights) => {
                 model.set_batch(Batch::LmExamples { split, tokens, targets, examples: picks });
                 if let Some(weights) = weights {
@@ -1112,7 +1184,8 @@ impl CausalLm {
         }
         let (x, y, picks, weights) = ds.get_batch_examples_weighted(&self.batch_cfg, rng);
         let weights = self.run_weights(weights, x.len());
-        Drawn { useful_tokens: x.len() as u64, x, y, picks, weights, segments: None }
+        let champion = self.run_champion(ds, &picks);
+        Drawn { useful_tokens: x.len() as u64, x, y, picks, weights, champion, segments: None }
     }
 
     /// The next packed batch of the epoch order (a random one before the run has begun).
@@ -1142,9 +1215,10 @@ impl CausalLm {
         }
         let (x, y, picks, weights) = self.train.get_batch_examples_weighted(&self.batch_cfg, rng);
         let weights = self.run_weights(weights, x.len());
+        let champion = self.run_champion(&self.train, &picks);
         // A window drawn from a token stream is all real tokens: the stream has
         // no record boundary to pad at.
-        Drawn { useful_tokens: x.len() as u64, x, y, picks, weights, segments: None }
+        Drawn { useful_tokens: x.len() as u64, x, y, picks, weights, champion, segments: None }
     }
 
     /// The step's examples laid out again in micro-batches of similar length ([`data::packing::group_by_length`]): a
@@ -1177,7 +1251,8 @@ impl CausalLm {
         let (x, y) = self.train.example_batch(&self.batch_cfg, picks)?;
         let useful_tokens = self.train.example_lengths(picks)?.iter().sum::<usize>() as u64;
         let weights = self.run_weights(self.train.example_weights(&self.batch_cfg, picks), x.len());
-        Some(Drawn { x, y, useful_tokens, picks: picks.to_vec(), weights, segments: None })
+        let champion = self.run_champion(&self.train, picks);
+        Some(Drawn { x, y, useful_tokens, picks: picks.to_vec(), weights, champion, segments: None })
     }
 
     /// The mean per-position loss over every supervised position of the
@@ -1215,9 +1290,10 @@ impl CausalLm {
                 let targets = targets_to_u32(&y);
                 let picks: Vec<Option<usize>> = (first..first + rows).map(Some).collect();
                 let weights = self.run_weights(self.val.example_weights(&self.batch_cfg, &picks), x.len());
-                let drawn = Drawn { useful_tokens: 0, x, y, picks, weights, segments: None };
+                let champion = self.run_champion(&self.val, &picks);
+                let drawn = Drawn { useful_tokens: 0, x, y, picks, weights, champion, segments: None };
                 self.upload(model, Split::Val, &drawn, &targets);
-                sum += f64::from(model.forward()) * supervised as f64;
+                sum += f64::from(model.forward() + self.held_out_champion_term(model, &drawn, supervised as f32)) * supervised as f64;
                 positions += supervised;
             }
             first += rows;

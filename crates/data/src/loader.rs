@@ -62,6 +62,10 @@ pub struct TokenDataset {
     /// token implicitly weights `1.0`, matching `model::Batch::Lm`'s
     /// semantics on a weighted-loss-enabled model.
     weights: Option<Vec<f32>>,
+    /// Optional champion log-probability of each token (parallel to `data`, NaN where none): a token that carries one
+    /// is a rehearsal token, trained by the KL-to-champion term instead of cross-entropy (`model::kl`). See
+    /// [`split_champion_path`].
+    champion: Option<Vec<f32>>,
     /// Example boundaries `(start, end)` into `data`, `end` exclusive. `Some`
     /// puts the dataset in one-example-per-row mode (see
     /// [`TokenDataset::new_examples`]), where a row is a single example rather
@@ -137,6 +141,54 @@ pub fn read_split_weights(dir: &Path, split: &str, tokens: usize) -> std::io::Re
     Ok(Some(weights))
 }
 
+/// The champion log-probability file of `split` in a prepared dataset directory: `<split>.champion.bin`, one `f32` per
+/// token of `<split>.u32.bin`, NaN on a token that is not a rehearsal token. A rehearsal token is one the champion (the
+/// released model a run must not regress from) produced, with its log-probability under the champion recorded beside
+/// it (the `score` action); training gives it the KL-to-champion term (`model::kl`) in place of cross-entropy.
+/// Absent, the split has no rehearsal tokens.
+pub fn split_champion_path(dir: &Path, split: &str) -> PathBuf {
+    dir.join(format!("{split}.champion.bin"))
+}
+
+/// The largest value accepted as a log-probability: rounding in the scorer may put a certain token a little above 0.
+const LOGPROB_SLACK: f32 = 1e-3;
+
+/// Write the champion log-probabilities of `split` (see [`split_champion_path`]), or remove the file when `champion`
+/// is `None` or holds no value (every entry NaN), so a directory prepared again never keeps an earlier rehearsal set.
+pub fn write_split_champion(dir: &Path, split: &str, champion: Option<&[f32]>) -> std::io::Result<()> {
+    let path = split_champion_path(dir, split);
+    match champion.filter(|c| c.iter().any(|v| !v.is_nan())) {
+        Some(champion) => crate::binio::write_f32_bin(&path, champion),
+        None => match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        },
+    }
+}
+
+/// The champion log-probabilities of `split` (see [`split_champion_path`]): `None` when the split has no such file.
+/// A file that cannot be read, does not hold one value per token of the split's `tokens`, holds a value that is
+/// neither NaN nor a log-probability (finite, at most 0), or gives one to a token the split's supervision `mask`
+/// leaves out (a rehearsal token is trained, so it must be a target) is refused, naming the file and the token.
+pub fn read_split_champion(dir: &Path, split: &str, tokens: usize, mask: Option<&[bool]>) -> std::io::Result<Option<Vec<f32>>> {
+    let path = split_champion_path(dir, split);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let refuse = |why: String| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: {why}", path.display()));
+    let champion = crate::binio::read_f32_bin(&path).map_err(|e| refuse(format!("unreadable champion log-probabilities: {e}")))?;
+    if champion.len() != tokens {
+        return Err(refuse(format!("{} champion log-probabilities for the {tokens} tokens of the {split} split; the file holds one f32 per token", champion.len())));
+    }
+    if let Some(at) = champion.iter().position(|v| !v.is_nan() && (v.is_infinite() || *v > LOGPROB_SLACK)) {
+        return Err(refuse(format!("token {at} has champion log-probability {}, which is not a log-probability", champion[at])));
+    }
+    if let Some(at) = mask.and_then(|m| champion.iter().zip(m).position(|(v, &supervised)| !v.is_nan() && !supervised)) {
+        return Err(refuse(format!("token {at} carries a champion log-probability and is not supervised; a rehearsal token is a target")));
+    }
+    Ok(Some(champion))
+}
+
 impl TokenDataset {
     /// Wrap a token array; precomputes line starts when `align_to_lines` is set.
     pub fn new(data: Vec<u32>, cfg: &BatchConfig) -> Self {
@@ -146,7 +198,7 @@ impl TokenDataset {
         } else {
             None
         };
-        TokenDataset { data, line_starts, mask: None, weights: None, examples: None }
+        TokenDataset { data, line_starts, mask: None, weights: None, champion: None, examples: None }
     }
 
     /// Wrap a token array with an explicit per-token supervision mask (see
@@ -206,6 +258,7 @@ impl TokenDataset {
             line_starts: None,
             mask: Some(mask),
             weights: None,
+            champion: None,
             examples: Some(Examples { bounds: examples, pad }),
         })
     }
@@ -297,16 +350,41 @@ impl TokenDataset {
     /// targets (`w[b*block + t]` is the weight of target `t + 1` of row `b`'s example, 1.0 past the example and on
     /// padding rows). `None` when the dataset carries no weights or is a plain token stream.
     pub fn example_weights(&self, cfg: &BatchConfig, picks: &[Option<usize>]) -> Option<Vec<f32>> {
-        let (ex, weights) = (self.examples.as_ref()?, self.weights.as_ref()?);
+        self.example_targets(cfg, picks, self.weights.as_deref()?, 1.0)
+    }
+
+    /// The champion log-probability of each position of the batch [`Self::example_batch`] lays out for `picks`,
+    /// aligned with its targets as [`Self::example_weights`] is, NaN past the example, on padding rows and on a
+    /// position that is not a rehearsal token. `None` when the dataset carries none or is a plain token stream.
+    pub fn example_champion(&self, cfg: &BatchConfig, picks: &[Option<usize>]) -> Option<Vec<f32>> {
+        self.example_targets(cfg, picks, self.champion.as_deref()?, f32::NAN)
+    }
+
+    /// Per-token `values` (parallel to `data`) gathered onto the targets of the batch [`Self::example_batch`] lays out
+    /// for `picks`, `fill` where no target of an example stands.
+    fn example_targets(&self, cfg: &BatchConfig, picks: &[Option<usize>], values: &[f32], fill: f32) -> Option<Vec<f32>> {
+        let ex = self.examples.as_ref()?;
         let bl = cfg.block_size;
-        let mut w = vec![1.0f32; picks.len() * bl];
+        let mut out = vec![fill; picks.len() * bl];
         for (b, pick) in picks.iter().enumerate() {
             let Some(&(a, e)) = pick.and_then(|p| ex.bounds.get(p)) else { continue };
             for t in 0..bl.min((e - a).saturating_sub(1)) {
-                w[b * bl + t] = weights[a + 1 + t];
+                out[b * bl + t] = values[a + 1 + t];
             }
         }
-        Some(w)
+        Some(out)
+    }
+
+    /// Attach the champion log-probability of each token (NaN where none, see [`split_champion_path`]).
+    pub fn with_champion(mut self, champion: Vec<f32>) -> Self {
+        assert_eq!(self.data.len(), champion.len(), "champion log-probabilities length must match data length");
+        self.champion = Some(champion);
+        self
+    }
+
+    /// Whether the dataset carries rehearsal tokens ([`Self::with_champion`]).
+    pub fn has_champion(&self) -> bool {
+        self.champion.is_some()
     }
 
     /// The dataset without its per-token weights: every position weighs 1.0 again.

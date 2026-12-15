@@ -45,6 +45,11 @@ pub fn bounded_exp(x: f64) -> (f64, f64) {
     }
 }
 
+/// The weight of the KL-to-champion term on a rehearsal token in supervised fine-tuning: at 1 a rehearsal token pulls
+/// a policy below the champion as hard as cross-entropy does at the start (`1 - e^u` is close to 1 far below it), and
+/// stops pulling once the policy gives the token what the champion gives it.
+pub const CHAMPION_BETA: f32 = 1.0;
+
 /// One rehearsal token's KL-to-champion term: its loss and its CE-gradient weight (the loss's derivative in the
 /// token's log-probability, negated).
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -103,6 +103,7 @@ mod sharded_parameters;
 mod sft_golden;
 mod sft_learning;
 mod sft_loss_weights;
+mod sft_champion_kl;
 mod slice;
 mod split_encode;
 mod step_grad_norm;
