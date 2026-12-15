@@ -1971,11 +1971,10 @@ impl Qwen {
     /// are laid out at the run length as the targets are ([`Self::write_weights`]), and a trimmed position carries no
     /// target, so its weight multiplies a zero gradient.
     fn needed_len(&self, targets: &[u32]) -> u32 {
-        let trimmable = self.trains_or_reads_rows()
+        let trimmable = ((self.trains_or_reads_rows() && !self.external_head.get()) || self.trims_hidden())
             && self.res_saved.is_none()
             && self.shard.embed
             && self.shard.head
-            && !self.external_head.get()
             && self.splice.is_empty()
             // Another model's injected rows name rows of the whole block; an edit's residual override maps its
             // positions after the batch is set, so it holds in a trimmed layout too.
@@ -2004,6 +2003,14 @@ impl Qwen {
         !self.bwd_steps.steps.is_empty() || self.input_rows
     }
 
+    /// Whether a forward-only build with the head moved out trims its batch: one that asked to
+    /// ([`Self::enable_batch_trimming`]), whose caller reads [`Self::forward_hidden`] at the positions its targets mark
+    /// (an embedder's last tokens). A training build's [`Self::backward_hidden`] takes a gradient for every row of the
+    /// block, so it never trims with the head moved out.
+    fn trims_hidden(&self) -> bool {
+        self.external_head.get() && self.trim_batch && self.bwd_steps.steps.is_empty()
+    }
+
     /// Tokens per row the current batch computes ([`Self::needed_len`]).
     pub fn run_len(&self) -> u32 {
         self.t_run.get()
@@ -2019,7 +2026,9 @@ impl Qwen {
     /// so a run of batches needs few recorded passes), so a batch filled to a token budget rather than to the
     /// block's row count costs what it holds. The rows past the last supervised one are not computed and their
     /// input is ignored. Not with a weighted loss or extra targets, whose per-position buffers are laid out for every
-    /// row; a build that does not trim (see [`Self::needed_len`]) computes every row as before.
+    /// row; a build that does not trim (see [`Self::needed_len`]) computes every row as before. On a forward-only
+    /// build with the head moved out ([`Self::enable_external_head`]) a target only marks a position the caller reads
+    /// from [`Self::forward_hidden`], and the rows and length are trimmed the same way.
     pub fn enable_batch_trimming(&mut self) {
         self.trim_batch = true;
     }
@@ -2034,13 +2043,12 @@ impl Qwen {
     /// The rows a batch of `targets` computes ([`Self::enable_batch_trimming`]).
     fn needed_rows(&self, targets: &[u32]) -> u32 {
         let trimmable = self.trim_batch
-            && self.trains_or_reads_rows()
+            && ((self.trains_or_reads_rows() && !self.external_head.get()) || self.trims_hidden())
             && self.weighted_ce.is_none()
             && self.sparse_targets.is_none()
             && self.res_saved.is_none()
             && self.shard.embed
             && self.shard.head
-            && !self.external_head.get()
             && self.splice.is_empty()
             && self.deepstack.get().is_none()
             && !self.mrope.get()
@@ -3498,12 +3506,24 @@ impl Qwen {
 
     /// The batch's final-norm hidden states, `[b·t, d_model]` row-major, after
     /// running the decoder on the batch set by [`Self::set_batch`]
-    /// ([`Self::enable_external_head`] builds only).
+    /// ([`Self::enable_external_head`] builds only). On a trimmed batch
+    /// ([`Self::enable_batch_trimming`]) the positions not computed read 0.
     pub fn forward_hidden(&self) -> Vec<f32> {
         assert!(self.external_head.get(), "Qwen::forward_hidden: call enable_external_head first");
         assert!(!self.decode_only, "Qwen::forward_hidden: batched forward called on a decode-only-built model");
-        self.submit_forward();
-        self.gpu.read(&self.xn_final, (self.b * self.t) as usize * self.cfg.d_model as usize)
+        let d = self.cfg.d_model as usize;
+        if self.whole_block() {
+            self.submit_forward();
+            return self.gpu.read(&self.xn_final, (self.b * self.t) as usize * d);
+        }
+        let (rows, run, t) = (self.batch_run() as usize, self.run_len() as usize, self.t as usize);
+        self.run_tape(rows as u32, run as u32).0.submit(&self.gpu);
+        let computed = self.gpu.read(&self.xn_final, rows * run * d);
+        let mut hidden = vec![0.0f32; self.b as usize * t * d];
+        for (r, row) in computed.chunks(run * d).enumerate() {
+            hidden[r * t * d..(r * t + run) * d].copy_from_slice(row);
+        }
+        hidden
     }
 
     /// Backward from the gradient of the loss with respect to the hidden

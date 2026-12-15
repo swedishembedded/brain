@@ -92,3 +92,40 @@ fn a_head_moved_out_of_the_decoder_gives_the_adapter_gradients_of_the_built_in_o
     }
     assert!(compared >= 8, "every adapter tensor was compared ({compared})");
 }
+
+/// A forward-only build with the head moved out that trims its batch (`Qwen::enable_batch_trimming`, an embedder's
+/// build) computes only the leading sequences that mark a position, and the hidden states it returns at the marked
+/// positions are those of the whole block bit for bit: one input in a build of eight rows costs one row.
+#[brain_testutil::test]
+fn a_trimmed_forward_only_build_returns_the_whole_blocks_hidden_states_for_its_rows() {
+    if gpu_disabled() {
+        return;
+    }
+    let cfg = QwenConfig { lora: None, ..config() };
+    let init = qwen3::init_weights(&cfg, 13);
+    let shard = qwen3::model::Shard::whole(cfg.n_layers as usize);
+    let make = || {
+        let mut m = Qwen::new_shard_dt(cfg.clone(), 8, 8, &init, shard.clone(), gpu_core::select::Dtype::F32);
+        m.enable_external_head();
+        m
+    };
+    let whole = make();
+    let mut trimmed = make();
+    trimmed.enable_batch_trimming();
+    let tokens: Vec<u32> = (0..64u32).map(|i| (i * 7 + 3) % cfg.vocab).collect();
+    let d = cfg.d_model as usize;
+    for (rows, last) in [(1usize, 5usize), (3, 8)] {
+        // Row r's input is its first `last` tokens; the position read is its last one.
+        let mut marks = vec![IGNORE; 64];
+        (0..rows).for_each(|r| marks[r * 8 + last - 1] = 0);
+        whole.set_batch(&tokens, &marks);
+        trimmed.set_batch(&tokens, &marks);
+        assert_eq!((whole.batch_run(), trimmed.batch_run()), (8, rows as u32), "only the marked rows are computed");
+        let (want, got) = (whole.forward_hidden(), trimmed.forward_hidden());
+        assert_eq!(got.len(), want.len(), "the hidden states keep the block's layout");
+        for r in 0..rows {
+            let at = (r * 8 + last - 1) * d;
+            assert_eq!(&got[at..at + d], &want[at..at + d], "row {r}");
+        }
+    }
+}

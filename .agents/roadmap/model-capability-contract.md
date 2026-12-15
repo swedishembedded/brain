@@ -37,7 +37,10 @@ Scope: What a caller (an orchestrator, an examination service, an agent runtime)
 - **Batched ragged embeddings (BRAIN-005).** The Qwen3-Embedding resident (`catalog::resident_qwen_embed`) keys each
   `embed` request by its token count rounded up to a power of two (32 to 1024, capped by the checkpoint's context) and
   runs a key's requests as forwards of up to `--max-batch` rows (default 8) through `qwen3::embed::BatchEmbedder`, each
-  right-padded; the decoder is causal, so the last-token state is exact. Longer inputs, and requests that do not
+  right-padded; the decoder is causal, so the last-token state is exact. A forward computes only the rows its requests
+  fill (`Qwen::enable_batch_trimming` on the forward-only external-head build; spec
+  `qwen3/tests/it/external_head.rs`, trimmed hidden states equal the whole block's bit for bit), so a request that
+  runs alone costs one row, not eight. Longer inputs, and requests that do not
   validate, take the one-at-a-time decode path. Spec: `crates/catalog/tests/it/embed_batched.rs` (tiny random Qwen3
   on the CPU: five ragged requests over three forwards of two rows equal each request run alone bit for bit, and the
   decode path within 1e-4; a host path is refused on both paths). The qwen3 `embeddings` certification cell was
@@ -115,9 +118,16 @@ Scope: What a caller (an orchestrator, an examination service, an agent runtime)
   second card (`brain --device gpu0,gpu1 --backend cuda serve`, then the one-page and four-page runs above);
   Qwen3.8-27B Q4_K_M tool-call latency; LFM2.5-350M and DeepSeek-OCR-2 (not in the store: `brain pull` by the
   operator); retrieval recall and field accuracy on the sets the knowledge and examination owners supply.
-- A single Qwen3-Embedding request takes about 240 ms for one 53-token passage and 64 passages batched reach about
-  30/s, far below what a 0.6B model's arithmetic allows: profile the batched forward on a P40 (`nsys`) before a
-  remote embedder is chosen for bulk ingestion.
+- Single-request embedding (2026-12-15, load average about 100 on 48 shared threads). Profiled on the CPU first
+  (`qwen3/tests/it/embed_cost.rs`, real Qwen3-Embedding-0.6B, 53-token passages in rows of 64): tokenizing and
+  validating a request on the dispatcher is 0.1-0.2 ms, and one request cost as much as eight (3.0 s against 2.5 s)
+  because the batched build computed all eight rows whatever it held. With the forward trimmed to the rows used: one
+  input 0.56 s against 2.9 s for eight on the CPU; on one idle Tesla P40 (`--device gpu0 --backend cuda`, same test)
+  one input 52 ms (19.1/s at the forward) against 193 ms for a full forward of eight (41.5/s), the cost every single
+  request paid before. The served rate (4.2/s one at a time in B-1, about 240 ms a request, so about 45 ms outside the
+  forward) is not re-measured: it needs a release `brain serve` run (the B-1 client). Still open: a 64-row forward of
+  a 0.6B fp32 model at 52 ms is about five times its weight-read time; profile it (`nsys`) and the per-request
+  serving overhead before a remote embedder is chosen for bulk ingestion.
 
 ## Open
 

@@ -14,7 +14,8 @@ downstream project.
 
 Measured on one Tesla P40 (2026-12-15, CUDA): Qwen3-Embedding-0.6B embeds about 30 Swedish passages/s batched
 (64 passages, 3398 tokens; 16 or 64 per request, or 64 concurrent requests) and 4.2/s one request at a time (about
-240 ms a request). Conditions and the profiling item are in `model-capability-contract.md` (B-1).
+240 ms a request). A lone request now computes one row of the batched build instead of eight (52 ms against 193 ms
+at the forward on a P40). Conditions and the profiling item are in `model-capability-contract.md` (B-1).
 
 ## Needs a GPU run or hardware
 

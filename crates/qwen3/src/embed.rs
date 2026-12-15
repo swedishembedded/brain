@@ -91,6 +91,9 @@ impl BatchEmbedder {
         let d_model = cfg.d_model as usize;
         let mut model = Qwen::new_shard_dt(cfg, slots, len, &*src, shard, Dtype::F32);
         model.enable_external_head();
+        // Each forward computes only the rows its inputs fill (and no further than the longest of them), so a request
+        // that runs alone costs one row rather than the build's `slots`.
+        model.enable_batch_trimming();
         Ok(BatchEmbedder { model, slots: slots as usize, len: len as usize, d_model })
     }
 
@@ -105,7 +108,8 @@ impl BatchEmbedder {
     }
 
     /// The final-norm hidden state of the last token of each of `inputs` (at most [`Self::slots`], each 1 to
-    /// [`Self::max_len`] tokens), in order: one forward, each input right-padded to the build's length.
+    /// [`Self::max_len`] tokens), in order: one forward over as many rows as there are inputs, each right-padded to
+    /// the longest (both rounded up as [`Qwen::enable_batch_trimming`] rounds them).
     pub fn last_states(&self, inputs: &[&[u32]]) -> Result<Vec<Vec<f32>>, String> {
         if inputs.len() > self.slots {
             return Err(format!("qwen embed: {} inputs for a batch of {}", inputs.len(), self.slots));
@@ -114,13 +118,15 @@ impl BatchEmbedder {
             return Err(format!("qwen embed: an input of {} tokens for rows of 1 to {}", bad.len(), self.len));
         }
         // Rows past the inputs and positions past each input hold token 0: causal attention keeps them out of every
-        // state read here.
+        // state read here. The target at each input's last token only marks the position read, which trims the
+        // forward to the rows and length the inputs reach; the head that would score it is not run.
         let mut tokens = vec![0u32; self.slots * self.len];
-        for (row, ids) in tokens.chunks_mut(self.len).zip(inputs) {
+        let mut marks = vec![model::IGNORE; tokens.len()];
+        for ((row, mark), ids) in tokens.chunks_mut(self.len).zip(marks.chunks_mut(self.len)).zip(inputs) {
             row[..ids.len()].copy_from_slice(ids);
+            mark[ids.len() - 1] = 0;
         }
-        let targets = vec![model::IGNORE; tokens.len()];
-        self.model.set_batch(&tokens, &targets);
+        self.model.set_batch(&tokens, &marks);
         let hidden = self.model.forward_hidden();
         let d = self.d_model;
         Ok(inputs
