@@ -8,6 +8,7 @@
 pub mod caps;
 pub mod chat;
 pub mod config;
+pub mod embed;
 pub mod eval;
 pub mod export;
 pub mod footprint;

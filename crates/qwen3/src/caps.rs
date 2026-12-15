@@ -77,7 +77,6 @@ use data::chat::ChatSample;
 use data::chat_template::ChatTemplate;
 use data::qwen_tokenizer::QwenBpe;
 use data::rng::Rng;
-use data::tokenizer::Tokenizer;
 use promote::document::{document_gate_config, fact_verdicts, train_probe_split, DocumentEnv, DocumentVerifier, FactBatch, FactProbe, FactSplit};
 use promote::env::{Environment, Task, Verifier};
 use promote::gate::{gate, Cause, Decision, GateInput};
@@ -1210,7 +1209,7 @@ impl Action for EmbedAction {
             .filter(|s| !s.is_empty())
             .or_else(|| self.default_tokenizer.clone())
             .ok_or("qwen embed: no tokenizer (pass 'tokenizer', or configure one through the models directory)")?;
-        let text = input_text_for(inv, "qwen embed")?;
+        let text = crate::embed::embed_text(inv)?;
         let instruction = inv.get_str("instruction").filter(|s| !s.is_empty());
 
         let mut guard = capability::lock_resident(&self.hot); // see `GenerateAction::run`
@@ -1227,25 +1226,8 @@ impl Action for EmbedAction {
             }
         };
 
-        // The Qwen3-Embedding query convention: a task instruction plus the
-        // query, on one line, with no instruction at all for passage/document
-        // embedding (asymmetric retrieval - queries and passages are encoded
-        // differently by design, not a brain-specific choice).
-        let content = match &instruction {
-            Some(instr) => format!("Instruct: {instr}\nQuery: {text}"),
-            None => text.clone(),
-        };
-        let mut ids: Vec<u32> = tok.encode(&content);
-        let max_tokens = inv.get_i64("max_tokens").unwrap_or(0);
-        if max_tokens > 0 {
-            ids.truncate(max_tokens as usize);
-        }
-        // An EOS token gives the pooled position something the checkpoint was
-        // actually trained to summarize into, rather than whatever content
-        // token happens to end the input.
-        if let Some(eos) = tok.special_id("<|endoftext|>") {
-            ids.push(eos);
-        }
+        let max_tokens = usize::try_from(inv.get_i64("max_tokens").unwrap_or(0)).unwrap_or(0);
+        let ids = crate::embed::embed_ids(tok, &text, instruction.as_deref(), max_tokens);
         if ids.is_empty() {
             return Err("qwen embed: empty input".to_string());
         }
@@ -1285,43 +1267,10 @@ impl Action for EmbedAction {
         // position, past the KV cache it was actually sized for.
         model.reset_cache();
         let inputs: Vec<crate::model::PrefillInput> = ids.iter().map(|&t| crate::model::PrefillInput::Token(t)).collect();
-        let mut hidden = model.prefill(&inputs);
+        let hidden = model.prefill(&inputs);
 
         progress(Progress::step(2, 2, "normalize"));
-        l2_normalize(&mut hidden);
-
-        let d = hidden.len();
-        let bytes: Vec<u8> = hidden.iter().flat_map(|f| f.to_le_bytes()).collect();
-        let blob = Blob::new(Media::Bytes, bytes).with_meta(json!({"shape": [d], "dtype": "f32le"}));
-        Ok(Outcome::new()
-            .set("tokens", json!(ids.len()))
-            .set("dim", json!(d))
-            .set("mean", json!(hidden))
-            .blob("embeddings", blob))
-    }
-}
-
-/// `embed`'s input text: the `text` param, else the `text` blob (long
-/// documents) - the same fallback `lfm2::caps::input_text` implements, with
-/// `who` naming the caller in the error so it does not read as `lfm`'s.
-fn input_text_for(inv: &Invocation, who: &str) -> Result<String, String> {
-    if let Some(t) = inv.get_str("text").filter(|t| !t.is_empty()) {
-        return Ok(t);
-    }
-    if let Some(b) = inv.blobs.get("text") {
-        return String::from_utf8(b.bytes.clone()).map_err(|e| format!("{who}: text blob is not UTF-8: {e}"));
-    }
-    Err(format!("{who}: provide the 'text' param or a 'text' input blob"))
-}
-
-/// L2-normalize in place. A zero vector (degenerate input) is left as-is
-/// rather than divided by zero.
-fn l2_normalize(v: &mut [f32]) {
-    let norm = v.iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>().sqrt();
-    if norm > 0.0 {
-        for x in v.iter_mut() {
-            *x = (*x as f64 / norm) as f32;
-        }
+        Ok(crate::embed::embed_outcome(hidden, ids.len()))
     }
 }
 
@@ -1360,6 +1309,7 @@ enum Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use data::tokenizer::Tokenizer;
     use crate::config::QwenConfig;
     use capability::Registry;
     use promote::document::MIN_HELD_OUT_PROBES;
