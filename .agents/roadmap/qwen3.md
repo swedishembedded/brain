@@ -12,6 +12,11 @@ concurrent paged-KV serving engine. Training, LoRA fine-tuning, INT8 weights,
 INT8 KV cache, sharding, and continuous batching are built and verified
 against the reference.
 
+Measured serving on one Tesla P40 (2026-12-15, CUDA, plain `brain serve` defaults: the 8B held at int8,
+`--max-batch` 64): Qwen3-8B decodes 27.8 tok/s on one stream, 144.6 tok/s across 8 and 179.0 tok/s across 16; a
+two-tool call turn takes 1.1-1.3 s; a constrained (structured output) step costs 2.6 ms more than a free one. Figures,
+conditions and the local-or-remote reading are in `model-capability-contract.md` (B-1).
+
 ## Not started (outside this release)
 
 - Batch 1 at 32K is 60 % of the roof (int8, split pass alone): one wave of 512

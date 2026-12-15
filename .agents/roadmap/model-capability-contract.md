@@ -41,7 +41,7 @@ Scope: What a caller (an orchestrator, an examination service, an agent runtime)
   validate, take the one-at-a-time decode path. Spec: `crates/catalog/tests/it/embed_batched.rs` (tiny random Qwen3
   on the CPU: five ragged requests over three forwards of two rows equal each request run alone bit for bit, and the
   decode path within 1e-4; a host path is refused on both paths). The qwen3 `embeddings` certification cell was
-  already `production`; throughput on a P40 is part of the blocked B-1 measurement.
+  already `production`; throughput on a P40 is measured below (B-1).
 - **Token counts.** `count_tokens` (llmserve) answers the `prompt_tokens` a `generate` request renders and encodes,
   with no decode; every scheduler-backed chat resident and the mock declare it, and `POST /v1/messages/count_tokens`
   answers it (a chat model without it is a 400, never an estimate).
@@ -72,20 +72,49 @@ Scope: What a caller (an orchestrator, an examination service, an agent runtime)
   a synthetic vocabulary of quote, escape and split-UTF-8 pieces, and on the real Qwen3 vocabulary
   (`json_constraint::tests::the_string_interior_mask_equals_a_walk_*`). At about half a millisecond the host mask no
   longer dominates a P40 decode step of tens of milliseconds, so the device-side mask is not built; it is reopened
-  only if the per-step full-row readback of a constrained row, still unmeasured on the P40 decoders (needs a GPU),
-  turns out to dominate.
+  only if the per-step full-row readback of a constrained row turns out to dominate (measured in B-1 below: about
+  2 ms, 7 % of a step, so it does not).
+- **B-1 on one Tesla P40 (BRAIN-003/004/005/007, 2026-12-15).** Release build of a6ab0911e,
+  `brain --device gpu0 --backend cuda serve --openai 18791` with plain defaults (Qwen3-8B safetensors held at int8,
+  `--max-batch` 64); the other card was held by another workload and not used; host load average 90-140 on 48
+  shared threads. A bounded client, each function under `timeout 300`:
+  - Qwen/Qwen3-8B chat, 128 tokens per stream (`ignore_eos`) after a warm-up: 1 stream 27.8 tok/s (35.4 ms per
+    token, prefill 69 ms), 8 streams 144.6 tok/s together (18.1 each), 16 streams 179.0 tok/s (11.2 each).
+  - Tool-call turn, a 245-token prompt with two tools (240 cached): `auto` 1.27 s median (31 tokens), forced
+    `get_weather` 1.12 s median (27 tokens); 6 of 6 turns called `get_weather {"city": "Göteborg", "unit": "c"}`.
+  - Structured output, an invoice schema at temperature 0.7: unconstrained 35.8 ms per token, constrained 38.4 ms
+    per token (median of three runs, `brain.resources.decode_ms` over completion tokens). A constrained row costs
+    2.6 ms more per step, of which the host mask is 0.2-0.5 ms (above), so the full-row readback is about 2 ms, 7 %
+    of a step: the device-side mask stays unbuilt. Every constrained answer parsed; one opened with six whitespace
+    tokens before `{` (the matcher accepts JSON's leading whitespace).
+  - Qwen/Qwen3-Embedding-0.6B, 64 Swedish passages (3398 tokens), warm: one passage per request in sequence 4.2
+    passages/s (about 240 ms a request); 16 per request 28.3/s; 64 in one request 27.3/s; 64 single-passage
+    requests at once 31.8/s (about 1700 tokens/s). The first request of a length key builds that key's batch
+    instance (10.0 s for t64, 1.5-1.7 s for the others).
+  - deepseek-ai/DeepSeek-OCR (the GGUF pair) on a generated Swedish invoice page, 512 tokens: the replica budgets
+    33 GiB (`deepseek2ocr::caps`), so on one card (21.8 GiB usable) the decoder is placed on the CPU backend. One
+    page: 108 s of compute (prefill 19.2 s, 205 tokens in 89.1 s, 435 ms a token) after a 49.8 s build, 0.006
+    pages/s; four pages at once did not finish inside the 300 s bound. The text came back verbatim, the table as
+    Markdown.
+- **Local or remote per function, from these figures** (accuracy needs the examination owner's sets):
+  - Agent tool-call turns and structured extraction steps: local Qwen3-8B for short turns (1.1-1.3 s a call) and
+    batched work (145-180 tok/s at 8-16 streams); remote for long single-stream generation (28 tok/s) and wherever
+    the examination finds the 8B's accuracy short.
+  - Embeddings: local Qwen3-Embedding-0.6B for small knowledge bases (about 30 passages/s batched: 10 000 passages
+    in about 6 minutes), callers batching their requests; remote for bulk ingestion until the batched path is
+    faster.
+  - OCR / document understanding: remote. One P40 decodes DeepSeek-OCR on the CPU (two minutes a page); the
+    two-card placement (decoder on the second card) is unmeasured.
 
 ## Needs a GPU run or hardware
 
-- B-1 measurement, BLOCKED-OPERATOR: both P40s were in use whenever checked on 2026-12-14/15 (gpu0 13.4 GB at 100 %,
-  gpu1 21.5 GB held), and the brief allows a job only on an idle card. In the store: Qwen/Qwen3-8B,
-  Qwen/Qwen3-Embedding-0.6B, ggml-org/DeepSeek-OCR-GGUF; not in the store (needs `brain pull` by the operator):
-  LFM2.5-350M, deepseek-ai/DeepSeek-OCR-2. With a card idle, from a release build:
-  `brain serve --device gpu0 --openai 18791 --api-keys-out K --ready-file R`, then the bounded client (chat:
-  128 tokens per stream at 1, 8 and 16 streams after a warm-up, a forced and an auto tool-call turn three times each;
-  embeddings: 64 Swedish passages at batch 1, 16, 64; OCR: one page then four at once, 512 tokens), each under
-  `timeout 300`, and kill only that server's PID. Output: a local-vs-remote decision per function, recorded here and
-  in the model ledgers. Recall and field accuracy need the sets the knowledge and examination owners supply.
+- B-1 remainder, BLOCKED-OPERATOR (needs both P40s free, or the store changed): DeepSeek-OCR with its decoder on the
+  second card (`brain --device gpu0,gpu1 --backend cuda serve`, then the one-page and four-page runs above);
+  Qwen3.8-27B Q4_K_M tool-call latency; LFM2.5-350M and DeepSeek-OCR-2 (not in the store: `brain pull` by the
+  operator); retrieval recall and field accuracy on the sets the knowledge and examination owners supply.
+- A single Qwen3-Embedding request takes about 240 ms for one 53-token passage and 64 passages batched reach about
+  30/s, far below what a 0.6B model's arithmetic allows: profile the batched forward on a P40 (`nsys`) before a
+  remote embedder is chosen for bulk ingestion.
 
 ## Open
 

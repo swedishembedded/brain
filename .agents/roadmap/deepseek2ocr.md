@@ -28,6 +28,11 @@ off `general.architecture` / `clip.projector_type`), with dedicated
 `deepseek_ocr` (LM) and `deepseek_ocr_vision` (mmproj) modules. Both files
 import with full two-way tensor coverage (verified by test).
 
+Measured on one Tesla P40 (2026-12-15, CUDA, GGUF pair): the replica's 33 GiB budget does not fit one card, so
+the decoder runs on the CPU backend: 108 s of compute for one invoice page (205 tokens, 435 ms a token), text
+verbatim. The two-card placement is unmeasured (both cards were not free). Details in
+`model-capability-contract.md` (B-1).
+
 ## Not started (outside this release)
 
 - The LM decoder's RMSNorm backward is still the per-element kernel; only the
