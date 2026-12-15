@@ -50,6 +50,7 @@ pub fn implied_defaults() -> Map<String, Value> {
         ("rank", Some(json!(brain::DEFAULT_LORA_RANK))),
         ("lr", Some(float(brain::DEFAULT_LORA_LR))),
         ("weight_decay", Some(float(brain::LORA_WEIGHT_DECAY))),
+        ("champion_beta", Some(float(brain::DEFAULT_CHAMPION_BETA))),
         ("beta", Some(float(brain::DEFAULT_DPO_BETA))),
         ("loss", Some(json!(brain::PairLoss::default().name()))),
         ("gamma", Some(float(brain::DEFAULT_SIMPO_GAMMA))),
@@ -103,6 +104,7 @@ fn spec_without_defaults() -> ActionSpec {
         .param(optional_f("alpha", "LoRA alpha (default 2 x rank)", 0.0, 1024.0))
         .param(optional_f("lr", "peak learning rate", 0.0, 1.0))
         .param(optional_f("weight_decay", "AdamW weight decay on the adapter", 0.0, 1.0))
+        .param(optional_f("champion_beta", "sft, policy_gradient: the weight of the KL-to-champion term on rehearsal tokens (the supervised answers whose records carry the champion's champion_logprobs), trained by beta * (e^u - u - 1), u the policy's log-probability less the champion's, instead of cross-entropy", 0.0, 1000.0))
         .param(ParamSpec::new("grad_accum", ParamType::Int, "records averaged into one optimiser step").default(json!(1)).min(1.0).max(4096.0).step(1.0))
         .param(ParamSpec::new("micro_batch_rows", ParamType::Int, "sft, policy_gradient: records a micro-batch holds, trained together with each record exactly as alone (a divisor of grad_accum; a stream's step is cut into micro-batches of this many of its records). Unset, the most that fit the card within a token budget").min(1.0).max(4096.0).step(1.0))
         .param(ParamSpec::new("strict_updates", ParamType::Bool, "abort at the first optimiser step whose loss or gradient is not finite (off: such a step is skipped, and the run aborts on the third in a row); the adapter is never updated with a non-finite value").default(json!(false)))
@@ -359,6 +361,7 @@ pub struct Params {
     pub alpha: Option<f32>,
     pub lr: Option<f32>,
     pub weight_decay: Option<f32>,
+    pub champion_beta: Option<f32>,
     pub grad_accum: u32,
     pub micro_batch_rows: Option<u32>,
     pub strict_updates: bool,
@@ -588,6 +591,7 @@ fn check_distill(params: &Params, data: &DataRefs, pg_named: &[&str]) -> Result<
         (!data.weighted_replay.is_empty(), "weighted_replay"),
         (params.replay_share.is_some(), "replay_share"),
         (params.weight_decay.is_some(), "weight_decay"),
+        (params.champion_beta.is_some(), "champion_beta"),
         (params.eval_every > 0, "eval_every"),
         (params.patience > 0, "patience"),
         (params.keep_evaluations, "keep_evaluations"),
@@ -615,6 +619,7 @@ fn check_preference(params: &Params, data: &DataRefs, pg_named: &[&str]) -> Resu
         (!data.weighted_replay.is_empty(), "weighted_replay"),
         (params.replay_share.is_some(), "replay_share"),
         (params.weight_decay.is_some(), "weight_decay"),
+        (params.champion_beta.is_some(), "champion_beta"),
         (params.eval_every > 0, "eval_every"),
         (params.patience > 0, "patience"),
         (params.keep_evaluations, "keep_evaluations"),
@@ -1071,6 +1076,7 @@ mod tests {
             (json!({"eval_every": 5}), "eval_every"),
             (json!({"patience": 2}), "patience"),
             (json!({"weight_decay": 0.1}), "weight_decay"),
+            (json!({"champion_beta": 0.5}), "champion_beta"),
             (json!({"replay_share": 0.5}), "replay_share"),
             (json!({"pack_answers": true}), "pack_answers"),
             (json!({"thinking": false}), "thinking"),

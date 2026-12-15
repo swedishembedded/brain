@@ -447,6 +447,9 @@ pub(crate) fn fine_tune_settings(request: &Request, base_dir: &Path, teacher_dir
     if let Some(v) = p.weight_decay {
         ft = ft.weight_decay(v);
     }
+    if let Some(v) = p.champion_beta {
+        ft = ft.champion_beta(v);
+    }
     if let Some(v) = p.lr {
         ft = ft.lr(v);
     }
@@ -490,6 +493,9 @@ pub(crate) fn full_tune_settings(request: &Request, base_dir: &Path, files: &Run
     }
     if let Some(v) = p.weight_decay {
         ft = ft.weight_decay(v);
+    }
+    if let Some(v) = p.champion_beta {
+        ft = ft.champion_beta(v);
     }
     if let Some(v) = p.lr {
         ft = ft.lr(v);

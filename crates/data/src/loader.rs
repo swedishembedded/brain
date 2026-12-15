@@ -66,6 +66,9 @@ pub struct TokenDataset {
     /// is a rehearsal token, trained by the KL-to-champion term instead of cross-entropy (`model::kl`). See
     /// [`split_champion_path`].
     champion: Option<Vec<f32>>,
+    /// The weight of the KL-to-champion term on the rehearsal tokens ([`Self::with_champion`]); read only with
+    /// `champion`.
+    champion_beta: f32,
     /// Example boundaries `(start, end)` into `data`, `end` exclusive. `Some`
     /// puts the dataset in one-example-per-row mode (see
     /// [`TokenDataset::new_examples`]), where a row is a single example rather
@@ -198,7 +201,7 @@ impl TokenDataset {
         } else {
             None
         };
-        TokenDataset { data, line_starts, mask: None, weights: None, champion: None, examples: None }
+        TokenDataset { data, line_starts, mask: None, weights: None, champion: None, champion_beta: 0.0, examples: None }
     }
 
     /// Wrap a token array with an explicit per-token supervision mask (see
@@ -259,6 +262,7 @@ impl TokenDataset {
             mask: Some(mask),
             weights: None,
             champion: None,
+            champion_beta: 0.0,
             examples: Some(Examples { bounds: examples, pad }),
         })
     }
@@ -375,16 +379,23 @@ impl TokenDataset {
         Some(out)
     }
 
-    /// Attach the champion log-probability of each token (NaN where none, see [`split_champion_path`]).
-    pub fn with_champion(mut self, champion: Vec<f32>) -> Self {
+    /// Attach the champion log-probability of each token (NaN where none, see [`split_champion_path`]) and the weight
+    /// `beta` the run gives the KL-to-champion term on them.
+    pub fn with_champion(mut self, champion: Vec<f32>, beta: f32) -> Self {
         assert_eq!(self.data.len(), champion.len(), "champion log-probabilities length must match data length");
         self.champion = Some(champion);
+        self.champion_beta = beta;
         self
     }
 
     /// Whether the dataset carries rehearsal tokens ([`Self::with_champion`]).
     pub fn has_champion(&self) -> bool {
         self.champion.is_some()
+    }
+
+    /// The weight of the KL-to-champion term on the rehearsal tokens, when the dataset carries any.
+    pub fn champion_beta(&self) -> Option<f32> {
+        self.champion.is_some().then_some(self.champion_beta)
     }
 
     /// The dataset without its per-token weights: every position weighs 1.0 again.

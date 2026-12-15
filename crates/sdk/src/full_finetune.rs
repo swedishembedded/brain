@@ -93,6 +93,8 @@ pub struct ChatFullFineTune {
     native_sparse: Option<model::NativeSparse>,
     out_dir: Option<PathBuf>,
     weight_decay: f32,
+    /// The weight of the KL-to-champion term on rehearsal tokens ([`ChatFullFineTune::champion_beta`]).
+    champion_beta: f32,
     steps: u32,
     lr: f32,
     seed: Option<u64>,
@@ -142,6 +144,7 @@ impl ChatFullFineTune {
             native_sparse: None,
             out_dir: None,
             weight_decay: FULL_WEIGHT_DECAY,
+            champion_beta: crate::DEFAULT_CHAMPION_BETA,
             steps: 100,
             lr: 1e-5,
             seed: None,
@@ -347,6 +350,13 @@ impl ChatFullFineTune {
     /// AdamW's decoupled weight decay (default 0).
     pub fn weight_decay(mut self, decay: f32) -> Self {
         self.weight_decay = decay;
+        self
+    }
+
+    /// The weight of the KL-to-champion term on the dataset's rehearsal tokens, as
+    /// [`crate::ChatFineTune::champion_beta`] (default [`crate::DEFAULT_CHAMPION_BETA`]).
+    pub fn champion_beta(mut self, beta: f32) -> Self {
+        self.champion_beta = beta;
         self
     }
 
@@ -615,7 +625,7 @@ impl ChatFullFineTune {
         // A parameter-sharded run builds its resident state over the group.
         let parameter_group = self.parallel.as_ref().filter(|p| p.sharding() == model::zero::Sharding::Parameters).map(crate::DataParallel::shard_group);
         let layout = self.layout(fit_rows)?;
-        let requested = model::FitOpts { batch_size: layout.rows, grad_accum: layout.micro_batches, strict_updates: self.strict_updates, sharding, parameter_group, weight_decay: self.weight_decay, precision, stages: self.stages, native_sparse: self.native_sparse, exit_entropy, ..fit_opts(self.steps, block, self.lr, seed) };
+        let requested = model::FitOpts { batch_size: layout.rows, grad_accum: layout.micro_batches, strict_updates: self.strict_updates, sharding, parameter_group, weight_decay: self.weight_decay, champion_beta: self.champion_beta, precision, stages: self.stages, native_sparse: self.native_sparse, exit_entropy, ..fit_opts(self.steps, block, self.lr, seed) };
         let requested = match self.stream {
             Some(_) => {
                 let open_ended = self.steps >= crate::rollout_stream::OPEN_ENDED_STREAM_STEPS;
@@ -749,6 +759,9 @@ impl ChatFullFineTune {
         // of a run of a family without exit gates is what it was.
         if exit_entropy > 0.0 {
             identity["exit_entropy"] = serde_json::json!(exit_entropy);
+        }
+        if self.champion_beta != crate::DEFAULT_CHAMPION_BETA {
+            identity["champion_beta_bits"] = serde_json::json!(self.champion_beta.to_bits());
         }
         // Part of the arithmetic too: a state of another objective's run is not this run's.
         if let Some(config) = &policy_gradient {

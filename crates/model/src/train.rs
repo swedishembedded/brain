@@ -138,6 +138,10 @@ pub struct FitOpts {
     /// ([`crate::Model::set_exit_entropy`]); `0` (the default) is the plain objective, and any other weight is refused
     /// by a model without gates. Part of a run's arithmetic.
     pub exit_entropy: f32,
+    /// The weight `beta` of the KL-to-champion term on the dataset's rehearsal tokens (`<split>.champion.bin`,
+    /// [`crate::kl`]); [`crate::kl::DEFAULT_CHAMPION_BETA`] by default. A value that is not a finite number of at least
+    /// 0 is refused when the dataset is loaded. Part of a run's arithmetic when the dataset rehearses; inert otherwise.
+    pub champion_beta: f32,
 }
 
 impl FitOpts {
@@ -245,6 +249,7 @@ impl Default for FitOpts {
             parameter_group: None,
             initial_probe_batches: 5,
             exit_entropy: 0.0,
+            champion_beta: crate::kl::DEFAULT_CHAMPION_BETA,
         }
     }
 }
@@ -571,9 +576,10 @@ fn load(dir: &Path, opts: &FitOpts) -> std::io::Result<Loaded> {
     // term instead of cross-entropy. Only an example dataset lays them out, one example per row.
     let train_champion = data::loader::read_split_champion(dir, "train", train_tok.len(), train_mask.as_deref())?;
     let val_champion = data::loader::read_split_champion(dir, "val", val_tok.len(), val_mask.as_deref())?;
+    let beta = crate::kl::check_champion_beta(opts.champion_beta).map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidInput, why))?;
     let rehearsing = |ds: TokenDataset, champion: Option<Vec<f32>>, split: &str| match champion {
         Some(_) if ds.example_count().is_none() => Err(std::io::Error::other(format!("{}: the {split} split carries champion log-probabilities but no example index; rehearsal tokens are laid out one example per row", dir.display()))),
-        Some(c) => Ok(ds.with_champion(c)),
+        Some(c) => Ok(ds.with_champion(c, beta)),
         None => Ok(ds),
     };
     Ok(Loaded {
@@ -705,9 +711,10 @@ struct CausalLm {
     /// Pack several whole examples into each row and send [`Batch::LmPacked`] ([`causal_lm_packed`]); the packer
     /// holds the example that did not fit the last row.
     packer: Option<RowPacker>,
-    /// The dataset carries rehearsal tokens (`<split>.champion.bin`): each batch's rehearsal positions train by the
-    /// KL-to-champion term ([`crate::kl`]) at weight [`crate::kl::CHAMPION_BETA`] instead of cross-entropy.
-    rehearsal: bool,
+    /// The weight of the KL-to-champion term ([`crate::kl`]) when the dataset carries rehearsal tokens
+    /// (`<split>.champion.bin`): each batch's rehearsal positions train by that term instead of cross-entropy. The run's
+    /// [`FitOpts::champion_beta`], which the loaded dataset carries.
+    rehearsal: Option<f32>,
     /// The KL-to-champion term summed over the micro-batches since the last [`Objective::step_work`], and their count.
     champion_kl: (f64, u32),
     /// The last completed step's mean KL-to-champion term per micro-batch, reported beside its tokens per second.
@@ -972,7 +979,7 @@ impl<M: Model> Objective<M> for CausalLm {
         let mean_supervised = work.supervised_positions as f32 / k.max(1) as f32;
         let denominator = (mean_supervised > 0.0 && model.token_objectives().is_some()).then_some(mean_supervised);
         // A rehearsing batch sets its backward's weights from its own forward, so the passes are not overlapped.
-        if k > 1 && !self.tag_examples && self.packer.is_none() && !self.rehearsal {
+        if k > 1 && !self.tag_examples && self.packer.is_none() && self.rehearsal.is_none() {
             let batches: Vec<Batch> = drawn
                 .iter()
                 .zip(&targets)
@@ -1015,7 +1022,7 @@ impl<M: Model> Objective<M> for CausalLm {
     }
 
     fn step_work(&mut self) -> Option<StepWork> {
-        if self.rehearsal {
+        if self.rehearsal.is_some() {
             let (sum, batches) = std::mem::take(&mut self.champion_kl);
             self.step_champion_kl = (batches > 0).then(|| (sum / f64::from(batches)) as f32);
         }
@@ -1065,9 +1072,9 @@ impl<M: Model> Objective<M> for CausalLm {
 
 impl CausalLm {
     fn new(train: TokenDataset, val: TokenDataset, batch_cfg: BatchConfig, itos: Option<Vec<char>>) -> CausalLm {
-        let rehearsal = train.has_champion() || val.has_champion();
+        let rehearsal = train.champion_beta().or(val.champion_beta());
         // Rehearsal tokens leave the cross-entropy through the batch's weights, so a rehearsing run is a weighted one.
-        let weighted = train.has_weights() || val.has_weights() || rehearsal;
+        let weighted = train.has_weights() || val.has_weights() || rehearsal.is_some();
         CausalLm { train, val, batch_cfg, itos, order: None, shard: None, drawn_records: 0, work: None, tag_examples: false, weighted, packer: None, rehearsal, champion_kl: (0.0, 0), step_champion_kl: None }
     }
 
@@ -1086,15 +1093,13 @@ impl CausalLm {
 
     /// [`Self::champion_term`] of a batch that is not trained on (a held-out or probe batch): not counted.
     fn held_out_champion_term<M: Model>(&self, model: &M, drawn: &Drawn, denominator: f32) -> f32 {
-        let (Some(champion), Some(weights)) = (drawn.champion.as_deref(), drawn.weights.as_deref()) else { return 0.0 };
-        crate::kl::apply_champion_kl(crate::training::objectives(model), weights, champion, crate::kl::CHAMPION_BETA, denominator) as f32
+        let (Some(champion), Some(weights), Some(beta)) = (drawn.champion.as_deref(), drawn.weights.as_deref(), self.rehearsal) else { return 0.0 };
+        crate::kl::apply_champion_kl(crate::training::objectives(model), weights, champion, beta, denominator) as f32
     }
 
     /// The champion log-probabilities of the example batch `picks` names, when the run rehearses.
     fn run_champion(&self, ds: &TokenDataset, picks: &[Option<usize>]) -> Option<Vec<f32>> {
-        if !self.rehearsal {
-            return None;
-        }
+        self.rehearsal?;
         Some(ds.example_champion(&self.batch_cfg, picks).unwrap_or_else(|| vec![f32::NAN; picks.len() * self.batch_cfg.block_size]))
     }
 

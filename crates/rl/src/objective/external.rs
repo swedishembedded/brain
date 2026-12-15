@@ -47,8 +47,8 @@
 //! * **Records without a reward** are imitation examples: plain cross-entropy (weight 1, no KL), so a dataset may
 //!   mix rollouts with supervised records. An imitation record that rehearses the champion (its answers'
 //!   `champion_logprobs`, `<split>.champion.bin`) trains those tokens by the KL-to-champion term of [`model::kl`] at
-//!   [`model::kl::CHAMPION_BETA`], the term supervised fine-tuning trains them with, so a policy-gradient run can be
-//!   held to what the released model does; a rollout never carries champion scores.
+//!   the run's `champion_beta` (`FitOpts::champion_beta`), the term supervised fine-tuning trains them with, so a
+//!   policy-gradient run can be held to what the released model does; a rollout never carries champion scores.
 //!
 //! ## Self-distillation with privileged information
 //!
@@ -1086,7 +1086,7 @@ impl ExternalPolicyGradient {
         let (bs, bl) = (self.batch_cfg.batch_size, self.batch_cfg.block_size);
         let has_ref = self.anchors.as_ref().is_some_and(|a| a.wants_reference);
         let corrected = self.cfg.importance.is_on();
-        let mut laid = Laid { tokens: x, targets, picks: picks.to_vec(), old_lp: vec![0.0; bs * bl], ref_lp: vec![0.0; bs * bl], advantage: vec![f32::NAN; bs * bl], is_weight: corrected.then(|| vec![1.0; bs * bl]), has_ref, teacher: Vec::new(), start_lp: vec![None; picks.len()], top: self.rows.top.as_ref().map(|t| (t.k, vec![IGNORE; bs * bl * t.k], vec![f32::NAN; bs * bl * t.k])), support: self.rows.support.as_ref().map(|s| (s.max, vec![IGNORE; bs * bl * s.max], vec![f32::NAN; bs * bl])), scale: None, champion: self.train.example_champion(&self.batch_cfg, picks).map(|c| (c, model::kl::CHAMPION_BETA)) };
+        let mut laid = Laid { tokens: x, targets, picks: picks.to_vec(), old_lp: vec![0.0; bs * bl], ref_lp: vec![0.0; bs * bl], advantage: vec![f32::NAN; bs * bl], is_weight: corrected.then(|| vec![1.0; bs * bl]), has_ref, teacher: Vec::new(), start_lp: vec![None; picks.len()], top: self.rows.top.as_ref().map(|t| (t.k, vec![IGNORE; bs * bl * t.k], vec![f32::NAN; bs * bl * t.k])), support: self.rows.support.as_ref().map(|s| (s.max, vec![IGNORE; bs * bl * s.max], vec![f32::NAN; bs * bl])), scale: None, champion: self.train.example_champion(&self.batch_cfg, picks).zip(self.train.champion_beta()) };
         for (b, pick) in picks.iter().enumerate() {
             let Some(e) = *pick else { continue };
             let scores = self.cache.get(e).unwrap_or_else(|err| panic!("policy-gradient score cache, example {e}: {err}"));

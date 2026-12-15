@@ -6,8 +6,8 @@
 // model updates then you can procure our services by sending an email to info@swedishembedded.com.
 
 //! Spec: rehearsal in a policy-gradient run (GL-R3). An imitation record of a rollout dataset whose tokens carry the
-//! champion's log-probabilities (`<split>.champion.bin`) trains them by the KL-to-champion term of `model::kl`
-//! exactly as supervised fine-tuning does: the step is the cross-entropy gradient of
+//! champion's log-probabilities (`<split>.champion.bin`) trains them by the KL-to-champion term of `model::kl`, at the
+//! run's `FitOpts::champion_beta`, exactly as supervised fine-tuning does: the step is the cross-entropy gradient of
 //! those tokens weighted by `beta * (1 - e^u)`, `u` the policy's log-probability less the champion's, and the step
 //! reports the term. A rollout that carries champion scores is refused when the run opens.
 //!
@@ -17,7 +17,7 @@ use std::path::Path;
 
 use data::rng::Rng;
 use model::training;
-use model::{Batch, Model, Objective, StepVerdict};
+use model::{Batch, FitOpts, Model, Objective, StepVerdict};
 use qwen35::model::Qwen35;
 use rl::objective::external::ExternalPolicyGradient;
 
@@ -40,10 +40,10 @@ fn rehearse(dir: &Path, ids: &[u32], champion: &[f32]) {
 }
 
 #[test]
-fn a_rehearsal_record_trains_by_the_kl_to_champion_term() {
+fn a_rehearsal_record_trains_by_the_kl_to_champion_term_at_the_runs_beta() {
     let mut m = lora_model(data::rng::random_seed());
     let rehearsal = Row::new(&[1, 2, 3, 4, 5, 6], 3, None);
-    let beta = model::kl::CHAMPION_BETA;
+    let beta = 0.5;
     let policy = answer_logprobs(&m, &rehearsal);
     // The champion gives every token more than the policy does.
     let champion: Vec<f32> = policy.iter().map(|lp| lp / 2.0).collect();
@@ -71,7 +71,7 @@ fn a_rehearsal_record_trains_by_the_kl_to_champion_term() {
     let dir = tempfile::tempdir().unwrap();
     write_dataset(dir.path(), &rows);
     rehearse(dir.path(), &rehearsal.ids, &champion);
-    let run = opts(1, 2, 1e-2);
+    let run = FitOpts { champion_beta: beta, ..opts(1, 2, 1e-2) };
     let mut obj = ExternalPolicyGradient::open(dir.path(), &run, no_kl()).unwrap();
     Objective::<Qwen35>::prepare(&mut obj, &mut m).unwrap();
     Objective::<Qwen35>::begin(&mut obj, DRAW_SEED, 0);

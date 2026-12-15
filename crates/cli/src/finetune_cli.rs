@@ -34,6 +34,10 @@ brain finetune BASE --dataset FILE --out DIR [options]
                      crash, or a lost rank of a job, costs at most N steps.
   --lr X             the peak learning rate.
   --weight-decay X   AdamW weight decay.
+  --champion-beta X  the weight of the KL-to-champion term on rehearsal tokens: the supervised answers whose records
+                     carry the champion's `champion_logprobs` train by beta*(e^u - u - 1), u the policy's log-probability
+                     less the champion's, instead of cross-entropy, under sft and in a policy-gradient run's imitation
+                     records (default 1).
   --grad-accum N     records averaged into one optimiser step.
   --micro-batch-rows N
                      records a micro-batch holds (default: the most that fit the card, within a token budget;
@@ -161,6 +165,7 @@ struct Args {
     checkpoint_every: Option<u32>,
     lr: Option<f32>,
     weight_decay: Option<f32>,
+    champion_beta: Option<f32>,
     grad_accum: Option<u32>,
     micro_batch_rows: Option<u32>,
     strict_updates: bool,
@@ -232,6 +237,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--checkpoint-every" => a.checkpoint_every = Some(number(&need(&mut i, &flag)?, &flag)?),
             "--lr" => a.lr = Some(number(&need(&mut i, &flag)?, &flag)?),
             "--weight-decay" => a.weight_decay = Some(number(&need(&mut i, &flag)?, &flag)?),
+            "--champion-beta" => a.champion_beta = Some(number(&need(&mut i, &flag)?, &flag)?),
             "--grad-accum" => a.grad_accum = Some(number(&need(&mut i, &flag)?, &flag)?),
             "--micro-batch-rows" => a.micro_batch_rows = Some(number(&need(&mut i, &flag)?, &flag)?),
             "--strict-updates" => a.strict_updates = true,
@@ -423,6 +429,9 @@ fn lora(a: &Args, rank: u32) -> brain::ChatFineTune {
     if let Some(v) = a.weight_decay {
         t = t.weight_decay(v);
     }
+    if let Some(v) = a.champion_beta {
+        t = t.champion_beta(v);
+    }
     if let Some(v) = a.grad_accum {
         t = t.grad_accum(v);
     }
@@ -482,6 +491,9 @@ fn full(a: &Args) -> brain::ChatFullFineTune {
     }
     if let Some(v) = a.weight_decay {
         t = t.weight_decay(v);
+    }
+    if let Some(v) = a.champion_beta {
+        t = t.champion_beta(v);
     }
     if let Some(v) = a.grad_accum {
         t = t.grad_accum(v);
@@ -858,6 +870,10 @@ mod tests {
         assert!(err("base --lora 4 --objective feedback --loss ipo").contains("--objective preference"));
         assert!(err("base --lora 4 --objective preference --desirable-weight 2").contains("--objective feedback"));
         assert!(err("base --lora 4 --objective preference --top-k 4").contains("--objective distill"));
+        // the KL-to-champion weight belongs to the objectives that read rehearsal records
+        assert_eq!(parse(&argv("base --lora 4 --champion-beta 0.25")).unwrap().champion_beta, Some(0.25));
+        assert_eq!(parse(&argv("base --lora 4 --policy-gradient --champion-beta 0.5")).unwrap().champion_beta, Some(0.5));
+        assert!(err("base --lora 4 --objective preference --champion-beta 0.5").contains("--champion-beta"));
         assert!(err("base --lora 4 --objective distill --beta 0.2").contains("preference or feedback"));
         assert!(err("base --lora 4 --keep-reasoning").contains("preference or feedback"));
         // and so is a setting the objective's trainer does not read
@@ -906,7 +922,7 @@ mod tests {
 
     #[test]
     fn the_usage_names_every_flag_the_parser_takes() {
-        for flag in ["--dataset", "--out", "--lora", "--alpha", "--continue", "--adapter-id", "--arch", "--models-dir", "--steps", "--lr", "--weight-decay", "--grad-accum", "--micro-batch-rows", "--strict-updates", "--stages", "--native-sparse", "--lsa-window", "--lsa-sink", "--lsa-top-k", "--lsa-top-p", "--lsa-cluster-block", "--lsa-window-only", "--seed", "--max-block", "--base-format", "--activations", "--no-thinking", "--train-precision", "--optimizer-state-dir", "--held-out", "--modules-to-save", "--policy-gradient", "--algorithm", "--loss-agg", "--loss-agg-length", "--truncated", "--advantage-floor", "--ratio-clip", "--kl-beta", "--behaviour", "--ratio-clip-high", "--dual-clip", "--importance", "--max-step-kl", "--max-step-grad-norm", "--numerics-gate", "--gate-max-mean-gap", "--gate-max-gap", "--gate-max-mismatch-kl", "--gate-min-sequence-ess", "--gate-max-grad-norm", "--kv-roundtrip", "--objective", "--loss", "--gamma", "--beta", "--nll-weight", "--keep-reasoning", "--desirable-weight", "--undesirable-weight", "--teacher", "--top-k"] {
+        for flag in ["--dataset", "--out", "--lora", "--alpha", "--continue", "--adapter-id", "--arch", "--models-dir", "--steps", "--lr", "--weight-decay", "--champion-beta", "--grad-accum", "--micro-batch-rows", "--strict-updates", "--stages", "--native-sparse", "--lsa-window", "--lsa-sink", "--lsa-top-k", "--lsa-top-p", "--lsa-cluster-block", "--lsa-window-only", "--seed", "--max-block", "--base-format", "--activations", "--no-thinking", "--train-precision", "--optimizer-state-dir", "--held-out", "--modules-to-save", "--policy-gradient", "--algorithm", "--loss-agg", "--loss-agg-length", "--truncated", "--advantage-floor", "--ratio-clip", "--kl-beta", "--behaviour", "--ratio-clip-high", "--dual-clip", "--importance", "--max-step-kl", "--max-step-grad-norm", "--numerics-gate", "--gate-max-mean-gap", "--gate-max-gap", "--gate-max-mismatch-kl", "--gate-min-sequence-ess", "--gate-max-grad-norm", "--kv-roundtrip", "--objective", "--loss", "--gamma", "--beta", "--nll-weight", "--keep-reasoning", "--desirable-weight", "--undesirable-weight", "--teacher", "--top-k"] {
             assert!(USAGE.contains(flag), "{flag} is parsed but absent from the usage");
         }
     }

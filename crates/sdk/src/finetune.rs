@@ -117,6 +117,8 @@ pub struct ChatFineTune {
     alpha: Option<f32>,
     tuning: model::adapter::device::AdapterTuning,
     weight_decay: f32,
+    /// The weight of the KL-to-champion term on rehearsal tokens ([`ChatFineTune::champion_beta`]).
+    champion_beta: f32,
     cooldown_steps: Option<u32>,
     steps: u32,
     lr: f32,
@@ -710,6 +712,7 @@ impl ChatFineTune {
             alpha: None,
             tuning: Default::default(),
             weight_decay: LORA_WEIGHT_DECAY,
+            champion_beta: DEFAULT_CHAMPION_BETA,
             cooldown_steps: None,
             steps: 100,
             lr: DEFAULT_LORA_LR,
@@ -1081,6 +1084,16 @@ impl ChatFineTune {
     /// it back there).
     pub fn weight_decay(mut self, decay: f32) -> Self {
         self.weight_decay = decay;
+        self
+    }
+
+    /// The weight `beta` of the KL-to-champion term on the dataset's rehearsal tokens: the supervised answers that
+    /// carry the champion's `champion_logprobs`, trained by `beta * (e^u - u - 1)` (`u` the policy's log-probability
+    /// less the champion's) instead of cross-entropy, under the supervised objective and in a policy-gradient run's
+    /// imitation records alike (default [`DEFAULT_CHAMPION_BETA`], 1). Inert for a dataset without rehearsal
+    /// tokens; a value that is not a finite number of at least 0 is refused before training.
+    pub fn champion_beta(mut self, beta: f32) -> Self {
+        self.champion_beta = beta;
         self
     }
 
@@ -1481,6 +1494,7 @@ impl ChatFineTune {
             // never reaches.
             patience: if self.keep_best && self.patience == 0 { u32::MAX } else { self.patience },
             weight_decay: self.weight_decay,
+            champion_beta: self.champion_beta,
             gemm_precision: self.gemm_precision,
             cooldown_steps: self.cooldown_steps.unwrap_or(self.steps / COOLDOWN_DIVISOR),
             precision: model::TrainPrecision { activations: self.activations, ..Default::default() },
@@ -1500,7 +1514,7 @@ impl ChatFineTune {
         let checks: Vec<&dyn model::training_plan::PlanCheck> = policy_gradient.iter().map(|c| c as &dyn model::training_plan::PlanCheck).collect();
         let opts = model::training_plan::ValidatedTrainingPlan::build(requested, &checks).map_err(|e| Error::InvalidRequest(format!("ChatFineTune: {e}")))?.into_opts();
         let base_digest = base_digest(&open)?;
-        let identity = serde_json::json!({
+        let mut identity = serde_json::json!({
             "base": base_digest,
             "dataset": match (dataset, stream) {
                 (Some(path), _) => serde_json::json!(digest(path)?),
@@ -1529,6 +1543,10 @@ impl ChatFineTune {
             "modules_to_save": self.modules_to_save,
             "policy_gradient": policy_gradient.as_ref().map(rl::objective::pg_settings::identity),
         });
+        // Named only off its default, so a run that does not set it resumes under the identity it was started with.
+        if self.champion_beta != DEFAULT_CHAMPION_BETA {
+            identity["champion_beta_bits"] = serde_json::json!(self.champion_beta.to_bits());
+        }
         let mut step_work: Vec<model::StepWork> = Vec::new();
         let mut on_step = |s: &model::StepReport| {
             step_work.push(s.work);
@@ -2810,6 +2828,9 @@ fn mix_repeats(groups: &[(usize, f32)]) -> Result<Vec<usize>> {
 /// AdamW weight decay of a LoRA fine-tune unless named: none. The adapter
 /// starts at zero, so decay only pulls what it has learned back towards it.
 pub const LORA_WEIGHT_DECAY: f32 = 0.0;
+
+/// The weight of the KL-to-champion term on rehearsal tokens unless named ([`ChatFineTune::champion_beta`]).
+pub const DEFAULT_CHAMPION_BETA: f32 = model::kl::DEFAULT_CHAMPION_BETA;
 
 /// The LoRA rank of a fresh adapter unless named ([`ChatFineTune::rank`],
 /// [`crate::PreferenceFineTune::rank`]); a continued adapter keeps its own.

@@ -11,6 +11,9 @@
 //! gradient weighted by `beta * (1 - e^u)`, `u` the policy's log-probability less `c`. A token the policy already
 //! gives what the champion gives adds nothing, and the term is reported with the step.
 //!
+//! The term's weight `beta` is the run's parameter (`FitOpts::champion_beta`, default
+//! [`model::kl::DEFAULT_CHAMPION_BETA`]); one that is not a finite number of at least 0 is refused before training.
+//!
 //! Tiny random Qwen3 on the CPU; two records, supervising 1 and 5 positions, the second one rehearsal.
 
 use std::path::Path;
@@ -86,8 +89,13 @@ type Grads = Vec<(String, Vec<f32>)>;
 /// One optimiser step's gradient over both records (two micro-steps of one record each), the held-out loss of every
 /// validation record, and what the objective reports for the step.
 fn step(dir: &Path) -> (Grads, f32, Vec<(&'static str, f32)>) {
+    step_at(dir, model::kl::DEFAULT_CHAMPION_BETA)
+}
+
+/// [`step`] of a run whose KL-to-champion term weighs `beta` (`FitOpts::champion_beta`).
+fn step_at(dir: &Path, beta: f32) -> (Grads, f32, Vec<(&'static str, f32)>) {
     let mut model = fresh();
-    let opts = model::FitOpts { batch_size: 1, block_size: BLOCK, grad_accum: 2, ..Default::default() };
+    let opts = model::FitOpts { batch_size: 1, block_size: BLOCK, grad_accum: 2, champion_beta: beta, ..Default::default() };
     let (train, val, bcfg, _, itos) = model::load_dataset_with_itos(dir, &opts).unwrap();
     let mut objective = model::causal_lm::<Qwen>(train, val, bcfg, itos);
     objective.prepare(&mut model).unwrap();
@@ -140,7 +148,7 @@ fn a_rehearsal_token_below_the_champion_trains_as_cross_entropy_weighted_by_the_
     let champion: Vec<f32> = policy.iter().map(|lp| lp / 2.0).collect();
     let rehearsal = rehearsing("below", &champion);
     let weighted = dataset("kl-weights", None);
-    let weights: Vec<f32> = policy.iter().zip(&champion).map(|(&lp, &c)| model::kl::champion_term(lp, c, model::kl::CHAMPION_BETA).weight as f32).collect();
+    let weights: Vec<f32> = policy.iter().zip(&champion).map(|(&lp, &c)| model::kl::champion_term(lp, c, model::kl::DEFAULT_CHAMPION_BETA).weight as f32).collect();
     assert!(weights.iter().all(|&w| w > 0.0), "a policy below the champion is pulled up: {weights:?}");
     for name in ["train", "val"] {
         data::loader::write_split_weights(weighted.path(), name, Some(&second_record_stream(&weights, 1.0))).unwrap();
@@ -149,7 +157,7 @@ fn a_rehearsal_token_below_the_champion_trains_as_cross_entropy_weighted_by_the_
     let (got, _, reported) = step(rehearsal.path());
     assert!(worst(&got, &want) < 1e-5, "the step is {:e} (relative) off cross-entropy weighted by the term's weights", worst(&got, &want));
     // Two micro-batches over a mean of three supervised positions; only the second carries the term.
-    let terms: f64 = policy.iter().zip(&champion).map(|(&lp, &c)| model::kl::champion_term(lp, c, model::kl::CHAMPION_BETA).loss).sum();
+    let terms: f64 = policy.iter().zip(&champion).map(|(&lp, &c)| model::kl::champion_term(lp, c, model::kl::DEFAULT_CHAMPION_BETA).loss).sum();
     let kl = reported.iter().find(|(name, _)| *name == "champion_kl").expect("the term is reported").1;
     assert!((f64::from(kl) - terms / 3.0 / 2.0).abs() < 1e-5, "champion_kl {kl} vs {}", terms / 6.0);
 }
@@ -165,5 +173,30 @@ fn a_champion_file_that_does_not_fit_its_split_is_refused() {
         data::loader::write_split_champion(dir.path(), "train", Some(&champion)).unwrap();
         let err = model::load_dataset_with_itos(dir.path(), &opts).err().expect("refused");
         assert!(err.to_string().contains(why), "{why}: {err}");
+    }
+}
+
+#[brain_testutil::test]
+fn the_terms_weight_is_the_runs_champion_beta() {
+    let policy = policy_logprobs();
+    let champion: Vec<f32> = policy.iter().map(|lp| lp / 2.0).collect();
+    let rehearsal = rehearsing("beta", &champion);
+    let beta = 0.25;
+    let weighted = dataset("beta-weights", None);
+    let weights: Vec<f32> = policy.iter().zip(&champion).map(|(&lp, &c)| model::kl::champion_term(lp, c, beta).weight as f32).collect();
+    for name in ["train", "val"] {
+        data::loader::write_split_weights(weighted.path(), name, Some(&second_record_stream(&weights, 1.0))).unwrap();
+    }
+    let (want, _, _) = step(weighted.path());
+    let (got, _, reported) = step_at(rehearsal.path(), beta);
+    assert!(worst(&got, &want) < 1e-5, "the step is {:e} (relative) off cross-entropy weighted by the term's weights at beta {beta}", worst(&got, &want));
+    let terms: f64 = policy.iter().zip(&champion).map(|(&lp, &c)| model::kl::champion_term(lp, c, beta).loss).sum();
+    let kl = reported.iter().find(|(name, _)| *name == "champion_kl").expect("the term is reported").1;
+    assert!((f64::from(kl) - terms / 6.0).abs() < 1e-5, "champion_kl {kl} vs {}", terms / 6.0);
+
+    for bad in [-0.5, f32::NAN, f32::INFINITY] {
+        let opts = model::FitOpts { batch_size: 1, block_size: BLOCK, champion_beta: bad, ..Default::default() };
+        let err = model::load_dataset_with_itos(rehearsal.path(), &opts).err().unwrap_or_else(|| panic!("beta {bad} refused"));
+        assert!(err.to_string().contains("champion_beta"), "{bad}: {err}");
     }
 }

@@ -328,8 +328,9 @@ trains, as the template renders it after its prompt (its end-of-turn marker and 
 included; the `score` action of the champion gives them, and the served training API's `render` shows the tokens).
 Those tokens train by the KL-to-champion term `beta * (e^u - u - 1)`, `u` the policy's log-probability less the
 champion's, instead of cross-entropy: zero where the two agree, and in expectation over the champion's tokens
-`beta * KL(champion || policy)`, at `beta` 1; the same term trains the rehearsal answers of a policy-gradient run's
-imitation records. Each step reports `champion_kl`. A record with such an answer
+`beta * KL(champion || policy)`. `beta` is the run's `champion_beta` (`ChatFineTune::champion_beta`,
+`ChatFullFineTune::champion_beta`, `brain finetune --champion-beta`; default 1), and the same term trains the rehearsal
+answers of a policy-gradient run's imitation records. Each step reports `champion_kl`. A record with such an answer
 is trained answer by answer as asked (or packed). Refused by rule `champion_logprobs`, naming the field: on a message
 that is not a supervised assistant answer, on a rollout record, beside `loss_weight` or `loss_spans`, a value above 0,
 or not one value per token the answer trains.
