@@ -127,7 +127,13 @@ Scope: What a caller (an orchestrator, an examination service, an agent runtime)
   request paid before. The served rate (4.2/s one at a time in B-1, about 240 ms a request, so about 45 ms outside the
   forward) is not re-measured: it needs a release `brain serve` run (the B-1 client). Still open: a 64-row forward of
   a 0.6B fp32 model at 52 ms is about five times its weight-read time; profile it (`nsys`) and the per-request
-  serving overhead before a remote embedder is chosen for bulk ingestion.
+  serving overhead before a remote embedder is chosen for bulk ingestion. Not re-measured yet: at the next attempt
+  (release build of c8227389f) both cards were held by other workloads (gpu0 21.6 GiB at 100 %, gpu1 at 98 %), so
+  no server was left running and no profile taken. To run when gpu0 is idle: `brain --device gpu0 --backend cuda
+  serve --openai PORT`, then 64 single-passage `/v1/embeddings` requests in sequence after one warm-up pass (each
+  length key built), each request bounded, then 16 and 64 per request; and `nsys profile` of
+  `make test/one P=brain-qwen3 T=it ARGS="embed_cost --ignored --device gpu0 --backend cuda"` for the forward. The
+  local-vs-remote decision for embeddings stands as written above until then.
 
 ## Open
 
