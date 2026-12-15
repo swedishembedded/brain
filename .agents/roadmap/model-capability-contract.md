@@ -50,7 +50,10 @@ Scope: What a caller (an orchestrator, an examination service, an agent runtime)
   `/v1/embeddings` usage is the model's measured count only (no estimate).
 - **Structured output (BRAIN-003) and exact forced tool calls (BRAIN-004).** `data::json_constraint` compiles a
   `response_format` (bounded JSON Schema subset) or a framed call to a byte-level matcher; the shared scheduler masks
-  each constrained sequence's row on the host (`Scheduler::submit_constrained`). Declared by the residents that serve
+  each constrained sequence's row on the host (`Scheduler::submit_constrained`). A bare `json_object`/`json_schema`
+  answer opens with its value's first byte (no leading whitespace, nothing after the value), and whitespace between
+  tokens is a run of at most `MAX_WS_RUN` (8) bytes per gap; an answer after a think block or a marker may still put
+  such a run before its value (`json_constraint::tests::whitespace_and_numbers_are_bounded`, and the mask test). Declared by the residents that serve
   through `llmserve`'s scheduler loop on decoders that read rows back (Qwen3, Qwen3.8 fp32 and released GGUF,
   Qwen3.5/3.6 MoE, Qwen4, Ouro, Huginn, EdgeRock, Ripple, Inkling 2), so `structured_output` is true for them only.
   A typed-message reply (Inkling 2) is held to one text message holding the answer, a forced call to one tool-call
@@ -86,7 +89,7 @@ Scope: What a caller (an orchestrator, an examination service, an agent runtime)
     per token (median of three runs, `brain.resources.decode_ms` over completion tokens). A constrained row costs
     2.6 ms more per step, of which the host mask is 0.2-0.5 ms (above), so the full-row readback is about 2 ms, 7 %
     of a step: the device-side mask stays unbuilt. Every constrained answer parsed; one opened with six whitespace
-    tokens before `{` (the matcher accepts JSON's leading whitespace).
+    tokens before `{`, which the matcher no longer allows (below).
   - Qwen/Qwen3-Embedding-0.6B, 64 Swedish passages (3398 tokens), warm: one passage per request in sequence 4.2
     passages/s (about 240 ms a request); 16 per request 28.3/s; 64 in one request 27.3/s; 64 single-passage
     requests at once 31.8/s (about 1700 tokens/s). The first request of a length key builds that key's batch

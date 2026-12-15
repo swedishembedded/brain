@@ -21,7 +21,9 @@
 //!   may be left out. An object without `properties`, and every value of a `json_object` answer, is any JSON (nesting
 //!   bounded).
 //! - Numbers are bounded in digits ([`MAX_INT_DIGITS`], [`MAX_FRAC_DIGITS`], [`MAX_EXP_DIGITS`]) and whitespace between
-//!   tokens in run length ([`MAX_WS_RUN`]), so a model cannot stall in either.
+//!   tokens in run length ([`MAX_WS_RUN`]), so a model cannot stall in either. A bare answer (a `response_format`
+//!   answer that is not framed) opens with its value's first byte and ends with its last: no whitespace before or
+//!   after it. A framed or enclosed answer may still put a bounded run between its marker and its value.
 //! - [`ConstraintVocab`] is a tokenizer's vocabulary as a byte trie, built once; [`Constraint`] walks it with the
 //!   matcher to find the tokens that keep the answer valid. Inside a string, where nearly every token continues, the
 //!   vocabulary is instead classified once per string state (stays inside, needing so much room below `maxLength`;
@@ -549,7 +551,10 @@ impl Matcher {
         let g = self.grammar.clone();
         match frame {
             Frm::Value(node) => {
-                if self.ws(b, ws) {
+                // The answer itself starts at its first byte: whitespace before a value is structural only inside a
+                // container or after a framed element, never ahead of a bare answer.
+                let bare_answer = node == g.root && self.stack.is_empty();
+                if !bare_answer && self.ws(b, ws) {
                     return Fed::Took(vec![frame]);
                 }
                 let started = match &g.nodes[node] {
@@ -1284,6 +1289,12 @@ mod tests {
         let g = grammar(json!({"type": "json_object"}));
         assert!(reads(&g, &format!("{{{}}}", " ".repeat(MAX_WS_RUN as usize))));
         assert!(!reads(&g, &format!("{{{}}}", " ".repeat(MAX_WS_RUN as usize + 1))));
+        assert!(reads(&g, &format!("{{\"a\":{ws}[1,{ws}2]{ws}}}", ws = "\n ".repeat(MAX_WS_RUN as usize / 2))), "every gap has its own run");
+        for lead in [" {}", "\n{}", "\t{}"] {
+            assert!(!reads(&g, lead), "whitespace before the answer: {lead:?}");
+        }
+        assert!(!reads(&schema(json!({"type": "integer"})), " 1"), "a scalar answer starts at once too");
+        assert!(!reads(&g, "{} "), "nothing after the answer");
         let n = schema(json!({"type": "number"}));
         assert!(reads(&n, &"9".repeat(MAX_INT_DIGITS as usize)));
         assert!(!reads(&n, &"9".repeat(MAX_INT_DIGITS as usize + 1)));
@@ -1343,7 +1354,7 @@ mod tests {
     fn the_mask_offers_exactly_the_tokens_that_keep_the_answer_valid() {
         let mut c = toy(schema(json!({"type": "object", "properties": {"a": {"type": "boolean"}}, "required": ["a"]})));
         let first = allowed_ids(&mut c);
-        assert_eq!(first, [b' ' as u32, b'{' as u32, 200], "whitespace, the brace, or the brace with the key's quote");
+        assert_eq!(first, [b'{' as u32, 200], "the brace, or the brace with the key's quote: never whitespace first");
         for t in [200, b'a' as u32, 201] {
             c.accept(t);
         }
@@ -1354,6 +1365,16 @@ mod tests {
         c.accept(b'}' as u32);
         assert!(c.complete());
         assert_eq!(allowed_ids(&mut c), [STOP], "only the stop token once whole");
+
+        let mut c = toy(grammar(json!({"type": "json_object"})));
+        c.accept(b'{' as u32);
+        for _ in 0..MAX_WS_RUN {
+            assert!(allowed_ids(&mut c).contains(&(b' ' as u32)), "whitespace inside the run bound");
+            c.accept(b' ' as u32);
+        }
+        let past_run = allowed_ids(&mut c);
+        assert!(past_run.contains(&(b'}' as u32)) && past_run.contains(&(b'"' as u32)), "{past_run:?}");
+        assert!(!past_run.iter().any(|&t| toy_bytes(t).is_some_and(|b| is_ws(b[0]))), "past the run, no whitespace: {past_run:?}");
 
         let framed = Grammar::framed(vec![Frame::Special(SPECIAL), Frame::Bytes(b"{\"x\": ".to_vec()), Frame::Schema(json!({"enum": [1, 2]}), "x".into()), Frame::Bytes(b"}".to_vec()), Frame::Special(SPECIAL)]).unwrap().into_shared();
         let mut c = toy(framed);
