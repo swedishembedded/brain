@@ -13,6 +13,17 @@ chat record's per-message `loss_weight` reaches every supervised token as
 `<split>.weight.bin`. RS-B4, a verifier scoring call, is covered by the
 `score` action (generic-learning GL-R2).
 
+RS-B1, evaluation arithmetic for small exams, is built in `promote::stats` (beside the sign test it extends; the
+`stats` crate is the serving snapshot and depends on the residency layer): `pass_at_k` (unbiased, from n samples),
+`wilson_interval`, `exact_interval` (Clopper-Pearson), `clustered_interval` (pooled rate, cluster-robust error with
+C / (C - 1), at least two families), `sign_test_critical` and `sign_test_power`. Golden tests: 20 discordant pairs
+need 15 wins at one-sided 0.05; N=60, discordance 0.4, win share 0.75 gives power 0.758; pass@k equals the closed
+form at k=1 and k=n. Coverage is computed exactly over every outcome at 91 true rates (0.05 to 0.95) rather than
+simulated: Wilson's mean coverage is within two points of nominal at n=10, 30, 100 (95.6, 95.1, 95.0 %); the exact
+interval is held to its own guarantee, never below nominal (minimum 96.2 %), because its mean coverage is 98.3 % at
+n=10 and 97.2 % at n=30, so "within two points of nominal" in the original acceptance cannot hold for a
+conservative interval.
+
 ## Not started (outside this release)
 
 - RS-B3 (M) Per-token loss weights and masks for trajectories whose early
@@ -32,16 +43,6 @@ chat record's per-message `loss_weight` reaches every supervised token as
   weights; a weight scales its share) and
   `crates/data/tests/it/chat_supervised_observations.rs`. Still open: spans
   inside a message and compacted-prefix trajectories.
-- RS-B1 (S) Evaluation arithmetic for small exams in the `stats` crate. - The
-  unbiased pass@k estimator from n samples, exact (Clopper-Pearson) and Wilson
-  intervals for a proportion, a family-clustered interval, and a paired exact
-  sign test power function (probability of rejection given N tasks, discordant
-  fraction, win share). - Callers pass pairs and counts; the crate holds no
-  task vocabulary. - Acceptance: golden tests with hand-computed values (n=20
-  discordant needs 15 wins at one-sided 0.05; N=60, discordance 0.4, win share
-  0.75 gives power 0.76 within 0.01); the estimator equals the closed form for
-  n=k and for k=1; interval coverage simulation at n=10, 30, 100 within 2
-  points of nominal for Wilson and exact. `make test`.
 - RS-B2 (S) LoRA defaults audit and a rank/target report. - Confirm which
   linears each LoRA-capable family adapts (attention and MLP projections) and
   print them in the adapter card; add a `finetune` check that refuses
