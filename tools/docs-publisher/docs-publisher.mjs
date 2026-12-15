@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
-// docs-publisher 1.0.2 - single-file bundle; third-party notices at the end of this file
+// docs-publisher 1.2.0 - single-file bundle; third-party notices at the end of this file
 // Swedish Embedded AB implements documentation pipelines that keep published docs provably identical to
 // the repository they describe for its clients. If your team needs expertise in documentation engineering
 // then you can procure our services by sending an email to info@swedishembedded.com.
@@ -27501,7 +27501,7 @@ var encodeSegment = (s) => encodeURIComponent(s).replace(/\(/g, "%28").replace(/
 var encodePath = (p) => p.split("/").map(encodeSegment).join("/");
 function createLinkRewriter(ctx) {
   const assets = /* @__PURE__ */ new Map();
-  const repository = ctx.repository.replace(/\/+$/, "").replace(/\.git$/, "");
+  const repository = ctx.repository?.replace(/\/+$/, "").replace(/\.git$/, "");
   const classify = (rel) => {
     let real;
     try {
@@ -27640,6 +27640,12 @@ function createLinkRewriter(ctx) {
       );
       return void 0;
     }
+    if (!repository) {
+      fail(
+        `link "${url}": ${normalized} is not published and the project has no repository to link it to`
+      );
+      return void 0;
+    }
     const type = info.kind === "dir" ? "tree" : "blob";
     const repoPath = normalized === "." ? ctx.prefix.replace(/\/$/, "") : ctx.prefix + normalized;
     return `${repository}/${type}/${encodePath(ctx.ref)}/${encodePath(repoPath)}${fragmentSuffix}`.replace(
@@ -27716,6 +27722,7 @@ var publication_v1_default = {
           source: { type: "string", minLength: 1 },
           title: { type: "string", minLength: 1 },
           description: { type: "string" },
+          capability: { type: "string", pattern: "^[a-z0-9]+(-[a-z0-9]+)*$" },
           headings: {
             type: "array",
             items: {
@@ -27780,6 +27787,277 @@ var publication_v1_default = {
           properties: {
             title: { type: "string", minLength: 1 },
             children: { type: "array", items: { $ref: "#/definitions/navNode" } }
+          }
+        }
+      ]
+    }
+  }
+};
+
+// schemas/publication.v2.json
+var publication_v2_default = {
+  $schema: "http://json-schema.org/draft-07/schema#",
+  $id: "https://swedishembedded.com/schemas/docs/publication.v2.json",
+  title: "docs-publisher publication manifest (manifest.json), schema 2",
+  type: "object",
+  additionalProperties: false,
+  required: [
+    "schema",
+    "publisher",
+    "project",
+    "source",
+    "navigation",
+    "pages",
+    "assets",
+    "redirects"
+  ],
+  properties: {
+    schema: {
+      const: 2
+    },
+    publisher: {
+      type: "object",
+      additionalProperties: false,
+      required: ["name", "version", "sha256"],
+      properties: {
+        name: {
+          const: "docs-publisher"
+        },
+        version: {
+          type: "string",
+          pattern: "^\\d+\\.\\d+\\.\\d+$"
+        },
+        sha256: {
+          $ref: "#/definitions/hex"
+        }
+      }
+    },
+    project: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id", "title", "description"],
+      dependencies: {
+        repository: ["branch"],
+        branch: ["repository"]
+      },
+      properties: {
+        id: {
+          type: "string",
+          pattern: "^[a-z][a-z0-9-]*$"
+        },
+        title: {
+          type: "string",
+          minLength: 1
+        },
+        description: {
+          type: "string",
+          minLength: 1
+        },
+        repository: {
+          type: "string",
+          pattern: "^https://"
+        },
+        branch: {
+          type: "string",
+          minLength: 1
+        }
+      }
+    },
+    source: {
+      type: "object",
+      additionalProperties: false,
+      required: ["commit", "dirty", "fingerprint"],
+      properties: {
+        commit: {
+          anyOf: [
+            {
+              type: "null"
+            },
+            {
+              type: "string",
+              pattern: "^[0-9a-f]{40}$"
+            }
+          ]
+        },
+        dirty: {
+          type: "boolean"
+        },
+        fingerprint: {
+          type: "string",
+          pattern: "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    navigation: {
+      type: "array",
+      items: {
+        $ref: "#/definitions/navNode"
+      }
+    },
+    pages: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "route",
+          "file",
+          "source",
+          "title",
+          "description",
+          "headings",
+          "lastModified",
+          "sha256"
+        ],
+        properties: {
+          route: {
+            type: "string",
+            pattern: "^([A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*)?$"
+          },
+          file: {
+            $ref: "#/definitions/pageFile"
+          },
+          source: {
+            type: "string",
+            minLength: 1
+          },
+          title: {
+            type: "string",
+            minLength: 1
+          },
+          description: {
+            type: "string"
+          },
+          capability: {
+            type: "string",
+            pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
+          },
+          headings: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              required: ["depth", "text", "id"],
+              properties: {
+                depth: {
+                  type: "integer",
+                  minimum: 1,
+                  maximum: 6
+                },
+                text: {
+                  type: "string"
+                },
+                id: {
+                  type: "string",
+                  minLength: 1
+                }
+              }
+            }
+          },
+          lastModified: {
+            anyOf: [
+              {
+                type: "null"
+              },
+              {
+                type: "string",
+                pattern: "^\\d{4}-\\d{2}-\\d{2}$"
+              }
+            ]
+          },
+          sha256: {
+            $ref: "#/definitions/hex"
+          }
+        }
+      }
+    },
+    assets: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["file", "source", "bytes", "mediaType", "sha256"],
+        properties: {
+          file: {
+            type: "string",
+            pattern: "^assets/."
+          },
+          source: {
+            type: "string",
+            minLength: 1
+          },
+          bytes: {
+            type: "integer",
+            minimum: 0
+          },
+          mediaType: {
+            type: "string",
+            minLength: 1
+          },
+          sha256: {
+            $ref: "#/definitions/hex"
+          }
+        }
+      }
+    },
+    redirects: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["from", "to"],
+        properties: {
+          from: {
+            type: "string",
+            minLength: 1
+          },
+          to: {
+            type: "string"
+          }
+        }
+      }
+    }
+  },
+  definitions: {
+    hex: {
+      type: "string",
+      pattern: "^[0-9a-f]{64}$"
+    },
+    pageFile: {
+      type: "string",
+      pattern: "^(?!assets/)[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\\.md$"
+    },
+    navNode: {
+      oneOf: [
+        {
+          type: "object",
+          additionalProperties: false,
+          required: ["title", "route"],
+          properties: {
+            title: {
+              type: "string",
+              minLength: 1
+            },
+            route: {
+              type: "string"
+            }
+          }
+        },
+        {
+          type: "object",
+          additionalProperties: false,
+          required: ["title", "children"],
+          properties: {
+            title: {
+              type: "string",
+              minLength: 1
+            },
+            children: {
+              type: "array",
+              items: {
+                $ref: "#/definitions/navNode"
+              }
+            }
           }
         }
       ]
@@ -27855,10 +28133,166 @@ var source_manifest_v1_default = {
   }
 };
 
+// schemas/source-manifest.v2.json
+var source_manifest_v2_default = {
+  $schema: "http://json-schema.org/draft-07/schema#",
+  $id: "https://swedishembedded.com/schemas/docs/source-manifest.v2.json",
+  title: "docs-publisher source manifest (docs/manifest.yaml), schema 2",
+  type: "object",
+  additionalProperties: false,
+  required: [
+    "schema",
+    "project",
+    "title",
+    "description",
+    "home",
+    "navigation"
+  ],
+  dependencies: {
+    repository: ["branch"],
+    branch: ["repository"]
+  },
+  properties: {
+    schema: {
+      const: 2
+    },
+    project: {
+      type: "string",
+      pattern: "^[a-z][a-z0-9-]*$",
+      maxLength: 40
+    },
+    title: {
+      type: "string",
+      minLength: 1,
+      maxLength: 120
+    },
+    description: {
+      type: "string",
+      minLength: 1,
+      maxLength: 400
+    },
+    repository: {
+      type: "string",
+      pattern: "^https://[^\\s/]+/[^\\s]+$"
+    },
+    branch: {
+      type: "string",
+      pattern: "^[A-Za-z0-9._/-]+$"
+    },
+    home: {
+      type: "string",
+      pattern: "^[^\\s].*\\.md$"
+    },
+    navigation: {
+      type: "array",
+      items: {
+        $ref: "#/definitions/navItem"
+      }
+    },
+    redirects: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["from", "to"],
+        properties: {
+          from: {
+            $ref: "#/definitions/route"
+          },
+          to: {
+            type: "string",
+            pattern: "^([A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*)?$"
+          }
+        }
+      }
+    },
+    exclude: {
+      type: "array",
+      items: {
+        type: "string",
+        minLength: 1
+      }
+    },
+    limits: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        max_asset_bytes: {
+          type: "integer",
+          minimum: 1,
+          maximum: 52428800
+        }
+      }
+    }
+  },
+  definitions: {
+    route: {
+      type: "string",
+      pattern: "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$"
+    },
+    navItem: {
+      oneOf: [
+        {
+          type: "string",
+          minLength: 1
+        },
+        {
+          type: "object",
+          additionalProperties: false,
+          required: ["source"],
+          properties: {
+            source: {
+              type: "string",
+              minLength: 1
+            },
+            path: {
+              type: "string",
+              minLength: 1
+            },
+            title: {
+              type: "string",
+              minLength: 1
+            },
+            description: {
+              type: "string",
+              minLength: 1
+            }
+          }
+        },
+        {
+          type: "object",
+          additionalProperties: false,
+          required: ["title", "pages"],
+          properties: {
+            title: {
+              type: "string",
+              minLength: 1
+            },
+            pages: {
+              type: "array",
+              items: {
+                $ref: "#/definitions/navItem"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+};
+
 // src/schemas.mjs
 var ajv = new import_ajv.default({ allErrors: true, strict: true });
-var validateSourceManifest = ajv.compile(source_manifest_v1_default);
-var validatePublication = ajv.compile(publication_v1_default);
+var SCHEMA_VERSIONS = [1, 2];
+var byDeclaredSchema = (byVersion) => (data) => byVersion[data?.schema] ?? byVersion[Math.max(...SCHEMA_VERSIONS)];
+var sourceManifestValidator = byDeclaredSchema({
+  1: ajv.compile(source_manifest_v1_default),
+  2: ajv.compile(source_manifest_v2_default)
+});
+var publicationValidator = byDeclaredSchema({
+  1: ajv.compile(publication_v1_default),
+  2: ajv.compile(publication_v2_default)
+});
 function describeErrors(errors) {
   const toPath = (p) => p.split("/").slice(1).map(
     (s) => /^\d+$/.test(s) ? Number(s) : s.replace(/~1/g, "/").replace(/~0/g, "~")
@@ -27931,6 +28365,7 @@ function loadSourceManifest(root2, manifestRel) {
     });
   problems.throwIfAny();
   const data = doc.toJS();
+  const validateSourceManifest = sourceManifestValidator(data);
   if (!validateSourceManifest(data)) {
     for (const { path: p, message } of describeErrors(
       validateSourceManifest.errors ?? []
@@ -28132,6 +28567,7 @@ function verifyPublication(dir, options2 = {}) {
       `manifest.json: ${missing ? "not found" : "is not valid JSON"} in ${dir}`
     ]);
   }
+  const validatePublication = publicationValidator(manifest);
   if (!validatePublication(manifest)) {
     for (const e of validatePublication.errors ?? [])
       problems.add(`manifest.json${e.instancePath}: ${e.message}`);
@@ -28213,10 +28649,11 @@ function verifyPublication(dir, options2 = {}) {
 }
 
 // src/version.mjs
-var VERSION = "1.0.2";
+var VERSION = "1.2.0";
 
 // src/build.mjs
 var MAX_PAGE_BYTES = 2 * 1024 * 1024;
+var CAPABILITY_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 var text5 = (v) => typeof v === "string" && v.trim() ? v.trim() : void 0;
 function buildPublication(options2) {
   const rootReal = fs6.realpathSync(options2.root);
@@ -28310,6 +28747,11 @@ function compose(rootReal, manifestRel, staging) {
         { file: spec.source, line: 1 }
       );
     const description = text5(fm.description) ?? spec.description ?? shorten(parsed.firstParagraph);
+    if (fm.capability !== void 0 && !(typeof fm.capability === "string" && CAPABILITY_ID.test(fm.capability)))
+      problems.add(
+        'frontmatter "capability" must be a lowercase-hyphen id, such as find-customers',
+        { file: spec.source, line: 1 }
+      );
     const edits = [];
     for (const ref of parsed.refs) {
       const replacement = rewriter.rewrite(pages.get(spec.source), ref);
@@ -28318,7 +28760,12 @@ function compose(rootReal, manifestRel, staging) {
       }
     }
     const body = splice2(parsed.text, edits).slice(parsed.bodyStart);
-    rendered.set(spec.source, { title: title ?? "", description, body });
+    rendered.set(spec.source, {
+      title: title ?? "",
+      description,
+      ...typeof fm.capability === "string" && { capability: fm.capability },
+      body
+    });
   }
   problems.throwIfAny();
   fs6.mkdirSync(staging, { recursive: true });
@@ -28344,6 +28791,7 @@ function compose(rootReal, manifestRel, staging) {
       source: spec.source,
       title: info.title,
       description: info.description,
+      ...info.capability !== void 0 && { capability: info.capability },
       headings: parsed.headings,
       lastModified: git2.lastModified(spec.source),
       sha256: sha256(content3)
@@ -28373,7 +28821,7 @@ function compose(rootReal, manifestRel, staging) {
     route: n.page.route
   } : { title: n.title, children: (n.children ?? []).map(navNode) };
   const publication = {
-    schema: 1,
+    schema: project.schema,
     publisher: {
       name: "docs-publisher",
       version: VERSION,
@@ -28383,8 +28831,10 @@ function compose(rootReal, manifestRel, staging) {
       id: project.project,
       title: project.title,
       description: project.description,
-      repository: project.repository,
-      branch: project.branch
+      ...project.repository !== void 0 && {
+        repository: project.repository,
+        branch: project.branch
+      }
     },
     source: {
       commit: git2.commit,
