@@ -27,6 +27,7 @@ mod imageset_captions_yaml;
 mod imageset_pairs;
 mod inkling2_chat_render;
 mod inkling2_tokenizer_parity;
+mod json_constraint_cost;
 mod llama_bpe_parity;
 mod packed_rows;
 mod t5xxl_precompiled_parity;
