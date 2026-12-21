@@ -6,7 +6,7 @@
 # docs/contributing/index.md. The macOS targets are the ones ci.yml and
 # release.yml cross-build.
 [toolchain]
-channel = "1.100.0"
+channel = "1.100.1"
 profile = "minimal"
 components = ["clippy", "rustfmt"]
 targets = ["x86_64-apple-darwin", "aarch64-apple-darwin"]
