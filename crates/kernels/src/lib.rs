@@ -750,6 +750,8 @@ pub const GRID_SAMPLE: &str = include_str!("../wgsl/grid_sample.wgsl");
 pub const GRID_SAMPLE_DGRID: &str = include_str!("../wgsl/grid_sample_dgrid.wgsl");
 /// `wgsl/grid_sample_dx.wgsl`
 pub const GRID_SAMPLE_DX: &str = include_str!("../wgsl/grid_sample_dx.wgsl");
+/// `wgsl/hadamard_rows.wgsl`
+pub const HADAMARD_ROWS: &str = include_str!("../wgsl/hadamard_rows.wgsl");
 /// `wgsl/hardsigmoid.wgsl`
 pub const HARDSIGMOID: &str = include_str!("../wgsl/hardsigmoid.wgsl");
 /// `wgsl/hardsigmoid_bwd.wgsl`
@@ -1903,6 +1905,8 @@ pub const TAU_SCALE_DS: &str = include_str!("../wgsl/tau_scale_ds.wgsl");
 pub const TOPK_EXTRACT_STEP: &str = include_str!("../wgsl/topk_extract_step.wgsl");
 /// `wgsl/topk_mask.wgsl`
 pub const TOPK_MASK: &str = include_str!("../wgsl/topk_mask.wgsl");
+/// `wgsl/train_qdq_fp8_mxfp4_nvfp4.wgsl`
+pub const TRAIN_QDQ_FP8_MXFP4_NVFP4: &str = include_str!("../wgsl/train_qdq_fp8_mxfp4_nvfp4.wgsl");
 /// `wgsl/u8_nlc_nchw.wgsl`
 pub const U8_NLC_NCHW: &str = include_str!("../wgsl/u8_nlc_nchw.wgsl");
 /// `wgsl/unpack_bf16.wgsl`
@@ -2306,6 +2310,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("grid_sample", GRID_SAMPLE),
     ("grid_sample_dgrid", GRID_SAMPLE_DGRID),
     ("grid_sample_dx", GRID_SAMPLE_DX),
+    ("hadamard_rows", HADAMARD_ROWS),
     ("hardsigmoid", HARDSIGMOID),
     ("hardsigmoid_bwd", HARDSIGMOID_BWD),
     ("hardswish", HARDSWISH),
@@ -2833,6 +2838,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("tau_scale_ds", TAU_SCALE_DS),
     ("topk_extract_step", TOPK_EXTRACT_STEP),
     ("topk_mask", TOPK_MASK),
+    ("train_qdq_fp8_mxfp4_nvfp4", TRAIN_QDQ_FP8_MXFP4_NVFP4),
     ("u8_nlc_nchw", U8_NLC_NCHW),
     ("unpack_bf16", UNPACK_BF16),
     ("unpack_bf16_at", UNPACK_BF16_AT),

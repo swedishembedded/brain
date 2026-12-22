@@ -17,6 +17,20 @@ support matrix; `DataParallel`, ZeRO `Sharding`, `jobfault`, loopback and in-pro
 `modelcost`, `model::score::score_bytes`; `model::eigen`, `hostmath::thin_qr_q`; `act_quant`, FP8 storage
 tiers; GDN chunk forward/backward with an f64 oracle; `model::{mhc, gated_residual, depth_attn, looped}`.
 
+PT-B21 low-precision training numerics, CPU reference (done 2026-12-22): `model::hostmath::lowp` (FP8 E4M3 and
+E5M2 and MXFP4 with an exact power-of-two scale per 32 that never clips, NVFP4 with a rounded-up E4M3 scale per 16
+and a power-of-two scale per row; nearest-even or stochastic rounding keyed by seed and element; deterministic and
+randomized blockwise Walsh-Hadamard rotation) and its kernels `train_qdq_fp8_mxfp4_nvfp4.wgsl` and
+`hadamard_rows.wgsl` (bit-identical on the CPU backend, row and column views); `model::lowprec::GemmPrecision`
+applies them to the forward, dgrad and wgrad products of a linear independently (stochastic rounding on the gradient
+operand, Hadamard along the contraction axis on both), `LowPrecisionPolicy` per layer, carried by
+`TrainPrecision::gemm` (`gemm=fwd:e4m3/dgrad:e5m2+sr/wgrad:nvfp4+sr+rht16`, `gemm@<name>=off`); every report says
+"emulated". Tests: `model/tests/it/lowprec.rs` (grids decoded from bit layouts, rounding-step bounds, stochastic
+rounding unbiased over 16384 seeds with a stated Hoeffding bound, Hadamard orthonormality, kernel parity, per-pass
+axis and Frobenius error bounds, a two-layer network trained with emulated FP8 and NVFP4 recipes against f32);
+finding #656. Open: no trainer runs `gemm` yet (every `TrainPrecisionSupport::check` refuses it by model name); the
+device path is the two kernels in front of `Ops::matmul`/`matmul_dx`/`matmul_dw`, listed below as PT-B21b.
+
 PT-B22 ReWY (done 2026-12-22): `model::gdn::gdn_chunk_bwd_with(GdnWyBackward::ReWy, ..)` takes the local WY backward
 through the triangular residual system `(I - attn0) R = Vb - Kbd S` of arXiv 2611.01940 (paper read 2026-12-22):
 `P = T^T d_v_new` (which is `d_v_beta`), `d_attn0 = P v_new^T`, `d_k_beta_decay = -P state_in^T`, replacing the
@@ -116,10 +130,10 @@ WP-07 architecture (B-016..B-020)
   through `Objective::metrics`.
 
 WP-08 precision (B-021..B-024)
-- PT-B21 Low-precision training numerics on the CPU reference: FP8 E4M3/E5M2, MXFP4, NVFP4 block-scaled
-  quantize-dequantize in the training GEMM operands and gradients, stochastic rounding with unbiasedness
-  tests, deterministic and randomized Hadamard transforms, per-layer precision policy; reported as
-  emulated, never as native.
+- PT-B21b Emulated low-precision GEMMs in a real trainer: `Ops::matmul`/`matmul_dx`/`matmul_dw` dispatch
+  `lowprec::qdq_step`/`hadamard_step` on operand scratch when the layer's `GemmPrecision` asks, the policy
+  resolved per linear at build time; one family (qwen3) declares support. Acceptance: a tiny qwen3 full
+  fine-tune under `gemm=` equals the host emulation of its linears and learns what f32 learns.
 
 WP-09 distributed (B-025..B-035, CPU part)
 - PT-B23 Rank-partitioned corpus with exposure guarantees; checkpoint resharding between world sizes

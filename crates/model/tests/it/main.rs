@@ -98,6 +98,7 @@ mod kv_tier;
 mod kv_tier_decode_bench;
 mod layer_streamed_ft;
 mod lora_bank_rows;
+mod lowprec;
 mod lora_fold;
 mod lora_runtime_delta;
 mod lsa_prefill_bench;

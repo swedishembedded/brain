@@ -48,6 +48,11 @@ pub struct TrainPrecision {
     /// the host can spare. `None` keeps it in memory. Only a resident run ([`Self::resident`]) has such a state; any
     /// other run that names a directory is refused by [`Self::resident_config`].
     pub state_dir: Option<std::path::PathBuf>,
+    /// Emulated low-precision GEMM numerics per layer (`gemm=`, `gemm@<name>=`, [`crate::lowprec`]): FP8 or FP4
+    /// quantize-dequantize of the forward, input-gradient and weight-gradient operands. `None`: f32 GEMMs. No trainer
+    /// runs it yet ([`TrainPrecisionSupport::check`] refuses it by model name); its reference is
+    /// [`crate::lowprec::GemmPrecision`]'s host passes.
+    pub gemm: Option<crate::lowprec::LowPrecisionPolicy>,
 }
 
 /// How the per-layer linears of a full fine-tune are held: their encoding and, when the model is larger than the
@@ -67,13 +72,13 @@ pub struct ResidentRequest {
 impl Default for TrainPrecision {
     /// The historical layout: everything fp32, no master, no narrowing.
     fn default() -> Self {
-        TrainPrecision { policy: PrecisionPolicy::uniform(ParamPrecision::FP32), narrow_state: false, resident: None, host_moments: false, activations: None, state_dir: None }
+        TrainPrecision { policy: PrecisionPolicy::uniform(ParamPrecision::FP32), narrow_state: false, resident: None, host_moments: false, activations: None, state_dir: None, gemm: None }
     }
 }
 
 impl TrainPrecision {
     pub fn uniform(p: ParamPrecision) -> TrainPrecision {
-        TrainPrecision { policy: PrecisionPolicy::uniform(p), narrow_state: false, resident: None, host_moments: false, activations: None, state_dir: None }
+        TrainPrecision { policy: PrecisionPolicy::uniform(p), narrow_state: false, resident: None, host_moments: false, activations: None, state_dir: None, gemm: None }
     }
 
     /// Whether the parameter store's optimizer state lives in host memory: asked for (`moments=host`), or a state
@@ -85,7 +90,7 @@ impl TrainPrecision {
 
     /// Whether this is the default (all fp32): a resume file only records a precision that departs from it.
     pub fn is_default(&self) -> bool {
-        self.policy.rules.is_empty() && self.policy.default == ParamPrecision::FP32 && !self.narrow_state && self.resident.is_none() && !self.host_moments && self.activations.is_none() && self.state_dir.is_none()
+        self.policy.rules.is_empty() && self.policy.default == ParamPrecision::FP32 && !self.narrow_state && self.resident.is_none() && !self.host_moments && self.activations.is_none() && self.state_dir.is_none() && self.gemm.is_none()
     }
 
     /// The resident full fine-tune this precision asks for, `None` for a plain one: the encoding and window of the
@@ -142,7 +147,10 @@ impl TrainPrecision {
     /// what the backward keeps of the forward), and for a resident
     /// full fine-tune `weights` (`f32`, `bf16`, `fp8[:block]`, `int8`, `nf4`), `window` (layers resident at once), `clip`
     /// (`two-pass`, `running`), `projected` (the rank of the basis the linears' weight gradients are formed in) and
-    /// `refresh` (optimizer steps between refits of those bases). Unnamed keys keep the fp32 default. The result is uniform over every parameter.
+    /// `refresh` (optimizer steps between refits of those bases). `gemm` sets the emulated low-precision GEMM numerics
+    /// of every linear ([`crate::lowprec::GemmPrecision::parse`], e.g. `gemm=fwd:e4m3/dgrad:e5m2+sr/wgrad:nvfp4+sr+rht16`)
+    /// and `gemm@<name>` those of the linears whose name contains `<name>` (first such key wins, e.g. `gemm@lm_head=off`).
+    /// Unnamed keys keep the fp32 default. The result is uniform over every parameter.
     pub fn parse(spec: &str) -> Result<TrainPrecision, String> {
         let mut p = ParamPrecision::FP32;
         let mut narrow_state = false;
@@ -150,6 +158,7 @@ impl TrainPrecision {
         let mut activations = None;
         let (mut weights, mut window, mut clip_pass) = (None, None, ClipPass::TwoPass);
         let (mut projected, mut refresh) = (None, None);
+        let (mut gemm_default, mut gemm_rules) = (None, Vec::new());
         let count = |key: &str, value: &str| value.parse::<u32>().ok().filter(|&n| n > 0).ok_or_else(|| format!("train precision '{key}': '{value}' is not a count of at least 1"));
         for item in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             let (key, value) = item.split_once('=').ok_or_else(|| format!("train precision '{item}': expected key=value"))?;
@@ -214,7 +223,15 @@ impl TrainPrecision {
                 }
                 "projected" => projected = Some(count(key, value)?),
                 "refresh" => refresh = Some(count(key, value)?),
-                other => return Err(format!("train precision: unknown key '{other}' (state, master, value, grad, sr, narrow, moments, activations, weights, window, clip, projected, refresh)")),
+                "gemm" => gemm_default = Some(crate::lowprec::GemmPrecision::parse(value)?),
+                layer if layer.starts_with("gemm@") => {
+                    let name = &layer["gemm@".len()..];
+                    if name.is_empty() {
+                        return Err("train precision 'gemm@': name the linears the rule covers (gemm@<name>=...)".into());
+                    }
+                    gemm_rules.push((paramstore::precision::Matcher::NameContains(name.to_string()), crate::lowprec::GemmPrecision::parse(value)?));
+                }
+                other => return Err(format!("train precision: unknown key '{other}' (state, master, value, grad, sr, narrow, moments, activations, weights, window, clip, projected, refresh, gemm, gemm@<name>)")),
             }
         }
         if weights.is_none() && (window.is_some() || projected.is_some() || item_named(spec, "clip")) {
@@ -225,7 +242,8 @@ impl TrainPrecision {
         }
         let projection = projected.map(|rank| GradientProjection { rank, refresh_every: refresh.unwrap_or(GradientProjection::DEFAULT_REFRESH_EVERY) });
         let resident = weights.map(|weights| ResidentRequest { weights, window, clip_pass, projection });
-        Ok(TrainPrecision { policy: PrecisionPolicy::uniform(p), narrow_state, resident, host_moments, activations, state_dir: None })
+        let gemm = (gemm_default.is_some() || !gemm_rules.is_empty()).then(|| crate::lowprec::LowPrecisionPolicy { default: gemm_default.unwrap_or_default(), rules: gemm_rules });
+        Ok(TrainPrecision { policy: PrecisionPolicy::uniform(p), narrow_state, resident, host_moments, activations, state_dir: None, gemm })
     }
 
     /// The precision of each of `params` under this policy, checked against what the trainer runs. The device
@@ -328,6 +346,9 @@ pub fn release_device_moments<M: crate::Model>(model: &mut M) {
 pub fn apply_train_precision<M: crate::Model>(model: &mut M, precision: &TrainPrecision, name: &str) -> Result<(), String> {
     if precision.is_default() {
         return Ok(());
+    }
+    if precision.gemm.is_some() {
+        return Err(format!("{name}: emulated low-precision GEMMs ('gemm') are not wired into this trainer; it runs f32 GEMMs"));
     }
     if let Some(policy) = precision.activations {
         model.set_saved_policy(policy).map_err(|e| format!("{name}: {e}"))?;
@@ -595,6 +616,9 @@ impl TrainPrecisionSupport {
     /// `Ok` when `p` asks for nothing this model does not run; otherwise the refusal, naming the model and the key.
     /// Whether a particular parameter can take a choice is the later business of [`TrainPrecision::resolve`].
     pub fn check(&self, p: &TrainPrecision) -> Result<(), String> {
+        if p.gemm.is_some() {
+            return Err(format!("{}: train precision 'gemm' is not supported: its full fine-tune runs f32 GEMMs (the emulated low-precision passes of model::lowprec are not wired into any trainer)", self.model));
+        }
         let state = p.policy.default.state;
         let state_ok = match self.state {
             StateSupport::Fp32 => state == StateFormat::F32,

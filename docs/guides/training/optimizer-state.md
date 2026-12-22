@@ -345,6 +345,17 @@ file. Every trainer
 declares what it supports (`ChatTrainer::TRAIN_PRECISION`) and a request outside
 it is refused by name before anything loads.
 
+The same value names emulated low-precision GEMM numerics per layer:
+`gemm=fwd:e4m3/dgrad:e5m2+sr/wgrad:nvfp4+sr+rht16` quantizes the operands of the
+forward, input-gradient and weight-gradient products (formats `e4m3`, `e5m2`,
+`mxfp4`, `nvfp4`; `+sr` rounds the gradient operand stochastically; `+had<n>` and
+`+rht<n>` rotate both operands by a deterministic or randomized Hadamard
+transform first), and `gemm@<name>=...` overrides it for the linears whose name
+contains `<name>` (`gemm@lm_head=off`). The products stay f32 over decoded
+operands: this is an emulation of FP8/FP4 training numerics, not native
+low-precision arithmetic (`model::lowprec`). No full fine-tune runs it yet, so
+every trainer refuses `gemm` by name.
+
 The optimizer-state part of that value reaches every model through one generic
 path. A model that keeps a `ParamStore` and the fused device `Optim` exposes them
 (`Model::optimizer_state`), and the fit loop applies the run's precision before
