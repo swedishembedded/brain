@@ -152,6 +152,14 @@ pub struct FitOpts {
     /// [`crate::kl`]); [`crate::kl::DEFAULT_CHAMPION_BETA`] by default. A value that is not a finite number of at least
     /// 0 is refused when the dataset is loaded. Part of a run's arithmetic when the dataset rehearses; inert otherwise.
     pub champion_beta: f32,
+    /// The update rule of every trainable tensor and its parameter groups ([`crate::optimizer::OptimizerSpec`]),
+    /// run on the host by [`crate::optimizer::HostOptimizer`]. `None` (the default) is the model's own AdamW step
+    /// with [`Self::adam`] and [`Self::weight_decay`]. Part of a run's identity when set.
+    pub optimizer: Option<crate::optimizer::OptimizerSpec>,
+    /// The learning-rate and weight-decay schedule ([`crate::schedule::Schedule`]), as factors of [`Self::lr`] and
+    /// [`Self::weight_decay`]. `None` (the default) is [`LrSchedule`] from [`Self::lr`], [`Self::min_lr`],
+    /// [`Self::warmup`] and [`Self::decay_iters`] at a constant weight decay. Part of a run's identity when set.
+    pub schedule: Option<crate::schedule::Schedule>,
 }
 
 impl FitOpts {
@@ -159,6 +167,11 @@ impl FitOpts {
     /// by the run's seed, sharded over [`Self::parameter_group`] when the run shards its parameters.
     pub fn resident_config(&self) -> Result<Option<crate::resident_ft::ResidentFtConfig>, String> {
         let resident = self.precision.resident_config(Some(self.seed))?;
+        if let (Some(_), Some(spec)) = (&resident, &self.optimizer) {
+            // The resident build updates its linears in its own streamed state and its remaining tensors with the
+            // device AdamW; a selected rule would reach only part of the model.
+            return Err(format!("optimizer {}: a resident full fine-tune (weights=) trains with AdamW; the selected rule is not run there", spec.rule.version()));
+        }
         let resident = resident.map(|mut r| {
             if self.sharding == crate::zero::Sharding::Parameters {
                 r.shard = self.parameter_group.clone();
@@ -262,6 +275,8 @@ impl Default for FitOpts {
             objectives: crate::objectives::ObjectiveSpec::default(),
             teacher: None,
             champion_beta: crate::kl::DEFAULT_CHAMPION_BETA,
+            optimizer: None,
+            schedule: None,
         }
     }
 }
@@ -1891,6 +1906,9 @@ pub struct StepReport {
     /// Each auxiliary objective term's loss, weight, contribution, valid tokens and interval for this step
     /// ([`FitOpts::objectives`]); empty without terms.
     pub terms: Vec<crate::objectives::TermReport>,
+    /// The optimizer's diagnostics, on a step [`crate::optimizer::OptimizerSpec::diagnostics_every`] made due; their
+    /// cost is part of [`StepWork::optimizer_secs`].
+    pub optimizer: Option<crate::optimizer::OptimizerDiagnostics>,
 }
 
 /// What a caller controls about a [`fit_controlled`] run beyond [`FitOpts`].
@@ -2103,7 +2121,73 @@ fn schedule_fingerprint(opts: &FitOpts) -> serde_json::Value {
     if !opts.sharding.is_replicated() {
         fingerprint["sharding"] = serde_json::json!(opts.sharding);
     }
+    // Absent at the defaults, so a state saved before either existed still resumes.
+    if let Some(optimizer) = &opts.optimizer {
+        fingerprint["optimizer"] = optimizer.to_json();
+    }
+    if let Some(schedule) = &opts.schedule {
+        fingerprint["schedule"] = schedule.to_json();
+    }
     fingerprint
+}
+
+/// A model's parameters as the host optimizer reads and writes them.
+struct ModelParams<'a, M: Model>(&'a M);
+
+impl<M: Model> crate::optimizer::HostParams for ModelParams<'_, M> {
+    fn read_weight(&self, name: &str) -> Vec<f32> {
+        self.0.read_weight(name)
+    }
+    fn write_weight(&self, name: &str, data: &[f32]) {
+        self.0.write_weight(name, data)
+    }
+    fn read_grad(&self, name: &str) -> Vec<f32> {
+        self.0.read_grad(name)
+    }
+}
+
+/// Where the state of a run's [`crate::optimizer::HostOptimizer`] is committed for the resume file at `path`.
+fn host_optimizer_path(path: &Path) -> std::path::PathBuf {
+    path.with_extension("hostopt")
+}
+
+/// The host optimizer of a run with a [`FitOpts::optimizer`], over the model's trainable tensors as its manifest
+/// declares their roles. Refused by name where the update must run elsewhere: a sharded run, a build that keeps its
+/// state off the device, an optimizer-state precision other than f32. A build whose AdamW moments are offloaded to the
+/// host keeps its weights and gradients where the model reads them, and is trained like any other.
+fn host_optimizer<M: Model>(model: &M, opts: &FitOpts, sharded: bool) -> std::io::Result<Option<crate::optimizer::HostOptimizer>> {
+    let Some(spec) = &opts.optimizer else { return Ok(None) };
+    let refuse = |why: String| std::io::Error::new(std::io::ErrorKind::Unsupported, format!("optimizer {}: {why}", spec.rule.version()));
+    if sharded {
+        return Err(refuse("a sharded run updates its shards with the sharded AdamW; the host optimizer does not run under sharding".into()));
+    }
+    if model.off_device_state().is_some() {
+        return Err(refuse("this build keeps its master copies and optimizer state in a layer-streamed state of its own, which runs AdamW".into()));
+    }
+    if !opts.precision.is_default() {
+        return Err(refuse(format!("the host optimizer keeps f32 values and state; the training precision {:?} is not run with it", opts.precision)));
+    }
+    if opts.objectives.has_heads() {
+        // The auxiliary heads step inside the model's own AdamW step, which the host optimizer replaces.
+        return Err(refuse("auxiliary objective terms with heads (multi_token, intermediate_head, hidden_align) are stepped by the model's AdamW; the host optimizer does not run them".into()));
+    }
+    let names = model.param_names();
+    let params = match (model.param_roles(), spec.needs_roles()) {
+        (Ok(roles), _) => {
+            let declared: std::collections::BTreeSet<&str> = roles.iter().map(|p| p.name.as_str()).collect();
+            let trained: std::collections::BTreeSet<&str> = names.iter().map(String::as_str).collect();
+            if declared != trained {
+                let missing: Vec<&&str> = trained.difference(&declared).collect();
+                let extra: Vec<&&str> = declared.difference(&trained).collect();
+                return Err(refuse(format!("the model's roles do not cover its trainable tensors (undeclared {missing:?}, not trained {extra:?})")));
+            }
+            spec.resolve(&roles)
+        }
+        (Err(why), true) => Err(format!("this model declares no parameter roles ({why})")),
+        (Err(_), false) => spec.resolve_unroled(&names.iter().map(|n| (n.clone(), model.read_weight(n).len())).collect::<Vec<_>>()),
+    }
+    .map_err(refuse)?;
+    crate::optimizer::HostOptimizer::new(spec.clone(), params, opts.seed).map(Some).map_err(refuse)
 }
 
 /// The sharded optimizer a run with [`FitOpts::sharding`] trains through, built over `grad_sync`'s group: every
@@ -2150,7 +2234,7 @@ fn off_device_dir(path: &Path) -> std::path::PathBuf {
 /// this one. A run selecting on held-out loss saves its selection with it:
 /// the watch, the curve and the best parameters so far.
 #[allow(clippy::too_many_arguments)] // the run's position, as `load_train_state` reads it back
-fn save_train_state<M: Model>(model: &M, path: &Path, step: u32, applied: u32, rng: &Rng, opts: &FitOpts, identity: &serde_json::Value, selection: Option<&Selection>, cursor: Option<serde_json::Value>, zero: Option<&crate::zero::ZeroOptimizer>) -> std::io::Result<()> {
+fn save_train_state<M: Model>(model: &M, path: &Path, step: u32, applied: u32, rng: &Rng, opts: &FitOpts, identity: &serde_json::Value, selection: Option<&Selection>, cursor: Option<serde_json::Value>, zero: Option<&crate::zero::ZeroOptimizer>, host: Option<&mut crate::optimizer::HostOptimizer>) -> std::io::Result<()> {
     let names = model.optimized_params().ok_or_else(|| std::io::Error::other("exact resume: this model does not expose its optimizer state"))?;
     let mut tensors: Vec<(String, Vec<u64>, Vec<f32>)> = Vec::with_capacity(names.len() * 4);
     for name in &names {
@@ -2181,6 +2265,9 @@ fn save_train_state<M: Model>(model: &M, path: &Path, step: u32, applied: u32, r
     });
     // The off-device generation first: the resume file below names `applied`, so a crash between the two leaves
     // the previous resume file and a generation it does not use, never a file naming a state that is missing.
+    if let Some(host) = host {
+        host.save(&host_optimizer_path(path), applied)?;
+    }
     if let Some(zero) = zero {
         // This rank's shard of the sharded optimizer state, beside its resume file; the weights every rank holds.
         let dir = off_device_dir(path);
@@ -2244,7 +2331,7 @@ fn differences(saved: Option<&serde_json::Value>, now: &serde_json::Value) -> St
     }
 }
 
-fn load_train_state<M: Model>(model: &M, path: &Path, opts: &FitOpts, identity: &serde_json::Value, zero: Option<(&mut crate::zero::ZeroOptimizer, &dyn crate::Collective)>) -> std::io::Result<SavedState> {
+fn load_train_state<M: Model>(model: &M, path: &Path, opts: &FitOpts, identity: &serde_json::Value, zero: Option<(&mut crate::zero::ZeroOptimizer, &dyn crate::Collective)>, host: Option<&mut crate::optimizer::HostOptimizer>) -> std::io::Result<SavedState> {
     let invalid = |why: String| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: {why}", path.display()));
     let path_str = path.to_str().ok_or_else(|| invalid("not a UTF-8 path".to_string()))?;
     let st = checkpoint::st::load_safetensors(path_str)?;
@@ -2287,6 +2374,9 @@ fn load_train_state<M: Model>(model: &M, path: &Path, opts: &FitOpts, identity: 
         }
         model.write_weight(name, w);
         model.write_moments(name, m, v).map_err(std::io::Error::other)?;
+    }
+    if let Some(host) = host {
+        host.restore(&host_optimizer_path(path), applied)?;
     }
     if let Some((zero, coll)) = zero {
         zero.restore(coll, &off_device_dir(path), applied)?;
@@ -2576,6 +2666,10 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
     obj.check_data(&model)?;
     // A sharded run's optimizer takes the parameters over first: it refuses a parameter precision of its own accord.
     let mut zero = sharded_optimizer(&mut model, opts, grad_sync.as_ref())?;
+    let mut host = host_optimizer(&model, opts, zero.is_some() || parameter_sharded)?;
+    // The tokens each applied update was drawn over, for a schedule indexed by tokens: rows x block x accumulation x
+    // ranks, the same on every rank.
+    let tokens_per_update = u64::from(opts.batch_size) * u64::from(opts.block_size) * u64::from(opts.grad_accum.max(1)) * grad_sync.as_ref().map_or(1, |s| s.collective.world_size() as u64);
     // The run's optimizer-state precision reaches every model here, before any step or resume.
     // A sharded run's `moments=host` placed the sharded state already; the model's own optimizer holds none.
     let precision = if zero.is_some() { crate::TrainPrecision { host_moments: false, ..opts.precision.clone() } } else { opts.precision.clone() };
@@ -2629,7 +2723,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
             }
         }
         let sharded = zero.as_mut().zip(grad_sync.as_ref().map(|sync| sync.collective));
-        let saved = load_train_state(&model, state, opts, &identity, sharded)?;
+        let saved = load_train_state(&model, state, opts, &identity, sharded, host.as_mut())?;
         let step = saved.step;
         // An auxiliary term's head lives outside the model and its saved state: resuming would restart it.
         if step > 0 && opts.objectives.has_heads() {
@@ -2695,7 +2789,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
                 let completed = $completed;
                 match (&generations, &grad_sync) {
                     (Some(g), Some(sync)) => {
-                        save_train_state(&model, &g.path(completed), completed, applied, &rng, opts, &identity, Some(&selection), obj.cursor(), zero.as_ref())?;
+                        save_train_state(&model, &g.path(completed), completed, applied, &rng, opts, &identity, Some(&selection), obj.cursor(), zero.as_ref(), host.as_mut())?;
                         if let Some(observe) = sync.observer {
                             observe(crate::jobfault::StepPhase::StateSaved, completed);
                         }
@@ -2704,7 +2798,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
                             observe(crate::jobfault::StepPhase::Committed, completed);
                         }
                     }
-                    _ => save_train_state(&model, state, completed, applied, &rng, opts, &identity, Some(&selection), obj.cursor(), zero.as_ref())?,
+                    _ => save_train_state(&model, state, completed, applied, &rng, opts, &identity, Some(&selection), obj.cursor(), zero.as_ref(), host.as_mut())?,
                 }
                 obj.state_saved(completed);
             }
@@ -2730,7 +2824,16 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         // The schedule counts applied updates (AdamW's `t` counts the same), so a step that applies none does not
         // consume warmup or shorten the decay. A cooldown is a window of loop steps with its own end, so it is
         // positioned by the loop step.
-        let lr = selection.cooldown.map_or_else(|| cosine_lr(applied, opts), |c| c.lr(step, opts.min_lr));
+        let (scheduled, wd_factor) = match &opts.schedule {
+            Some(schedule) => {
+                let position = schedule.position(applied, tokens_per_update);
+                (schedule.lr(opts.lr, position), schedule.weight_decay_factor(position))
+            }
+            None => (cosine_lr(applied, opts), 1.0),
+        };
+        let lr = selection.cooldown.map_or(scheduled, |c| c.lr(step, opts.min_lr));
+        let wd = opts.weight_decay * wd_factor;
+        let mut host_step = crate::optimizer::HostStep::default();
         let step_clock = std::time::Instant::now();
         if let Some(parts) = model.optimizer_parts() {
             parts.gpu.reset_memory_peak();
@@ -2767,7 +2870,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
                     // A sharded step is a transaction like the replicated one: every rank reduces (and the ranks agree on
                     // skipping it), then votes that its reduction completed, and only then updates. A failure is the
                     // job's (a lost or stalled rank): stop, and restart from the last commit.
-                    let args = crate::zero::StepArgs { t: applied + 1, lr, wd: opts.weight_decay, adam: opts.adam, clip, extra_scale: scale };
+                    let args = crate::zero::StepArgs { t: applied + 1, lr, wd, adam: opts.adam, clip, extra_scale: scale };
                     let reduction = health.guarded(step + 1, "sharded gradient reduction", || zero.reduce(sync.collective, weight, step_loss / micro_batches, &args))?;
                     let why = match reduction {
                         crate::zero::Reduction::Ready(reduced) => {
@@ -2807,7 +2910,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
                         None => {
                             model.set_shard_weight(weight / totals[0].max(1e-12)).map_err(std::io::Error::other)?;
                             applied += 1;
-                            model.adamw_step(applied, lr, opts.weight_decay, opts.adam, clip, scale);
+                            model.adamw_step(applied, lr, wd, opts.adam, clip, scale);
                             // The model's step reduced and updated each unit as its gradient completed: a failure part way
                             // leaves some units updated, so it ends the run before anything of the step is committed.
                             own_collective(&model, &mut health, step + 1, "parameter-sharded backward and update")?;
@@ -2832,8 +2935,16 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
                     Some(why) => eprintln!("step {:>6}: no optimiser step taken: {why}", step + 1),
                     None => {
                         applied += 1;
-                        model.adamw_step(applied, lr, opts.weight_decay, opts.adam, clip, scale);
-                        gate.verify_committed(model.last_grad_norm(), step + 1)?;
+                        match host.as_mut() {
+                            Some(host) => {
+                                host_step = host.step(&ModelParams(&model), applied, lr, wd_factor, clip, scale)?;
+                                gate.verify_committed(host_step.grad_norm, step + 1)?;
+                            }
+                            None => {
+                                model.adamw_step(applied, lr, wd, opts.adam, clip, scale);
+                                gate.verify_committed(model.last_grad_norm(), step + 1)?;
+                            }
+                        }
                         if let Some(observe) = grad_sync.as_ref().and_then(|sync| sync.observer) {
                             observe(crate::jobfault::StepPhase::Applied, step + 1);
                         }
@@ -2848,7 +2959,15 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         model.poll_wait();
         gpu_core::profile::stage_time("fit: step optimizer update", update_clock);
         gpu_core::profile::stage_time("fit: step total", step_clock);
-        let grad_norm = if zero.is_some() { sharded_norm } else { model.last_grad_norm() };
+        let grad_norm = if zero.is_some() {
+            sharded_norm
+        } else if host.is_some() {
+            host_step.grad_norm
+        } else {
+            model.last_grad_norm()
+        };
+        // Measuring the optimizer is the optimizer's share of the step.
+        let diagnostics = host_step.diagnostics.take();
         // A data-parallel step's loss is the group's, over every rank's records, as one rank accumulating them would
         // measure it; this rank's own share is only its loss when it trains alone.
         let loss = group_loss.unwrap_or(step_loss / micro_batches);
@@ -3002,7 +3121,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         let keep_going = match control.on_step.as_mut() {
             Some(on_step) => {
                 time.elapsed_secs = loop_clock.elapsed().as_secs_f64();
-                on_step(&StepReport { step: completed, steps: opts.steps, loss, lr, grad_norm, eval_loss: step_eval, work, metrics: obj.metrics(), time, exposure: obj.exposure(), terms: model.objective_reports() })
+                on_step(&StepReport { step: completed, steps: opts.steps, loss, lr, grad_norm, eval_loss: step_eval, work, metrics: obj.metrics(), time, exposure: obj.exposure(), terms: model.objective_reports(), optimizer: diagnostics })
             }
             None => true,
         };
@@ -4090,6 +4209,116 @@ mod tests {
         let control = FitControl { on_step: None, state: Some(&state), state_every: 0, identity, snapshots: None, publish: None, grad_sync: None };
         fit_controlled(model, Verdicts(Default::default()), &opts, None, control).expect("fit");
         assert_eq!(*indices.borrow(), vec![2, 3]);
+    }
+
+    fn sgd(momentum: f32) -> crate::optimizer::OptimizerSpec {
+        crate::optimizer::OptimizerSpec::uniform(crate::optimizer::RuleChoice::Element(optim::rule::Rule::SgdMomentum { momentum, wd: 0.0, nesterov: false }))
+    }
+
+    fn constant_schedule() -> Option<crate::schedule::Schedule> {
+        Some(crate::schedule::Schedule { unit: crate::schedule::Unit::Steps, lr: crate::schedule::Curve::Constant {}, weight_decay: None })
+    }
+
+    /// A selected rule trains every tensor through the host optimizer and never through the model's AdamW step: SGD
+    /// with momentum over a constant gradient follows its recurrence exactly.
+    #[test]
+    fn a_selected_rule_trains_on_the_host_and_never_reaches_adamw() {
+        let model = Recorder::new(RecorderCfg, 1, 1, &HashMap::new());
+        let indices = std::rc::Rc::clone(&model.indices);
+        let opts = FitOpts { steps: 3, eval_interval: 0, lr: 0.1, grad_clip: 0.0, optimizer: Some(sgd(0.5)), schedule: constant_schedule(), ..Default::default() };
+        let (report, model) = fit_controlled(model, Scripted([(1.0, 0.5); 3].into_iter().collect()), &opts, None, FitControl::default()).expect("fit");
+        assert!(indices.borrow().is_empty(), "the model's AdamW step was called: {:?}", indices.borrow());
+        assert_eq!(report.applied_steps, 3);
+        // m1 = g, m_t = 0.5 m + g; w -= 0.1 m.
+        let (mut w, mut m) = (0.0f32, 0.0f32);
+        for t in 1..=3 {
+            m = if t == 1 { 0.5 } else { 0.5 * m + 0.5 };
+            w -= 0.1 * m;
+        }
+        assert_eq!(model.read_weight("w"), vec![w]);
+    }
+
+    /// The host optimizer's state is part of the exact-resume state: a run stopped after two steps and resumed ends
+    /// with the uninterrupted run's weights, and a resume under another optimizer is refused.
+    #[test]
+    fn a_host_optimizer_run_resumes_exactly_and_only_under_its_own_rule() {
+        let script: Vec<(f32, f32)> = vec![(1.0, 0.5), (1.0, -0.25), (1.0, 0.75), (1.0, 0.125)];
+        let lion = crate::optimizer::OptimizerSpec::uniform(crate::optimizer::RuleChoice::Element(optim::rule::Rule::Lion { beta1: 0.9, beta2: 0.99, wd: 0.01 }));
+        let opts = FitOpts { steps: 4, eval_interval: 0, lr: 0.05, grad_clip: 0.0, optimizer: Some(lion), ..Default::default() };
+        let (_, straight) = fit_controlled(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), Scripted(script.iter().copied().collect()), &opts, None, FitControl::default()).expect("fit");
+
+        let dir = tmp("host-optimizer-resume");
+        let state = dir.join("train.state");
+        let identity = serde_json::json!({"run": 1});
+        let mut stop_at_two = |s: &StepReport| s.step < 2;
+        let control = FitControl { on_step: Some(&mut stop_at_two), state: Some(&state), identity: identity.clone(), ..Default::default() };
+        fit_controlled(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), Scripted(script.iter().copied().collect()), &opts, None, control).expect("fit");
+        let other = FitOpts { optimizer: Some(sgd(0.9)), ..opts.clone() };
+        let control = FitControl { state: Some(&state), identity: identity.clone(), ..Default::default() };
+        let refused = fit_controlled(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), Scripted(script[2..].iter().copied().collect()), &other, None, control).err().expect("another rule must not continue the state");
+        assert!(refused.to_string().contains("optimizer"), "{refused}");
+        let control = FitControl { state: Some(&state), identity, ..Default::default() };
+        let (_, resumed) = fit_controlled(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), Scripted(script[2..].iter().copied().collect()), &opts, None, control).expect("resume");
+        assert_eq!(resumed.read_weight("w"), straight.read_weight("w"));
+    }
+
+    /// A rule this run cannot execute is refused by name before any step, never replaced: a matrix rule on a model
+    /// that declares no roles, and the host optimizer under a non-default training precision.
+    #[test]
+    fn a_rule_the_run_cannot_execute_is_refused_by_name() {
+        let muon = crate::optimizer::OptimizerSpec::uniform(crate::optimizer::RuleChoice::Matrix(crate::matopt::MatrixRule::Muon(crate::matopt::muon::Muon::reference(0.0))));
+        let opts = FitOpts { steps: 1, eval_interval: 0, optimizer: Some(muon), ..Default::default() };
+        let err = fit_controlled(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), Whole, &opts, None, FitControl::default()).err().expect("refused");
+        assert!(err.to_string().contains("muon/1") && err.to_string().contains("declares no parameter roles"), "{err}");
+    }
+
+    /// A schedule replaces the default curve on the model's own AdamW path too, indexed by applied updates or by the
+    /// tokens they were drawn over.
+    #[test]
+    fn a_schedule_sets_every_applied_update_rate_by_steps_or_tokens() {
+        for unit in [crate::schedule::Unit::Steps, crate::schedule::Unit::Tokens] {
+            let schedule = crate::schedule::Schedule { unit, lr: crate::schedule::Curve::Wsd { warmup: 1, stable: 1, decay: 2, final_factor: 0.0, decay_shape: crate::schedule::DecayShape::Linear }, weight_decay: None };
+            let (batch_size, block_size) = (2u32, 3u32);
+            let per_update = u64::from(batch_size * block_size);
+            let scale = if unit == crate::schedule::Unit::Tokens { per_update } else { 1 };
+            let schedule = match schedule.lr {
+                crate::schedule::Curve::Wsd { warmup, stable, decay, final_factor, decay_shape } => crate::schedule::Schedule { lr: crate::schedule::Curve::Wsd { warmup: warmup * scale, stable: stable * scale, decay: decay * scale, final_factor, decay_shape }, ..schedule },
+                _ => unreachable!(),
+            };
+            let model = Recorder::new(RecorderCfg, 1, 1, &HashMap::new());
+            let lrs = std::rc::Rc::clone(&model.lrs);
+            let script = [StepVerdict::Apply, StepVerdict::Skip("empty".into()), StepVerdict::Apply, StepVerdict::Apply, StepVerdict::Apply];
+            let opts = FitOpts { steps: 5, batch_size, block_size, eval_interval: 0, lr: 1e-3, schedule: Some(schedule.clone()), ..Default::default() };
+            fit_controlled(model, Verdicts(script.into()), &opts, None, FitControl::default()).expect("fit");
+            let expected: Vec<f32> = (0..4).map(|applied| schedule.lr(1e-3, schedule.position(applied, per_update))).collect();
+            assert_eq!(*lrs.borrow(), expected, "{unit:?}");
+            // Ramp, stable, then halfway down the decay; a token ramp is still climbing at the first update.
+            assert_eq!(expected[1..], [1e-3, 1e-3, 5e-4], "{unit:?}");
+            assert_eq!(expected[0] == 1e-3, unit == crate::schedule::Unit::Steps, "{unit:?}");
+        }
+    }
+
+    /// Diagnostics are measured on every N-th applied update and reported with that step, never on others.
+    #[test]
+    fn optimizer_diagnostics_arrive_every_nth_update() {
+        let mut spec = sgd(0.9);
+        spec.diagnostics_every = 2;
+        let opts = FitOpts { steps: 4, eval_interval: 0, lr: 0.1, grad_clip: 1.0, optimizer: Some(spec), ..Default::default() };
+        let mut seen: Vec<(u32, Option<crate::optimizer::OptimizerDiagnostics>)> = Vec::new();
+        let mut record = |s: &StepReport| {
+            seen.push((s.step, s.optimizer.clone()));
+            true
+        };
+        let control = FitControl { on_step: Some(&mut record), ..Default::default() };
+        fit_controlled(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), Scripted([(1.0, 0.5); 4].into_iter().collect()), &opts, None, control).expect("fit");
+        let due: Vec<u32> = seen.iter().filter(|(_, d)| d.is_some()).map(|(s, _)| *s).collect();
+        assert_eq!(due, vec![2, 4]);
+        let d = seen[1].1.as_ref().expect("due");
+        assert_eq!((d.update, d.groups.len()), (2, 1));
+        let g = &d.groups[0];
+        assert_eq!((g.group.as_str(), g.elements, g.nonfinite_grads), ("all", 1, 0));
+        assert!((g.grad_norm - 0.5).abs() < 1e-6 && g.update_norm > 0.0 && g.momentum_norm > 0.0, "{g:?}");
+        assert!((g.update_weight_ratio - g.update_norm / g.weight_norm).abs() < 1e-12);
     }
 
     /// A run publishes its own weights as versions: the model's weights as saved at the start (when asked), then after

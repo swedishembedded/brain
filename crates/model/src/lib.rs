@@ -79,6 +79,9 @@ pub mod engram;
 pub mod eigen;
 pub mod hostmath;
 pub mod matopt;
+pub mod optimizer;
+pub mod roles;
+pub mod schedule;
 pub mod index_share;
 pub mod cq;
 pub mod ctc;
@@ -682,6 +685,14 @@ pub trait Model {
 
     // ---- parameter access (also satisfies gradcheck::CheckModel) ----
     fn param_names(&self) -> Vec<String>;
+
+    /// Every trainable tensor of [`Self::param_names`] with its shape and semantic role ([`roles::ParamRole`]), in
+    /// that order, as the model's manifest declares them: what an optimizer's parameter groups and matrix rules
+    /// ([`optimizer::OptimizerSpec`]) are resolved against. The default declares none, and a spec that needs roles
+    /// is refused with this reason.
+    fn param_roles(&self) -> Result<Vec<roles::ParamInfo>, String> {
+        Err("this model's manifest declares no parameter roles".into())
+    }
 
     /// Adapter tensors the model holds but does not optimise (LoRA-FA's `A`):
     /// they have no gradient, so [`Self::param_names`] omits them, yet a saved

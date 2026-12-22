@@ -76,6 +76,9 @@ brain-model	grid	1
 brain-model	half	1
 brain-model	hostmath	1
 brain-model	matopt	1
+brain-model	optimizer	1
+brain-model	roles	1
+brain-model	schedule	1
 brain-model	index_share	1
 brain-model	int4	1
 brain-model	int8	1

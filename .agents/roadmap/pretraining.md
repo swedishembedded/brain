@@ -118,6 +118,24 @@ Built (WP-05, `pt/optim`):
   `shampoo_beta`, `precondition_frequency`. Departures, each in the module docs: SOAP takes an exact
   eigendecomposition every `precondition_frequency` steps instead of one QR power step and, like its reference
   code, applies no update at the first step; Shampoo takes exact inverse fourth roots every step.
+- PT-B08 `FitOpts::optimizer` (`model::optimizer::OptimizerSpec`: a default rule, element-wise or matrix, and
+  parameter groups) runs through `HostOptimizer` in the shared fit loop instead of `Model::adamw_step`: the
+  global clip over every tensor, element-wise rules through `optim::streamed` (Adafactor factored), matrix rules
+  whole, values written back through the model. Its state is committed beside the resume file (`.hostopt`) and
+  the spec is in the resume fingerprint (absent at the default). A rule a run cannot execute is refused by name
+  before training (see open items), never replaced.
+- PT-B11 `model::roles::ParamRole` (embedding, head, hidden matrix, vector, bias, router, expert, tied) declared
+  per tensor by `Model::param_roles` (qwen3 through `roles::decoder_roles`); groups give a role its rule,
+  `lr_scale` and weight decay; a matrix rule takes hidden and expert matrices, and any other role it would be
+  left with is refused by name; a tied tensor is one tensor, updated once; `optimizer::resolved_json` states the
+  resolved groups.
+- PT-B12 `FitOpts::schedule` (`model::schedule::Schedule`): constant, linear, warmup-cosine, WSD (linear,
+  cosine or sqrt decay), piecewise and cyclic curves as factors of the learning rate and, optionally, the weight
+  decay, indexed by applied updates or by their tokens (rows x block x accumulation x ranks), on the host
+  optimizer and the model's own AdamW alike; stateless over the saved applied count, in the fingerprint.
+- PT-B13 `OptimizerSpec::diagnostics_every`: per group weight, gradient, update and momentum norms, the
+  update/weight ratio, non-finite gradient counts, and for matrices the effective rank and orthogonality residual
+  of the update without its decoupled decay, with their seconds, in `StepReport::optimizer`.
 
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
@@ -191,19 +209,16 @@ WP-01 one pretraining engine (B-001, B-021, B-038, B-040)
   the clock is injected so the test owns it.
 
 WP-05 optimizers and schedules (B-007..B-011, B-010)
-- PT-B08 `FitOpts::optimizer` selects a `Rule` (part of the resume identity); the CPU and streamed paths
-  honour it; a rule a build cannot run is refused by name (no substitution).
 - PT-B10 PreFira (scaled low-rank): no publication of that name was found (the nearest is Fira,
   arXiv:2410.01623); it needs its citation before a reference can be written, and is not invented here. The
   Monarch parameterization itself (`P1 L P2 R` layers in a model) is architecture work; `monarch_muon` updates
   a factor such a layer stores.
-- PT-B11 Parameter roles: a role per tensor (embedding, head, hidden matrix, vector, bias, router, expert,
-  tied) from the model's manifest, with per-role rule, learning-rate scale and weight decay; a tied tensor
-  is updated once.
-- PT-B12 Schedules: constant, linear, warmup-cosine, warmup-stable-decay, piecewise, cyclic learning rate
-  and weight decay, token-indexed as well as step-indexed, per-group scales; saved and resumed.
-- PT-B13 Optimizer diagnostics every N steps: per-group weight, gradient, update and momentum norms,
-  update/weight ratio, finite counts, orthogonalization residual, effective rank; their cost in `work`.
+- PT-B11 roles for the other trainable architectures: `Model::param_roles` is declared by qwen3 only; ouro,
+  qwen35, qwen35moe (router, expert) and huginn refuse a matrix rule or groups by name until they declare theirs.
+- PT-B08 the layer-streamed resident build (`weights=`) and sharded optimizers run AdamW only and refuse a
+  selected rule by name (the resident build's store tensors take the device AdamW, so a rule there would reach
+  part of the model); a host optimizer state in a narrow format (it keeps f32) is refused likewise, and so are
+  auxiliary objective terms with heads (PT-B14), whose heads step inside the model's AdamW.
 
 WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
 - PT-B16 Run control: a versioned control handle (sampling weights, learning-rate scale, checkpoint now,

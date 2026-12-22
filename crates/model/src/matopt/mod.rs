@@ -104,7 +104,7 @@ impl MatrixState {
             }
             at += 8;
             let raw = bytes.get(at..at + 4 * want).ok_or_else(|| bad("truncated"))?;
-            slots.push(raw.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().expect("4 bytes"))).collect());
+            slots.push(raw.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect());
             at += 4 * want;
         }
         if at != bytes.len() {
@@ -188,12 +188,21 @@ impl MatrixRule {
             return Err(format!("{}: a {} x {} matrix", self.name(), shape.rows, shape.cols));
         }
         match self {
+            MatrixRule::SaMuon(s) => s.validate(shape),
+            MatrixRule::MonarchMuon(m) => m.validate(shape),
+            _ => self.validate_constants(),
+        }
+    }
+
+    /// Refuse constants the rule cannot run with whatever the tensor, naming the field.
+    pub fn validate_constants(&self) -> Result<(), String> {
+        match self {
             MatrixRule::Muon(m) => m.validate(),
             MatrixRule::MuonGs(m) => m.validate(),
             MatrixRule::Hyperball(h) => h.validate(),
-            MatrixRule::SaMuon(s) => s.validate(shape),
+            MatrixRule::SaMuon(s) => s.validate_constants(),
             MatrixRule::VarianceAdaptiveMuon(v) => v.validate(),
-            MatrixRule::MonarchMuon(m) => m.validate(shape),
+            MatrixRule::MonarchMuon(m) => m.validate_constants(),
             MatrixRule::Shampoo(s) => s.validate(),
             MatrixRule::Soap(s) => s.validate(),
         }

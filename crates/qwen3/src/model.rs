@@ -5487,6 +5487,18 @@ impl model::Model for Qwen {
         let resident: Vec<String> = self.resident.as_ref().map(|ft| ft.borrow().specs().iter().map(|s| s.name.clone()).collect()).unwrap_or_default();
         self.ps.trained_params().map(|(n, _)| n.clone()).chain(resident).collect()
     }
+    /// The embedding (tied when the config ties the head to it), the untied head, every attention and MLP projection
+    /// a hidden matrix, biases and norm gains; refused for a layer-streamed build, whose tensors its own state updates.
+    fn param_roles(&self) -> Result<Vec<model::roles::ParamInfo>, String> {
+        if self.resident.is_some() {
+            return Err("a layer-streamed build updates its layers in its own resident state".into());
+        }
+        let params: Vec<(String, usize)> = self.ps.trained_params().cloned().collect();
+        let tied = self.cfg.tie_embeddings;
+        let names = model::roles::DecoderNames { embedding: "tok.weight", head: (!tied).then_some("lm_head.weight"), tied };
+        let linears: Vec<(String, usize, usize)> = model::Model::linear_sites(self).into_iter().filter(|s| s.spec == model::adapter::TargetSpec::whole(s.spec.out, s.spec.inn)).map(|s| (s.name, s.spec.out, s.spec.inn)).collect();
+        model::roles::decoder_roles(&params, &linears, &names, self.cfg.d_model as usize)
+    }
     fn frozen_adapter_param_names(&self) -> Vec<String> {
         model::adapter::device::frozen_adapter_params(&self.ps)
     }

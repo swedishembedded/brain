@@ -18,18 +18,19 @@
 //! **`muon_gs/1`** (Glentis, Li and Hong, arXiv:2610.37647, Algorithm 1). The Muon step `P = scale O` with its
 //! radial part removed: `P' = P - <W, P>_F / |W|_F^2 W`; `W <- W - lr (P' + wd W)` (the paper's runs use `wd = 0`).
 //!
-//! **`samuon/1`, `samuon_lite/1`** (Wu, Yu, Zhang and Woodland, arXiv:2608.25990, Algorithm 1). `M <- mu M + (1 -
-//! mu) G`; warmup weight `w_t = (1 - cos(pi min(t / H, 1))) / 2` (`w_t = 1` for `H = 0`); `gamma_t = 1 + (gamma -
-//! 1) w_t`. Full: the top `k` singular pairs of `M` by the randomized SVD, target scales `s_i = 1 + (gamma - 1) ln i
-//! / ln k`, `s_i(t) = 1 + (s_i - 1) w_t`, `O = gamma_t NS(M) - sum_i (gamma_t - s_i(t)) u_i v_i^T`. Lite (`k = 1`):
-//! `(u_1, v_1)` by `power_iters` rounds of power iteration, `O = gamma_t NS(M) - (gamma_t - 1) u_1 v_1^T`. `W <- W -
-//! lr (kappa O + wd W)`, `kappa = sqrt(rows / cols)` (Scion's `sqrt(d_out / d_in)`). The sketches are seeded by
-//! `seed` and the step index.
+//! **`samuon/1`, `samuon_lite/1`** (Wu, Yu, Zhang and Woodland, arXiv:2608.25990, Algorithm 1).
+//! `M <- mu M + (1 - mu) G`; warmup weight `w_t = (1 - cos(pi min(t / H, 1))) / 2` (`w_t = 1` for `H = 0`);
+//! `gamma_t = 1 + (gamma - 1) w_t`. Full: the top `k` singular pairs of `M` by the randomized SVD, target scales
+//! `s_i = 1 + (gamma - 1) ln i / ln k`, `s_i(t) = 1 + (s_i - 1) w_t`,
+//! `O = gamma_t NS(M) - sum_i (gamma_t - s_i(t)) u_i v_i^T`. Lite (`k = 1`): `(u_1, v_1)` by `power_iters` rounds of
+//! power iteration, `O = gamma_t NS(M) - (gamma_t - 1) u_1 v_1^T`. `W <- W - lr (kappa O + wd W)`,
+//! `kappa = sqrt(rows / cols)` (Scion's `sqrt(d_out / d_in)`). The sketches are seeded by `seed` and the step index.
 //!
-//! **`muon_nsr/1`, `muon_vs/1`** (arXiv:2601.14603, Algorithm 1). `Gamma <- beta Gamma + beta (1 - beta) (M -
-//! G)^2` (with the previous `M`); `M <- beta M + (1 - beta) G`; bias corrections `1 - beta^t`; `L = G + beta / (1 -
-//! beta) M_hat`; NSR: `N = L / (sqrt(L^2 + gamma Gamma_hat) + eps)`, VS: `N = L / (sqrt(Gamma_hat) + eps)`; `W <- W
-//! - lr (scale NS(N) + wd W)`. The paper does not state `eps`; it is required here.
+//! **`muon_nsr/1`, `muon_vs/1`** (arXiv:2601.14603, Algorithm 1).
+//! `Gamma <- beta Gamma + beta (1 - beta) (M - G)^2` (with the previous `M`); `M <- beta M + (1 - beta) G`; bias
+//! corrections `1 - beta^t`; `L = G + beta / (1 - beta) M_hat`; NSR: `N = L / (sqrt(L^2 + gamma Gamma_hat) + eps)`,
+//! VS: `N = L / (sqrt(Gamma_hat) + eps)`; `W <- W - lr (scale NS(N) + wd W)`. The paper does not state `eps`; it is
+//! required here.
 //!
 //! **`monarch_muon/1`** (Miasnikov et al., arXiv:2610.17429, Algorithm 1). The tensor is one block-diagonal Monarch
 //! factor of `blocks` stacked `[rows / blocks, cols]` blocks; each block `j`: `M_j <- beta M_j + (1 - beta) G_j`,
@@ -262,6 +263,14 @@ pub struct SaMuon {
 
 impl SaMuon {
     pub(super) fn validate(&self, shape: MatrixShape) -> Result<(), String> {
+        self.validate_constants()?;
+        if !self.lite && self.rank + self.oversample > shape.rows.min(shape.cols) {
+            return Err(format!("samuon: rank {} plus oversample {} must fit a {} x {} matrix", self.rank, self.oversample, shape.rows, shape.cols));
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_constants(&self) -> Result<(), String> {
         check_unit("samuon", "momentum", self.momentum)?;
         check_ns("samuon", self.ns_steps, self.ns_eps)?;
         check_nonneg("samuon", "weight_decay", self.weight_decay)?;
@@ -271,8 +280,8 @@ impl SaMuon {
         if self.power_iters == 0 {
             return Err("samuon: power_iters must be at least 1".into());
         }
-        if !self.lite && (self.rank < 2 || self.rank + self.oversample > shape.rows.min(shape.cols)) {
-            return Err(format!("samuon: rank {} (at least 2) plus oversample {} must fit a {} x {} matrix", self.rank, self.oversample, shape.rows, shape.cols));
+        if !self.lite && self.rank < 2 {
+            return Err(format!("samuon: the full profile needs rank of at least 2, got {}", self.rank));
         }
         Ok(())
     }
@@ -417,11 +426,19 @@ pub struct MonarchMuon {
 
 impl MonarchMuon {
     pub(super) fn validate(&self, shape: MatrixShape) -> Result<(), String> {
+        self.validate_constants()?;
+        if !shape.rows.is_multiple_of(self.blocks) {
+            return Err(format!("monarch_muon: {} rows are not {} equal blocks", shape.rows, self.blocks));
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_constants(&self) -> Result<(), String> {
         check_unit("monarch_muon", "momentum", self.momentum)?;
         check_ns("monarch_muon", self.ns_steps, self.ns_eps)?;
         check_nonneg("monarch_muon", "weight_decay", self.weight_decay)?;
-        if self.blocks == 0 || !shape.rows.is_multiple_of(self.blocks) {
-            return Err(format!("monarch_muon: {} rows are not {} equal blocks", shape.rows, self.blocks));
+        if self.blocks == 0 {
+            return Err("monarch_muon: blocks must be at least 1".into());
         }
         Ok(())
     }

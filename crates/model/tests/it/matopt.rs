@@ -333,7 +333,7 @@ impl Reference for RefSoap {
         let bs = self.bs;
         self.l = self.l.iter().zip(&ggt).map(|(a, b)| bs * a + (1.0 - bs) * b).collect();
         self.rr = self.rr.iter().zip(&gtg).map(|(a, b)| bs * a + (1.0 - bs) * b).collect();
-        if (t - 1) % self.freq == 0 {
+        if (t - 1).is_multiple_of(self.freq) {
             self.ql = jacobi(&self.l, n).1;
             self.qr = jacobi(&self.rr, n).1;
         }

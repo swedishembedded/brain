@@ -18,12 +18,12 @@
 
 use std::io;
 
-use optim::codec::Rounding;
 use optim::rule::Rule;
 use optim::storage::{BlockStateStorage, MemBacking, OptimizerStateStorage};
-use optim::streamed::{state_layout, ParamTiles, StreamedOptimizer, TensorSpec};
+use optim::streamed::{state_layout, StreamedOptimizer, TensorSpec};
 use paramstore::precision::{MasterPolicy, ParamPrecision, ValueDtype};
 
+use crate::optimizer::HostTensor;
 use crate::resident_ft::StepArgs;
 
 /// Elements one tile of the host update covers.
@@ -34,29 +34,6 @@ pub struct HostAdam {
     opt: StreamedOptimizer<BlockStateStorage<MemBacking>>,
     names: Vec<String>,
     numels: Vec<usize>,
-}
-
-/// One tensor's `(value, gradient)`, read and written by the streamed optimizer in tiles.
-struct HostTensor<'a> {
-    value: &'a mut [f32],
-    grad: &'a [f32],
-}
-
-impl ParamTiles for HostTensor<'_> {
-    fn read_value(&mut self, _ti: usize, start: usize, out: &mut [f32]) -> io::Result<()> {
-        out.copy_from_slice(&self.value[start..start + out.len()]);
-        Ok(())
-    }
-
-    fn write_value(&mut self, _ti: usize, start: usize, vals: &[f32], _rnd: Rounding) -> io::Result<()> {
-        self.value[start..start + vals.len()].copy_from_slice(vals);
-        Ok(())
-    }
-
-    fn read_grad(&mut self, _ti: usize, start: usize, out: &mut [f32]) -> io::Result<()> {
-        out.copy_from_slice(&self.grad[start..start + out.len()]);
-        Ok(())
-    }
 }
 
 impl HostAdam {
