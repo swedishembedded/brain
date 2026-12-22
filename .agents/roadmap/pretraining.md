@@ -1,0 +1,142 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+<!-- Copyright (c) 2026 Martin Schröder <info@swedishembedded.com> -->
+
+# pretraining - roadmap
+
+Scope: brain's half of the foundation-model pretraining programme (owner specification BSP-PT-SPEC-001, 2026-12-19): one pretraining contract over the shared training engine, sharded token data with document identity and exposure accounting, shape-aware optimizers and schedules, composable objectives, architecture growth and research components, low-precision training numerics, distributed pretraining and complete work accounting; the experiment policy that drives it is the orchestrator's.
+
+## Status
+
+Planned 2026-12-22 from a source survey of `e986aeed`. What already exists and is reused, not rebuilt:
+`Pretrain` (`crates/sdk/src/from_scratch.rs`) and the served `pretrain` action over the shared `FullRun`;
+`FitOpts`/`fit_controlled` with exact resume, `StepWork`, `FitReport::applied_steps`, `UpdateGate`;
+`LrSchedule` (warmup, hold, cosine); `optim::Rule` (AdamW, Lion, SGD, Adafactor; only AdamW reachable);
+`data::packing` (`RowPacker`, `Batch::LmPacked`), `EpochOrder`, example boundaries and token weights
+(unused by `Pretrain`, which trains one separator-joined stream); `TrainPrecision` and its per-trainer
+support matrix; `DataParallel`, ZeRO `Sharding`, `jobfault`, loopback and in-process collectives;
+`modelcost`, `model::score::score_bytes`; `model::eigen`, `hostmath::thin_qr_q`; `act_quant`, FP8 storage
+tiers; GDN chunk forward/backward with an f64 oracle; `model::{mhc, gated_residual, depth_attn, looped}`.
+
+Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
+the same mechanism is listed under "Needs a GPU run or hardware".
+
+### The served pretraining contract (what an orchestrator sends)
+
+`pretrain` stays one action and grows additively (old requests keep their meaning): `train_precision`
+(the `full_train` grammar), `optimizer` (JSON: `{"rule": "adamw"|"lion"|"sgd"|"adafactor"|"muon"|...,
+...constants, "groups": [{"role": ..., "rule": ..., "lr_scale": ..., "weight_decay": ...}]}`), `schedule`
+(JSON: `{"kind": "warmup_cosine"|"wsd"|"constant"|"linear"|"piecewise", "unit": "steps"|"tokens", ...}`),
+`cards`/`job`/`sharding` (the `full_train` grammar), `budget` (`{"max_tokens", "max_seconds"}`, stopping
+at a step boundary), `data.train` may name a token-shard manifest by digest as well as JSONL, `mixture`
+(domain weights over a manifest's domains), `objectives` (auxiliary terms with weights), `validate_only`.
+The report gains `resolved` (every effective setting, defaults included, plus the optimizer's resolved
+parameter groups), `updates` (`attempted`, `applied`, `skipped_nonfinite`), `tokens` (`forwarded`,
+`loss`, `update`, `unique`, `epochs`, per-domain exposure), `work` (`flops` with `classification`
+measured/calculated/estimated/unknown, phase seconds) and `hardware`; each step frame gains `work`
+(`StepWork`) and `updates`.
+
+## Finish for release
+
+WP-01 one pretraining engine (B-001, B-021, B-038, B-040)
+- PT-B01 `Pretrain` takes `train_precision`, `data_parallel`, `stages` and the sharding plan through the
+  same checks `ChatFullFineTune` runs; the served action takes `train_precision`, `cards`, `job`,
+  `sharding`. Acceptance: two in-process ranks pretrain to byte-identical weights and differ from one rank;
+  a precision the architecture does not run is refused before anything loads.
+- PT-B02 `resolved` settings, `updates` and per-step `work` in the outcome, report and frames.
+  Acceptance: a run with every default reports each effective value; a run with a forced non-finite step
+  reports it skipped.
+- PT-B03 Budgets: `max_tokens` and `max_seconds` stop at a step boundary, recorded with the overshoot;
+  the clock is injected so the test owns it.
+
+WP-02 token data (B-002..B-005, B-026)
+- PT-B04 Token-shard format: immutable shards (explicit little-endian, u16/u32 by vocabulary), a document
+  index (id, source digest, domain, token span), a manifest naming the tokenizer digest; corrupt,
+  truncated or foreign-tokenizer shards are refused. `TokenDataset` reads shards lazily (bounded memory).
+- PT-B05 `BatchSource` below `CausalLm`: sequential, uniform, shuffled-epoch, weighted-domain (requested
+  vs delivered proportions, an explicit exhaustion policy) and rank-partitioned sources, each with a
+  saved state that replays exactly. Acceptance: the existing resume tests unchanged; replay from state
+  equals the uninterrupted run.
+- PT-B06 Documents in pretraining: `Pretrain` trains on document boundaries (packed rows with a segment
+  mask and position reset, or windows that do not cross documents) on qwen3 and ouro; gradcheck against
+  separate-document runs.
+- PT-B07 Exposure ledger: forwarded, loss-contributing, update-contributing, discarded and unique tokens,
+  effective epochs per domain, per-document exposure counts; in `StepReport`, `FitReport` and the report.
+
+WP-05 optimizers and schedules (B-007..B-011, B-010)
+- PT-B08 `FitOpts::optimizer` selects a `Rule` (part of the resume identity); the CPU and streamed paths
+  honour it; a rule a build cannot run is refused by name (no substitution).
+- PT-B09 Shape-aware rules: a matrix update interface beside the element-wise one; reference matrix ops
+  in `hostmath` (Newton-Schulz orthogonalization, polar factor, power iteration, randomized low-rank SVD,
+  spectral norm) checked against `model::eigen` in f64.
+- PT-B10 Muon, then Hyperball (norm-constrained), MuonGS (radial component removed), SAMuon/SAMuon-lite,
+  variance-adaptive Muon, Shampoo and SOAP (Kronecker preconditioners), PreFira (scaled low-rank),
+  Monarch-Muon (block-structured): each a versioned CPU reference with first-update, second-update,
+  ten-update, save/resume and clipping goldens from an independent f64 implementation.
+- PT-B11 Parameter roles: a role per tensor (embedding, head, hidden matrix, vector, bias, router, expert,
+  tied) from the model's manifest, with per-role rule, learning-rate scale and weight decay; a tied tensor
+  is updated once.
+- PT-B12 Schedules: constant, linear, warmup-cosine, warmup-stable-decay, piecewise, cyclic learning rate
+  and weight decay, token-indexed as well as step-indexed, per-group scales; saved and resumed.
+- PT-B13 Optimizer diagnostics every N steps: per-group weight, gradient, update and momentum norms,
+  update/weight ratio, finite counts, orthogonalization residual, effective rank; their cost in `work`.
+
+WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
+- PT-B14 Composable objectives: weighted terms each reporting unweighted loss, weight, contribution and
+  token count; z-loss, label smoothing, multi-token prediction, intermediate-layer prediction,
+  full-distribution and top-K distillation, hidden-state alignment; gradcheck of the total.
+- PT-B15 Per-document loss and gradient utility: per-example loss from `batch_token_logprobs`; gradient
+  inner products against a target gradient through a bounded sketch (no model-sized gradient per
+  document), checked against exact per-example gradients on a tiny model.
+- PT-B16 Run control: a versioned control handle (sampling weights, learning-rate scale, checkpoint now,
+  stop after) applied at step boundaries and recorded in the resume state.
+- PT-B17 Initialization spec (distribution, std, depth scaling, muP multipliers) and `FROM_SCRATCH` for
+  qwen35, qwen35moe and huginn; tokenizer import without weights; selective-head work skipped for rows
+  with no supervised token (training-efficiency A6), with eliminated work reported, not inferred.
+
+WP-07 architecture (B-016..B-020)
+- PT-B18 Model growth: depth (layer duplication), width, heads, experts and dense-to-MoE over
+  `modelopt::surgery`, each with a lineage manifest, optimizer-state migration and a measured output
+  deviation; function preservation claimed only where an equal-logits test proves it.
+- PT-B19 Hierarchical residual streams (HiRes) as a shared component; looped prelude/core/coda options
+  on `model::looped` with cross-loop KV memory (MoLT); temporary intermediate LM head for MoE (LLAL);
+  each with forward/backward goldens and gradcheck.
+- PT-B20 MoE diagnostics: router entropy, expert load, per-expert gradient norm, inactive-expert detection
+  through `Objective::metrics`.
+
+WP-08 precision (B-021..B-024)
+- PT-B21 Low-precision training numerics on the CPU reference: FP8 E4M3/E5M2, MXFP4, NVFP4 block-scaled
+  quantize-dequantize in the training GEMM operands and gradients, stochastic rounding with unbiasedness
+  tests, deterministic and randomized Hadamard transforms, per-layer precision policy; reported as
+  emulated, never as native.
+- PT-B22 ReWY: the delta-rule backward reformulated, checked against `gdn_chunk_bwd`'s f64 oracle for
+  full, rectangular and partial chunks.
+
+WP-09 distributed (B-025..B-035, CPU part)
+- PT-B23 Rank-partitioned corpus with exposure guarantees; checkpoint resharding between world sizes
+  (`zero::checkpoint::read_logical`) for pretraining; per-rank generator state in the checkpoint; ring
+  all-reduce as a `Collective` on loopback; failure injection through `jobfault` on local processes.
+
+WP-10 accounting (B-037..B-041)
+- PT-B24 Operation ledger: forward, backward, optimizer, recomputation, evaluation and diagnostics FLOPs
+  per step from `modelcost` exact pricing (compared with 6ND within a stated tolerance on dense models);
+  each figure classified measured/calculated/estimated/unknown, unknown never reported as 0; hardware
+  identity (`perf::env`) in the record.
+
+- PT-B25 Pipeline schedules on local ranks: synchronous microbatch pipeline pretraining, then PipeTempo
+  stage-local accumulation intervals with versioned stage weights, bounded staleness and staleness
+  accounting, as a separately selected optimisation experiment (B-031, B-032).
+- PT-B26 Nested conditional computation (Nestor): conditional attention routing over substructures with
+  a dense reference on tiny inputs, sparse backward and executed-cost measurement (B-020).
+
+## Needs a GPU run or hardware
+
+- Device kernels for Lion, SGD, Adafactor and the matrix rules (bf16 Newton-Schulz GEMM chains), their
+  throughput, and matrix optimizers under parameter sharding across NCCL ranks (B-028).
+- Native FP8 (Hopper) and NVFP4/MXFP4 (Blackwell) training GEMMs and their long-horizon qualification
+  against the emulated reference (B-022, B-023); the P40 runs FP32 references only.
+- ReWY device kernels and end-to-end backward throughput (B-024).
+- Packed-row varlen attention kernels; communication overlap with backward; multi-node pretraining,
+  scaling efficiency and fabric qualification (B-029..B-036; `distributed-execution.md` C2, C7, C9).
+- MFU against measured device peaks; muP learning-rate transfer across widths; long-horizon quantized
+  pretraining runs.
+

@@ -73,6 +73,7 @@ heading and a `Scope: <one sentence>` line under it, then run `make generate/roa
 | [`modelopt`](modelopt.md) | modelopt - model optimization | Measured, budget-constrained model compression (mixed precision, KV precision, QAT/QAD, pruning, distillation, draft training) in `crates/modelopt`. |
 | [`modelstore`](modelstore.md) | modelstore | Model store resolution ladder: plan, download, convert (`crates/modelstore`). |
 | [`ouro`](ouro.md) | ouro | The Ouro looped language model (`crates/ouro`). |
+| [`pretraining`](pretraining.md) | pretraining | brain's half of the foundation-model pretraining programme (owner specification BSP-PT-SPEC-001, 2026-12-19): one pretraining contract over the shared training engine, sharded token data with document identity and exposure accounting, shape-aware optimizers and schedules, composable objectives, architecture growth and research components, low-precision training numerics, distributed pretraining and complete work accounting; the experiment policy that drives it is the orchestrator's. |
 | [`probe`](probe.md) | probe | Per-device GEMM capability probe and roofline (`model::probe`, `gpu_core::roof`). |
 | [`pulid`](pulid.md) | pulid | PuLID-FLUX identity conditioning (`crates/pulid`). |
 | [`quantized-training`](quantized-training.md) | quantized training, PEFT and memory-bounded loading | Quantized training, PEFT and memory-bounded loading over any checkpoint precision. |
