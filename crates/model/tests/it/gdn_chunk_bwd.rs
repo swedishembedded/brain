@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
-//! `model::gdn::gdn_chunk_bwd` vs. a finite-difference gradient of a host
-//! **f64** oracle, on the EXACT SAME tiny synthetic shape
-//! `crates/model/tests/it/gdn_chunk_fwd.rs` uses (`B=1,H=2,T=8,Dk=3,Dv=4,C=4`,
-//! two chunks). The host oracle here is `gdn_chunk_fwd.rs`'s own
+//! `model::gdn::gdn_chunk_bwd_with`, in both local WY forms (the reference
+//! and ReWY, `GdnWyBackward`), vs. a finite-difference gradient of a host
+//! **f64** oracle: on the shape `crates/model/tests/it/gdn_chunk_fwd.rs` uses
+//! (`B=1,H=2,T=8,Dk=3,Dv=4,C=4`, two chunks), on full square chunks, a
+//! rectangular head with two sequences, a partial last chunk (zero padding, the
+//! oracle running the real tokens alone in another chunk size) and the gate and
+//! state boundaries (strong decay, beta at exactly 0 and 1, a zero initial
+//! state, no final-state gradient). The host oracle here is `gdn_chunk_fwd.rs`'s own
 //! `host_oracle` function, copied verbatim (test binaries are separate
 //! crates, so it cannot be imported directly) rather than re-derived — this
 //! is the finite-difference-gradcheck-oracle exception in `AGENTS.md`,
@@ -17,8 +21,8 @@
 //! finite-difference check needs (a loss depending on `out` alone would never
 //! exercise `d_final_state`'s seed into the reverse chunk sweep, and vice
 //! versa). The DEVICE side seeds this same loss's gradient directly:
-//! `d_out = 1` everywhere, `d_final_state = 1` everywhere (the gradient of a
-//! plain sum is uniformly 1).
+//! `d_out = 1` on every real token (0 on padding), `d_final_state` the case's
+//! final-state weight everywhere (the gradient of a plain sum is uniform).
 //!
 //! Run on both backends (a barrier-crossing bug can return silently-wrong
 //! results on exactly one backend):
@@ -27,7 +31,7 @@
 
 use data::rng::{random_seed, Lcg};
 use gpu_core::Gpu;
-use model::gdn::{gdn_chunk_bwd, gdn_chunk_fwd_train, GdnBwdIds, GdnBwdScratch, GdnIds, GdnScratchTrain, GdnShape};
+use model::gdn::{gdn_chunk_bwd_with, gdn_chunk_fwd_train, GdnBwdIds, GdnBwdScratch, GdnIds, GdnScratchTrain, GdnShape, GdnWyBackward};
 
 const PIPES: &[(&str, &str)] = &[
     ("bmm", kernels::BMM),
@@ -266,12 +270,13 @@ fn host_oracle(
     (out, state)
 }
 
-/// `loss = sum(out) + sum(final_state)` — see this file's module doc for why
-/// this specific reduction.
+/// `loss = sum(out[real tokens]) + final_weight * sum(final_state)` over the first `real` tokens (the
+/// rest are the zero padding of a partial last chunk, which the oracle never sees) - see this file's
+/// module doc for why this reduction.
 #[allow(clippy::too_many_arguments)]
-fn loss(bn: usize, hn: usize, tn: usize, dk: usize, dv: usize, cn: usize, q: &[f64], k: &[f64], v: &[f64], g_raw: &[f64], beta: &[f64], init_state: &[f64]) -> f64 {
+fn loss(bn: usize, hn: usize, tn: usize, dk: usize, dv: usize, cn: usize, final_weight: f64, q: &[f64], k: &[f64], v: &[f64], g_raw: &[f64], beta: &[f64], init_state: &[f64]) -> f64 {
     let (out, state) = host_oracle(bn, hn, tn, dk, dv, cn, q, k, v, g_raw, beta, init_state);
-    out.iter().sum::<f64>() + state.iter().sum::<f64>()
+    out.iter().sum::<f64>() + final_weight * state.iter().sum::<f64>()
 }
 
 /// Central-difference gradient of `loss_of` w.r.t. every element of `x`.
@@ -300,64 +305,86 @@ fn to_chunk_major(b: usize, h: usize, c: usize, i: usize, hn: usize, cn: usize, 
     bhc * cn + i
 }
 
-#[brain_testutil::test]
-fn gdn_chunk_bwd_gradcheck() {
-    let g = gpu_core::testgpu::dev(PIPES);
-    let ids_v = ids(&g);
-    let bids = bwd_ids(&g);
+/// One gradient-check configuration. `t` tokens are run on the device in chunks of `chunk`; only the first
+/// `real` carry data (the rest are a partial last chunk's zero padding: zero query, key, value, gate and
+/// beta, the padding a caller of `GdnShape` applies) and the oracle runs those alone, in chunks of
+/// `oracle_chunk` (the recurrence does not depend on the chunk size, so this is an independent check).
+struct Case {
+    name: &'static str,
+    b: usize,
+    h: usize,
+    t: usize,
+    real: usize,
+    dk: usize,
+    dv: usize,
+    chunk: usize,
+    oracle_chunk: usize,
+    /// Raw log-decay per token, drawn uniform in `[lo, hi]`.
+    gate: (f32, f32),
+    /// Force beta to the boundary values 0 and 1 on alternate tokens instead of drawing it.
+    beta_boundary: bool,
+    /// Initial state scale (0: a zero initial state).
+    init_scale: f32,
+    /// Seed of `d_final_state` (0: a caller that does not use the final state).
+    final_weight: f32,
+    seed: u64,
+}
 
-    // Exact same tiny shape as gdn_chunk_fwd.rs.
-    let (bn, hn, tn, dk, dv, cn) = (1usize, 2usize, 8usize, 3usize, 4usize, 4usize);
+/// Run `form` on `case` against finite differences of the f64 oracle; panics on any gradient off by more
+/// than `1e-3` absolute and relative. Returns the backward's dispatch count.
+fn check_case(g: &Gpu, case: &Case, form: GdnWyBackward) -> usize {
+    let ids_v = ids(g);
+    let bids = bwd_ids(g);
+    let Case { b: bn, h: hn, t: tn, real, dk, dv, chunk: cn, .. } = *case;
     let n_chunks = tn / cn;
     let bh = bn * hn;
     let bhc = bh * n_chunks;
 
-    let mut rng = Lcg::new(random_seed());
-    let q_h: Vec<f32> = rng.vec_scaled(bn * hn * tn * dk, 1.0);
-    let k_h: Vec<f32> = rng.vec_scaled(bn * hn * tn * dk, 1.0);
-    let v_h: Vec<f32> = rng.vec_scaled(bn * hn * tn * dv, 1.0);
-    let g_h: Vec<f32> = (0..bn * hn * tn).map(|_| rng.scaled(0.4) - 0.2).collect();
-    let beta_h: Vec<f32> = (0..bn * hn * tn).map(|_| rng.unit()).collect();
-    let init_state_h: Vec<f32> = rng.vec_scaled(bh * dk * dv, 0.5);
+    let mut rng = Lcg::new(case.seed);
+    // Natural layout [b, h, real, d] for the oracle.
+    let q_h: Vec<f32> = rng.vec_scaled(bh * real * dk, 1.0);
+    let k_h: Vec<f32> = rng.vec_scaled(bh * real * dk, 1.0);
+    let v_h: Vec<f32> = rng.vec_scaled(bh * real * dv, 1.0);
+    let (lo, hi) = case.gate;
+    let g_h: Vec<f32> = (0..bh * real).map(|_| lo + rng.unit() * (hi - lo)).collect();
+    let beta_h: Vec<f32> = (0..bh * real).map(|i| if case.beta_boundary { (i % 2) as f32 } else { rng.unit() }).collect();
+    let init_state_h: Vec<f32> = rng.vec_scaled(bh * dk * dv, 1.0).iter().map(|x| x * case.init_scale).collect();
 
     let to_f64 = |v: &[f32]| -> Vec<f64> { v.iter().map(|&x| x as f64).collect() };
-    let mut q64 = to_f64(&q_h);
-    let mut k64 = to_f64(&k_h);
-    let mut v64 = to_f64(&v_h);
-    let mut g64 = to_f64(&g_h);
-    let mut beta64 = to_f64(&beta_h);
-    let mut init64 = to_f64(&init_state_h);
+    let (mut q64, mut k64, mut v64) = (to_f64(&q_h), to_f64(&k_h), to_f64(&v_h));
+    let (mut g64, mut beta64, mut init64) = (to_f64(&g_h), to_f64(&beta_h), to_f64(&init_state_h));
+    let (oc, fw) = (case.oracle_chunk, case.final_weight as f64);
 
-    // ---- finite-difference gradients, host f64 oracle ----
+    // ---- finite-difference gradients, host f64 oracle over the real tokens ----
     let eps = 1e-4;
-    let d_query_fd = fd_grad(&mut q64, eps, |q| loss(bn, hn, tn, dk, dv, cn, q, &k64, &v64, &g64, &beta64, &init64));
-    let d_key_fd = fd_grad(&mut k64, eps, |k| loss(bn, hn, tn, dk, dv, cn, &q64, k, &v64, &g64, &beta64, &init64));
-    let d_value_fd = fd_grad(&mut v64, eps, |v| loss(bn, hn, tn, dk, dv, cn, &q64, &k64, v, &g64, &beta64, &init64));
-    let d_raw_g_fd = fd_grad(&mut g64, eps, |gr| loss(bn, hn, tn, dk, dv, cn, &q64, &k64, &v64, gr, &beta64, &init64));
-    let d_beta_fd = fd_grad(&mut beta64, eps, |be| loss(bn, hn, tn, dk, dv, cn, &q64, &k64, &v64, &g64, be, &init64));
-    let d_init_fd = fd_grad(&mut init64, eps, |is| loss(bn, hn, tn, dk, dv, cn, &q64, &k64, &v64, &g64, &beta64, is));
+    let d_query_fd = fd_grad(&mut q64, eps, |q| loss(bn, hn, real, dk, dv, oc, fw, q, &k64, &v64, &g64, &beta64, &init64));
+    let d_key_fd = fd_grad(&mut k64, eps, |k| loss(bn, hn, real, dk, dv, oc, fw, &q64, k, &v64, &g64, &beta64, &init64));
+    let d_value_fd = fd_grad(&mut v64, eps, |v| loss(bn, hn, real, dk, dv, oc, fw, &q64, &k64, v, &g64, &beta64, &init64));
+    let d_raw_g_fd = fd_grad(&mut g64, eps, |gr| loss(bn, hn, real, dk, dv, oc, fw, &q64, &k64, &v64, gr, &beta64, &init64));
+    let d_beta_fd = fd_grad(&mut beta64, eps, |be| loss(bn, hn, real, dk, dv, oc, fw, &q64, &k64, &v64, &g64, be, &init64));
+    let d_init_fd = fd_grad(&mut init64, eps, |is| loss(bn, hn, real, dk, dv, oc, fw, &q64, &k64, &v64, &g64, &beta64, is));
 
-    // ---- device buffers, chunk-major layout per model::gdn's contract ----
+    // ---- device buffers, chunk-major layout per model::gdn's contract; padding stays zero ----
     let mut q_cm = vec![0f32; bhc * cn * dk];
     let mut k_cm = vec![0f32; bhc * cn * dk];
     let mut v_cm = vec![0f32; bhc * cn * dv];
     let mut g_cm = vec![0f32; bhc * cn];
     let mut beta_cm = vec![0f32; bhc * cn];
+    let mut d_out_cm = vec![0f32; bhc * cn * dv];
     for b in 0..bn {
         for h in 0..hn {
-            for c in 0..n_chunks {
-                for i in 0..cn {
-                    let t = c * cn + i;
-                    for d in 0..dk {
-                        q_cm[to_chunk_major_d(b, h, c, i, d, hn, cn, bh, dk)] = q_h[((b * hn + h) * tn + t) * dk + d];
-                        k_cm[to_chunk_major_d(b, h, c, i, d, hn, cn, bh, dk)] = k_h[((b * hn + h) * tn + t) * dk + d];
-                    }
-                    for d in 0..dv {
-                        v_cm[to_chunk_major_d(b, h, c, i, d, hn, cn, bh, dv)] = v_h[((b * hn + h) * tn + t) * dv + d];
-                    }
-                    g_cm[to_chunk_major(b, h, c, i, hn, cn, bh)] = g_h[(b * hn + h) * tn + t];
-                    beta_cm[to_chunk_major(b, h, c, i, hn, cn, bh)] = beta_h[(b * hn + h) * tn + t];
+            for t in 0..real {
+                let (c, i) = (t / cn, t % cn);
+                for d in 0..dk {
+                    q_cm[to_chunk_major_d(b, h, c, i, d, hn, cn, bh, dk)] = q_h[((b * hn + h) * real + t) * dk + d];
+                    k_cm[to_chunk_major_d(b, h, c, i, d, hn, cn, bh, dk)] = k_h[((b * hn + h) * real + t) * dk + d];
                 }
+                for d in 0..dv {
+                    v_cm[to_chunk_major_d(b, h, c, i, d, hn, cn, bh, dv)] = v_h[((b * hn + h) * real + t) * dv + d];
+                    d_out_cm[to_chunk_major_d(b, h, c, i, d, hn, cn, bh, dv)] = 1.0;
+                }
+                g_cm[to_chunk_major(b, h, c, i, hn, cn, bh)] = g_h[(b * hn + h) * real + t];
+                beta_cm[to_chunk_major(b, h, c, i, hn, cn, bh)] = beta_h[(b * hn + h) * real + t];
             }
         }
     }
@@ -372,26 +399,16 @@ fn gdn_chunk_bwd_gradcheck() {
     let shape = GdnShape { b: bn as u32, h: hn as u32, t: tn as u32, dk: dk as u32, dv: dv as u32, chunk: cn as u32 };
 
     // ---- GdnScratchTrain buffers ----
-    let g_cs = g.storage((bhc * cn) as u64);
-    let exp_g_cs = g.storage((bhc * cn) as u64);
-    let k_beta = g.storage((bhc * cn * dk) as u64);
-    let v_beta = g.storage((bhc * cn * dv) as u64);
-    let k_beta_decay = g.storage((bhc * cn * dk) as u64);
-    let decay_mask = g.storage((bhc * cn * cn) as u64);
-    let raw_attn0 = g.storage((bhc * cn * cn) as u64);
-    let attn0 = g.storage((bhc * cn * cn) as u64);
-    let t_mat = g.storage((bhc * cn * cn) as u64);
-    let u_buf = g.storage((bhc * cn * dv) as u64);
-    let w_buf = g.storage((bhc * cn * dk) as u64);
-    let raw_intra = g.storage((bhc * cn * cn) as u64);
-    let intra_scores = g.storage((bhc * cn * cn) as u64);
-    let q_scaled = g.storage((bh * cn * dk) as u64);
-    let decay_scale = g.storage((bh * cn) as u64);
-    let decayed_k = g.storage((bh * cn * dk) as u64);
-    let v_prime = g.storage((bh * cn * dv) as u64);
-    let v_new = g.storage((bh * cn * dv) as u64);
-    let decay_scale_hist = g.storage((bhc * cn) as u64);
-    let state_history = g.storage(((n_chunks + 1) * bh * dk * dv) as u64);
+    let cells = |n: usize| g.storage(n as u64);
+    let (g_cs, exp_g_cs, decay_scale_hist) = (cells(bhc * cn), cells(bhc * cn), cells(bhc * cn));
+    let (k_beta, k_beta_decay, w_buf) = (cells(bhc * cn * dk), cells(bhc * cn * dk), cells(bhc * cn * dk));
+    let (v_beta, u_buf) = (cells(bhc * cn * dv), cells(bhc * cn * dv));
+    let (decay_mask, raw_attn0, attn0, t_mat) = (cells(bhc * cn * cn), cells(bhc * cn * cn), cells(bhc * cn * cn), cells(bhc * cn * cn));
+    let (raw_intra, intra_scores) = (cells(bhc * cn * cn), cells(bhc * cn * cn));
+    let (q_scaled, decayed_k) = (cells(bh * cn * dk), cells(bh * cn * dk));
+    let decay_scale = cells(bh * cn);
+    let (v_prime, v_new) = (cells(bh * cn * dv), cells(bh * cn * dv));
+    let state_history = cells((n_chunks + 1) * bh * dk * dv);
 
     let scratch_train = GdnScratchTrain {
         g_cs: &g_cs,
@@ -416,29 +433,24 @@ fn gdn_chunk_bwd_gradcheck() {
         state_history: &state_history,
     };
 
-    let out = g.storage((bhc * cn * dv) as u64);
-    let final_state = g.storage((bh * dk * dv) as u64);
+    let out = cells(bhc * cn * dv);
+    let final_state = cells(bh * dk * dv);
 
-    let fwd_steps = gdn_chunk_fwd_train(&g, &ids_v, &bids, &shape, &query, &key, &value, &raw_g, &beta, &initial_state, &scratch_train, &out, &final_state);
+    let fwd_steps = gdn_chunk_fwd_train(g, &ids_v, &bids, &shape, &query, &key, &value, &raw_g, &beta, &initial_state, &scratch_train, &out, &final_state);
     g.submit(&[&t_mat, &decay_scale_hist, &state_history], &fwd_steps);
 
-    // ---- cross-check: gdn_chunk_fwd_train's own out/final_state should
-    // match the f64 host oracle (same tolerance as gdn_chunk_fwd.rs) before
-    // trusting the backward gradcheck built on top of it. ----
-    let (want_out, want_state) = host_oracle(bn, hn, tn, dk, dv, cn, &q64, &k64, &v64, &g64, &beta64, &init64);
+    // ---- cross-check: gdn_chunk_fwd_train's own out/final_state against the f64 host oracle (same
+    // tolerance as gdn_chunk_fwd.rs) before trusting the backward gradcheck built on top of it ----
+    let (want_out, want_state) = host_oracle(bn, hn, real, dk, dv, oc, &q64, &k64, &v64, &g64, &beta64, &init64);
     let got_out_cm = g.read(&out, bhc * cn * dv);
     let got_state = g.read(&final_state, bh * dk * dv);
     let mut worst_fwd = 0f64;
     for b in 0..bn {
         for h in 0..hn {
-            for c in 0..n_chunks {
-                for i in 0..cn {
-                    let t = c * cn + i;
-                    for d in 0..dv {
-                        let got = got_out_cm[to_chunk_major_d(b, h, c, i, d, hn, cn, bh, dv)] as f64;
-                        let want = want_out[((b * hn + h) * tn + t) * dv + d];
-                        worst_fwd = worst_fwd.max((got - want).abs());
-                    }
+            for t in 0..real {
+                for d in 0..dv {
+                    let got = got_out_cm[to_chunk_major_d(b, h, t / cn, t % cn, d, hn, cn, bh, dv)] as f64;
+                    worst_fwd = worst_fwd.max((got - want_out[((b * hn + h) * real + t) * dv + d]).abs());
                 }
             }
         }
@@ -446,35 +458,16 @@ fn gdn_chunk_bwd_gradcheck() {
     for (&got, &want) in got_state.iter().zip(&want_state) {
         worst_fwd = worst_fwd.max((got as f64 - want).abs());
     }
-    assert!(worst_fwd < 1e-4, "gdn_chunk_fwd_train forward cross-check: worst |delta| = {worst_fwd:e}");
-    eprintln!("gdn_chunk_fwd_train forward cross-check: worst |delta| = {worst_fwd:e}");
+    assert!(worst_fwd < 1e-4, "{}: gdn_chunk_fwd_train forward cross-check: worst |delta| = {worst_fwd:e}", case.name);
 
     // ---- GdnBwdScratch buffers ----
-    let d_decayed_k = g.storage((bhc * cn * dk) as u64);
-    let d_q_scaled = g.storage((bhc * cn * dk) as u64);
-    let d_v_new = g.storage((bhc * cn * dv) as u64);
-    let d_decay_scale = g.storage((bhc * cn) as u64);
-    let v_prime_all = g.storage((bhc * cn * dv) as u64);
-    let v_new_all = g.storage((bhc * cn * dv) as u64);
-    let decayed_k_all = g.storage((bhc * cn * dk) as u64);
-    let q_scaled_all = g.storage((bhc * cn * dk) as u64);
-    let state_a = g.storage((bh * dk * dv) as u64);
-    let d_raw_intra = g.storage((bhc * cn * cn) as u64);
-    let d_k_beta_decay = g.storage((bhc * cn * dk) as u64);
-    let d_v_beta = g.storage((bhc * cn * dv) as u64);
-    let d_raw_attn0 = g.storage((bhc * cn * cn) as u64);
-    let d_attn0 = g.storage((bhc * cn * cn) as u64);
-    let d_g_cs = g.storage((bhc * cn) as u64);
-    let d_exp_g_cs = g.storage((bhc * cn) as u64);
-    let d_t_mat = g.storage((bhc * cn * cn) as u64);
-    let d_u = g.storage((bhc * cn * dv) as u64);
-    let d_w = g.storage((bhc * cn * dk) as u64);
-    let d_intra_scores = g.storage((bhc * cn * cn) as u64);
-    let d_decay_mask = g.storage((bhc * cn * cn) as u64);
-    let d_k_beta = g.storage((bhc * cn * dk) as u64);
-    let dot_scratch = g.storage((bhc * cn) as u64);
-    let mul_scratch = g.storage((bhc * cn) as u64);
-    let mul_scratch_cc = g.storage((bhc * cn * cn) as u64);
+    let (d_decayed_k, d_q_scaled, decayed_k_all, q_scaled_all) = (cells(bhc * cn * dk), cells(bhc * cn * dk), cells(bhc * cn * dk), cells(bhc * cn * dk));
+    let (d_k_beta_decay, d_w, d_k_beta) = (cells(bhc * cn * dk), cells(bhc * cn * dk), cells(bhc * cn * dk));
+    let (d_v_new, v_prime_all, v_new_all, d_v_beta, d_u) = (cells(bhc * cn * dv), cells(bhc * cn * dv), cells(bhc * cn * dv), cells(bhc * cn * dv), cells(bhc * cn * dv));
+    let (d_decay_scale, d_g_cs, d_exp_g_cs, dot_scratch, mul_scratch) = (cells(bhc * cn), cells(bhc * cn), cells(bhc * cn), cells(bhc * cn), cells(bhc * cn));
+    let state_a = cells(bh * dk * dv);
+    let (d_raw_intra, d_raw_attn0, d_attn0, d_t_mat) = (cells(bhc * cn * cn), cells(bhc * cn * cn), cells(bhc * cn * cn), cells(bhc * cn * cn));
+    let (d_intra_scores, d_decay_mask, mul_scratch_cc) = (cells(bhc * cn * cn), cells(bhc * cn * cn), cells(bhc * cn * cn));
 
     let bwd_scratch = GdnBwdScratch {
         d_decayed_k: &d_decayed_k,
@@ -505,18 +498,19 @@ fn gdn_chunk_bwd_gradcheck() {
         d_state_hist: None,
     };
 
-    let d_out = g.storage_init("d_out", &vec![1f32; bhc * cn * dv]);
-    let d_final_state = g.storage_init("d_final_state", &vec![1f32; bh * dk * dv]);
+    let d_out = g.storage_init("d_out", &d_out_cm);
+    let d_final_state = g.storage_init("d_final_state", &vec![case.final_weight; bh * dk * dv]);
 
-    let d_query = g.storage((bhc * cn * dk) as u64);
-    let d_key = g.storage((bhc * cn * dk) as u64);
-    let d_value = g.storage((bhc * cn * dv) as u64);
-    let d_raw_g = g.storage((bhc * cn) as u64);
-    let d_beta = g.storage((bhc * cn) as u64);
-    let d_initial_state = g.storage((bh * dk * dv) as u64);
+    let d_query = cells(bhc * cn * dk);
+    let d_key = cells(bhc * cn * dk);
+    let d_value = cells(bhc * cn * dv);
+    let d_raw_g = cells(bhc * cn);
+    let d_beta = cells(bhc * cn);
+    let d_initial_state = cells(bh * dk * dv);
 
-    let bwd_steps = gdn_chunk_bwd(
-        &g,
+    let bwd_steps = gdn_chunk_bwd_with(
+        form,
+        g,
         &ids_v,
         &bids,
         &shape,
@@ -535,23 +529,7 @@ fn gdn_chunk_bwd_gradcheck() {
         &d_beta,
         &d_initial_state,
     );
-    // Pins item 19's reverse-cumsum dispatch count at ONE fused dispatch
-    // (was `c-1 = 3` separate per-row-index dispatches before M5.8's
-    // fusion) -- see `gdn_chunk_fwd.rs`'s matching assertion for the
-    // forward half (that fusion is shared: `gdn_chunk_fwd_train` above
-    // calls the same `gdn_chunk_fwd_prefix` `gdn_chunk_fwd` does) -- AND
-    // (M5.11) item 15's UT-transform-backward closed form at TWO fused
-    // `bmm` dispatches, independent of `c` (was `2*(c-1) = 6` sequential
-    // per-row-index dispatches at this test's `cn=4` before M5.11's
-    // closed form: `77 - 6 + 2 = 73`), plus four recompute dispatches per chunk
-    // (`v_prime`, `v_new`, `decayed_k`, `q_scaled`: they are no longer saved by
-    // the forward, which dropped the same four commits) at this test's two
-    // chunks: `73 + 4*2 = 81`. At Qwen3.8-27B's real `c=64` shape
-    // this same closed form collapses `2*(c-1) = 126` dispatches to `2`.
-    // 47 whole-tensor dispatches (the `d_state`-free recomputation and gradients of Phase 1, and
-// all of Phase 2: item 15's closed-form UT backward, M5.11, and item 19's fused reverse
-// cumsum, M5.8) plus the six the reverse sweep spends on each chunk.
-assert_eq!(bwd_steps.len(), 47 + 6 * n_chunks, "gdn_chunk_bwd dispatch count regressed");
+    let dispatches = bwd_steps.len();
     g.submit(&[&d_g_cs, &d_exp_g_cs, &d_u, &d_decay_mask, &d_query, &d_key, &d_beta], &bwd_steps);
 
     let got_d_query = g.read(&d_query, bhc * cn * dk);
@@ -561,8 +539,7 @@ assert_eq!(bwd_steps.len(), 47 + 6 * n_chunks, "gdn_chunk_bwd dispatch count reg
     let got_d_beta = g.read(&d_beta, bhc * cn);
     let got_d_init = g.read(&d_initial_state, bh * dk * dv);
 
-    // ---- compare, converting the device's chunk-major layout back to
-    // natural [b,h,t,d] to match the FD gradient's own layout ----
+    // ---- compare the real tokens, converting the device's chunk-major layout back to natural [b,h,t,d] ----
     let mut worst_abs = 0f64;
     let mut worst_rel = 0f64;
     let mut check = |name: &str, got: f64, want: f64| {
@@ -570,36 +547,83 @@ assert_eq!(bwd_steps.len(), 47 + 6 * n_chunks, "gdn_chunk_bwd dispatch count reg
         let rel = d / want.abs().max(1e-6);
         worst_abs = worst_abs.max(d);
         worst_rel = worst_rel.max(rel);
-        assert!(d < 1e-3 || rel < 1e-3, "{name}: got {got} want {want} (abs {d:e}, rel {rel:e})");
+        assert!(d < 1e-3 || rel < 1e-3, "{} {form:?} {name}: got {got} want {want} (abs {d:e}, rel {rel:e})", case.name);
     };
-
     for b in 0..bn {
         for h in 0..hn {
-            for c in 0..n_chunks {
-                for i in 0..cn {
-                    let t = c * cn + i;
-                    for d in 0..dk {
-                        let cm = to_chunk_major_d(b, h, c, i, d, hn, cn, bh, dk);
-                        let nat = ((b * hn + h) * tn + t) * dk + d;
-                        check("d_query", got_d_query[cm] as f64, d_query_fd[nat]);
-                        check("d_key", got_d_key[cm] as f64, d_key_fd[nat]);
-                    }
-                    for d in 0..dv {
-                        let cm = to_chunk_major_d(b, h, c, i, d, hn, cn, bh, dv);
-                        let nat = ((b * hn + h) * tn + t) * dv + d;
-                        check("d_value", got_d_value[cm] as f64, d_value_fd[nat]);
-                    }
-                    let cm = to_chunk_major(b, h, c, i, hn, cn, bh);
-                    let nat = (b * hn + h) * tn + t;
-                    check("d_raw_g", got_d_raw_g[cm] as f64, d_raw_g_fd[nat]);
-                    check("d_beta", got_d_beta[cm] as f64, d_beta_fd[nat]);
+            for t in 0..real {
+                let (c, i) = (t / cn, t % cn);
+                for d in 0..dk {
+                    let cm = to_chunk_major_d(b, h, c, i, d, hn, cn, bh, dk);
+                    let nat = ((b * hn + h) * real + t) * dk + d;
+                    check("d_query", got_d_query[cm] as f64, d_query_fd[nat]);
+                    check("d_key", got_d_key[cm] as f64, d_key_fd[nat]);
                 }
+                for d in 0..dv {
+                    let cm = to_chunk_major_d(b, h, c, i, d, hn, cn, bh, dv);
+                    check("d_value", got_d_value[cm] as f64, d_value_fd[((b * hn + h) * real + t) * dv + d]);
+                }
+                let cm = to_chunk_major(b, h, c, i, hn, cn, bh);
+                let nat = (b * hn + h) * real + t;
+                check("d_raw_g", got_d_raw_g[cm] as f64, d_raw_g_fd[nat]);
+                check("d_beta", got_d_beta[cm] as f64, d_beta_fd[nat]);
             }
         }
     }
     for (&got, &want) in got_d_init.iter().zip(&d_init_fd) {
         check("d_initial_state", got as f64, want);
     }
+    eprintln!("{} {form:?}: forward worst {worst_fwd:e}, gradients worst abs {worst_abs:e}, worst rel {worst_rel:e}", case.name);
+    dispatches
+}
 
-    eprintln!("gdn_chunk_bwd_gradcheck: worst abs = {worst_abs:e}, worst rel = {worst_rel:e}");
+/// The original gate: `B=1,H=2,T=8,Dk=3,Dv=4,C=4` (gdn_chunk_fwd.rs's shape), a fresh random draw each run.
+fn original_case() -> Case {
+    Case { name: "original", b: 1, h: 2, t: 8, real: 8, dk: 3, dv: 4, chunk: 4, oracle_chunk: 4, gate: (-0.2, 0.2), beta_boundary: false, init_scale: 0.5, final_weight: 1.0, seed: random_seed() }
+}
+
+/// Full, rectangular, partial-chunk and gate/state-boundary configurations.
+fn boundary_cases() -> [Case; 4] {
+    [
+        // seed: fixed inputs, so each case's tolerance is a property of these inputs and not of a draw
+        Case { name: "full square chunks", b: 1, h: 2, t: 12, real: 12, dk: 4, dv: 4, chunk: 4, oracle_chunk: 4, gate: (-0.5, 0.0), beta_boundary: false, init_scale: 0.5, final_weight: 1.0, seed: 0x5eed_0001 },
+        // seed: fixed inputs (see above)
+        Case { name: "rectangular dk<dv, two sequences", b: 2, h: 1, t: 8, real: 8, dk: 3, dv: 6, chunk: 4, oracle_chunk: 2, gate: (-0.3, 0.0), beta_boundary: false, init_scale: 0.5, final_weight: 1.0, seed: 0x5eed_0002 },
+        // seed: fixed inputs (see above)
+        Case { name: "partial last chunk (6 of 8 tokens)", b: 1, h: 2, t: 8, real: 6, dk: 5, dv: 3, chunk: 4, oracle_chunk: 2, gate: (-0.4, 0.0), beta_boundary: false, init_scale: 0.5, final_weight: 1.0, seed: 0x5eed_0003 },
+        // Strong decay (exp(g) down to e^-4 per token, so a chunk's cumulative decay spans e^-16), beta at
+        // exactly 0 and 1, a zero initial state and no final-state gradient.
+        // seed: fixed inputs (see above)
+        Case { name: "gate and state boundaries", b: 1, h: 2, t: 12, real: 12, dk: 3, dv: 4, chunk: 4, oracle_chunk: 3, gate: (-4.0, 0.0), beta_boundary: true, init_scale: 0.0, final_weight: 0.0, seed: 0x5eed_0004 },
+    ]
+}
+
+#[brain_testutil::test]
+fn gdn_chunk_bwd_gradcheck() {
+    let g = gpu_core::testgpu::dev(PIPES);
+    let case = original_case();
+    let n_chunks = case.t / case.chunk;
+    let dispatches = check_case(&g, &case, GdnWyBackward::Reference);
+    // 47 whole-tensor dispatches (the `d_state`-free recomputation and gradients of Phase 1, and all of
+    // Phase 2: item 15's closed-form UT backward, M5.11, and item 19's fused reverse cumsum, M5.8) plus
+    // the six the reverse sweep spends on each chunk.
+    assert_eq!(dispatches, 47 + 6 * n_chunks, "gdn_chunk_bwd dispatch count regressed");
+    for case in boundary_cases() {
+        check_case(&g, &case, GdnWyBackward::Reference);
+    }
+}
+
+/// ReWY (`GdnWyBackward::ReWy`): every gradient of every configuration against the same f64 oracle and
+/// tolerance as the reference backward, in five fewer dispatches (seven local WY products and the `d_u`
+/// copy become three products).
+#[brain_testutil::test]
+fn rewy_backward_matches_the_f64_oracle_on_every_chunk_shape() {
+    let g = gpu_core::testgpu::dev(PIPES);
+    let case = original_case();
+    let n_chunks = case.t / case.chunk;
+    let dispatches = check_case(&g, &case, GdnWyBackward::ReWy);
+    assert_eq!(dispatches, 42 + 6 * n_chunks, "ReWY dispatch count");
+    for case in boundary_cases() {
+        check_case(&g, &case, GdnWyBackward::ReWy);
+    }
 }

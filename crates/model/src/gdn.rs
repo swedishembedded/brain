@@ -147,6 +147,12 @@
 //! summary level; the full per-step derivation lived in the porting task this
 //! module was written against and is reproduced in this function's doc only
 //! at the level a future maintainer needs to extend it, not line-for-line.
+//!
+//! The local WY (UT-transform) part of that backward has two algebraic forms,
+//! chosen explicitly through [`gdn_chunk_bwd_with`]: the reference expanded
+//! graph (seven local products, what [`gdn_chunk_bwd`] runs) and ReWY's
+//! residual-system pullback (three products); [`GdnWyBackward`] derives the
+//! second from the first.
 
 use gpu_core::{f, DeviceBuffer, Gpu, Step};
 
@@ -1893,16 +1899,88 @@ pub fn gdn_chunk_bwd(
     d_beta: &DeviceBuffer,
     d_initial_state: &DeviceBuffer,
 ) -> Vec<Step> {
+    gdn_chunk_bwd_with(GdnWyBackward::Reference, g, ids, bwd_ids, shape, query, key, value, beta, saved, d_out, d_final_state, bwd, d_query, d_key, d_value, d_raw_g, d_beta, d_initial_state)
+}
+
+/// Which algebra the backward takes through a chunk's local WY (UT) representation. Selected
+/// explicitly by the caller of [`gdn_chunk_bwd_with`]; [`gdn_chunk_bwd`] is always the reference.
+///
+/// ## The local WY backward, and the ReWY reformulation
+///
+/// Per chunk, with `T = (I - attn0)^-1` (forward steps 6-7), `Vb = value*beta`, `Kbd = key*beta*exp(g_cs)`,
+/// `U = T Vb`, `W = T Kbd` (steps 8-9), the chunk's state `S` (`state_in`) and the corrected values
+/// `R = v_new = U - W S` (step 10). Let `Rbar = dL/dR` (`d_v_new`, complete after the reverse sweep).
+///
+/// [`GdnWyBackward::Reference`] differentiates the expanded graph: `dU = Rbar`, `dW = -Rbar S^T`, then
+/// `dT = dW Kbd^T + dU Vb^T`, `dKbd = T^T dW`, `dVb = T^T dU` and the inverse adjoint
+/// `d_attn0 = T^T dT T^T`: seven matrix products (`dW`, two for `dT`, `dKbd`, `dVb`, two for the inverse
+/// adjoint).
+///
+/// [`GdnWyBackward::ReWy`] (arXiv 2611.01940, "ReWY: Faster Backpropagation for Delta-Rule Attention - From 7
+/// to 3 Matrix Multiplications") treats the correction as one triangular residual system
+/// `(I - attn0) R = Vb - Kbd S` and differentiates that instead. With the one shared sensitivity
+/// `P = T^T Rbar`:
+///
+/// * `dT = dW Kbd^T + dU Vb^T = Rbar (Vb - Kbd S)^T`, so
+///   `d_attn0 = T^T dT T^T = (T^T Rbar) (T (Vb - Kbd S))^T = P R^T`;
+/// * `dKbd = T^T dW = -(T^T Rbar) S^T = -P S^T`;
+/// * `dVb = T^T dU = P`.
+///
+/// Three products (`P`, `P R^T`, `P S^T`) replace the seven; `dW`, `dT` and the inverse adjoint are never
+/// formed. Every gradient is the reference's in exact arithmetic (the identities above are exact, not a
+/// truncation), and `R` (`v_new_all`) and `S` (`state_history`) are already on hand from the sweep. Like
+/// the reference's `d_attn0`, `P R^T` is dense; only its strictly lower part is read
+/// (`gdn_mask_strict_lower_bwd.wgsl`). The paper's further identities (centred matrix contractions for
+/// vector gates, Gram elimination of `K K^T` for scalar gates) are not applied here: everything outside
+/// the local WY products is the reference sequence unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GdnWyBackward {
+    /// The expanded graph through `dT` and the inverse adjoint (seven local products); also the only form
+    /// the fused tensor-core backward implements.
+    Reference,
+    /// The residual-system pullback (three local products), portable `bmm` sequence only.
+    ReWy,
+}
+
+/// [`gdn_chunk_bwd`] with the local WY backward chosen by `form` ([`GdnWyBackward`]). Same buffers, same
+/// outputs, same caller-zeroing contract ([`GdnBwdScratch`]); under [`GdnWyBackward::ReWy`] the
+/// `d_t_mat`, `d_u` and `d_w` scratch are not touched, and the fused tensor-core backward (which
+/// implements the reference algebra) is never taken.
+#[allow(clippy::too_many_arguments)]
+pub fn gdn_chunk_bwd_with(
+    form: GdnWyBackward,
+    g: &Gpu,
+    ids: &GdnIds,
+    bwd_ids: &GdnBwdIds,
+    shape: &GdnShape,
+    query: &DeviceBuffer,
+    key: &DeviceBuffer,
+    value: &DeviceBuffer,
+    beta: &DeviceBuffer,
+    saved: &GdnScratchTrain,
+    d_out: &DeviceBuffer,
+    d_final_state: &DeviceBuffer,
+    bwd: &GdnBwdScratch,
+    d_query: &DeviceBuffer,
+    d_key: &DeviceBuffer,
+    d_value: &DeviceBuffer,
+    d_raw_g: &DeviceBuffer,
+    d_beta: &DeviceBuffer,
+    d_initial_state: &DeviceBuffer,
+) -> Vec<Step> {
     let (dk, dv, c) = (shape.dk, shape.dv, shape.chunk);
     let n_chunks = shape.n_chunks();
     let bh = shape.bh();
     let bhc = shape.bhc();
     let scale = 1.0f32 / (dk as f32).sqrt();
+    let rewy = form == GdnWyBackward::ReWy;
 
     // Tensor cores: the reverse sweep as one launch and everything else as a second, one block per
     // (head, chunk). Declined (no scratch, no device support, shape) means the sequence below.
-    if let Some(steps) = bwd_tensor_core(g, ids, shape, [query, key, value, beta], saved, d_out, d_final_state, bwd, [d_query, d_key, d_value, d_raw_g, d_beta], d_initial_state, 0) {
-        return steps;
+    if !rewy {
+        if let Some(steps) = bwd_tensor_core(g, ids, shape, [query, key, value, beta], saved, d_out, d_final_state, bwd, [d_query, d_key, d_value, d_raw_g, d_beta], d_initial_state, 0) {
+            return steps;
+        }
     }
 
     let bmm = |kernel: usize, batch: u32, m: u32, k: u32, n: u32, ta: bool, tb: bool, alpha: f32, a: &DeviceBuffer, a_off: u32, b: &DeviceBuffer, b_off: u32, o: &DeviceBuffer, o_off: u32| {
@@ -2033,28 +2111,36 @@ pub fn gdn_chunk_bwd(
     steps.push(g.step(bwd_ids.decay_scale_bwd, &[bwd.d_decay_scale, saved.decay_scale_hist, bwd.d_g_cs], &[bhc, c, 0], bhc * c));
     steps.push(g.step(bwd_ids.decay_scale_bwd_last, &[bwd.d_decay_scale, saved.decay_scale_hist, bwd.d_g_cs], &[bhc, c, 0], bhc));
 
-    // ---- item 8: v_new = u_c - v_prime (sub) backward ----
-    // d_u += d_v_new (identity pass-through; single producer, via splice)
-    steps.push(splice(bwd.d_v_new, bwd.d_u, 0, vd));
+    if rewy {
+        // ==================== Phase 2 (ReWY): the residual pullback ====================
+        // P = T^T d_v_new is d_v_beta itself (`GdnWyBackward`'s derivation).
+        steps.push(bmm(ids.bmm, bhc, c, c, dv, true, false, 1.0, saved.t_mat, 0, bwd.d_v_new, 0, bwd.d_v_beta, 0));
+        // d_k_beta_decay = -P @ state_in^T
+        steps.push(bmm(ids.bmm, bhc, c, dv, dk, false, true, -1.0, bwd.d_v_beta, 0, saved.state_history, 0, bwd.d_k_beta_decay, 0));
+    } else {
+        // ---- item 8: v_new = u_c - v_prime (sub) backward ----
+        // d_u += d_v_new (identity pass-through; single producer, via splice)
+        steps.push(splice(bwd.d_v_new, bwd.d_u, 0, vd));
 
-    // ---- item 9: v_prime = w_c @ state_in (bmm) backward, the `d_w` half ----
-    // d_w[c,p] = -sum_q d_v_new[c,q]*state_in[p,q]  (single producer)
-    steps.push(bmm(ids.bmm, bhc, c, dv, dk, false, true, -1.0, bwd.d_v_new, 0, saved.state_history, 0, bwd.d_w, 0));
+        // ---- item 9: v_prime = w_c @ state_in (bmm) backward, the `d_w` half ----
+        // d_w[c,p] = -sum_q d_v_new[c,q]*state_in[p,q]  (single producer)
+        steps.push(bmm(ids.bmm, bhc, c, dv, dk, false, true, -1.0, bwd.d_v_new, 0, saved.state_history, 0, bwd.d_w, 0));
 
-    // ==================== Phase 2: whole-tensor, reverse forward-step order ====================
+        // ==================== Phase 2: whole-tensor, reverse forward-step order ====================
 
-    // ---- item 10: w = t_mat @ k_beta_decay (bmm) backward ----
-    steps.push(bmm(ids.bmm, bhc, c, dk, c, false, true, 1.0, bwd.d_w, 0, saved.k_beta_decay, 0, bwd.d_t_mat, 0));
-    steps.push(bmm(ids.bmm, bhc, c, c, dk, true, false, 1.0, saved.t_mat, 0, bwd.d_w, 0, bwd.d_k_beta_decay, 0));
+        // ---- item 10: w = t_mat @ k_beta_decay (bmm) backward ----
+        steps.push(bmm(ids.bmm, bhc, c, dk, c, false, true, 1.0, bwd.d_w, 0, saved.k_beta_decay, 0, bwd.d_t_mat, 0));
+        steps.push(bmm(ids.bmm, bhc, c, c, dk, true, false, 1.0, saved.t_mat, 0, bwd.d_w, 0, bwd.d_k_beta_decay, 0));
+
+        // ---- item 12: u = t_mat @ v_beta (bmm) backward (independent of item 11, which follows) ----
+        steps.push(bmm(ids.bmm_acc, bhc, c, dv, c, false, true, 1.0, bwd.d_u, 0, saved.v_beta, 0, bwd.d_t_mat, 0));
+        steps.push(bmm(ids.bmm, bhc, c, c, dv, true, false, 1.0, saved.t_mat, 0, bwd.d_u, 0, bwd.d_v_beta, 0));
+    }
 
     // ---- item 11: k_beta_decay = k_beta * exp_g_cs backward ----
     steps.push(scale_add(saved.exp_g_cs, bwd.d_k_beta_decay, bwd.d_k_beta, bhc * c, dk, false));
     steps.push(row_dot(bwd.d_k_beta_decay, 0, saved.k_beta, 0, bhc * c, dk, 1.0, bwd.dot_scratch));
     steps.push(splice(bwd.dot_scratch, bwd.d_exp_g_cs, 0, bhc * c));
-
-    // ---- item 12: u = t_mat @ v_beta (bmm) backward ----
-    steps.push(bmm(ids.bmm_acc, bhc, c, dv, c, false, true, 1.0, bwd.d_u, 0, saved.v_beta, 0, bwd.d_t_mat, 0));
-    steps.push(bmm(ids.bmm, bhc, c, c, dv, true, false, 1.0, saved.t_mat, 0, bwd.d_u, 0, bwd.d_v_beta, 0));
 
     // ---- item 13: exp_g_cs = exp(g_cs) backward ----
     steps.push(g.step(ids.mul, &[bwd.d_exp_g_cs, saved.exp_g_cs, bwd.mul_scratch], &[bhc * c], bhc * c));
@@ -2095,8 +2181,13 @@ pub fn gdn_chunk_bwd(
     // from anything this step produced) -- confirmed empirically, not
     // assumed: `gdn_chunk_bwd_gradcheck` is green with no re-mask kernel
     // inserted here (see kernel-performance.md M5.11).
-    steps.push(bmm(ids.bmm, bhc, c, c, c, true, false, 1.0, saved.t_mat, 0, bwd.d_t_mat, 0, bwd.mul_scratch_cc, 0));
-    steps.push(bmm(ids.bmm, bhc, c, c, c, false, true, 1.0, bwd.mul_scratch_cc, 0, saved.t_mat, 0, bwd.d_attn0, 0));
+    if rewy {
+        // ReWY: d_attn0 = P @ v_new^T (P = d_v_beta), the inverse adjoint never formed.
+        steps.push(bmm(ids.bmm, bhc, c, dv, c, false, true, 1.0, bwd.d_v_beta, 0, bwd.v_new_all, 0, bwd.d_attn0, 0));
+    } else {
+        steps.push(bmm(ids.bmm, bhc, c, c, c, true, false, 1.0, saved.t_mat, 0, bwd.d_t_mat, 0, bwd.mul_scratch_cc, 0));
+        steps.push(bmm(ids.bmm, bhc, c, c, c, false, true, 1.0, bwd.mul_scratch_cc, 0, saved.t_mat, 0, bwd.d_attn0, 0));
+    }
 
     // ---- item 16: attn0 = raw_attn0 * decay_mask, masked j<i, backward ----
     steps.push(g.step(

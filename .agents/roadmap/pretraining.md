@@ -17,6 +17,18 @@ support matrix; `DataParallel`, ZeRO `Sharding`, `jobfault`, loopback and in-pro
 `modelcost`, `model::score::score_bytes`; `model::eigen`, `hostmath::thin_qr_q`; `act_quant`, FP8 storage
 tiers; GDN chunk forward/backward with an f64 oracle; `model::{mhc, gated_residual, depth_attn, looped}`.
 
+PT-B22 ReWY (done 2026-12-22): `model::gdn::gdn_chunk_bwd_with(GdnWyBackward::ReWy, ..)` takes the local WY backward
+through the triangular residual system `(I - attn0) R = Vb - Kbd S` of arXiv 2611.01940 (paper read 2026-12-22):
+`P = T^T d_v_new` (which is `d_v_beta`), `d_attn0 = P v_new^T`, `d_k_beta_decay = -P state_in^T`, replacing the
+reference's seven local products (`d_w`, two for `d_T`, `d_k_beta_decay`, `d_v_beta`, the two of the inverse adjoint);
+this is the paper's 3-product form exactly (its `D = -L<(P R^T)` is brain's `d_attn0` since `attn0 = -L`). The
+algebra is in `GdnWyBackward`'s doc. `gdn_chunk_bwd` stays the reference; every gradient of both forms is checked
+against finite differences of the f64 oracle on the original shape, full square chunks, a rectangular head with two
+sequences, a partial last chunk and gate/state boundaries (`model/tests/it/gdn_chunk_bwd.rs`), at the reference's
+1e-3 tolerance (measured worst 1e-6 absolute); five fewer dispatches (42 + 6 per chunk). Not applied: the paper's
+centred contractions, scalar-gate Gram elimination and `beta * dbeta = <P, R>`; the fused tensor-core backward
+implements the reference algebra only, and `gdn_mixer` still calls the reference.
+
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
 
@@ -108,8 +120,6 @@ WP-08 precision (B-021..B-024)
   quantize-dequantize in the training GEMM operands and gradients, stochastic rounding with unbiasedness
   tests, deterministic and randomized Hadamard transforms, per-layer precision policy; reported as
   emulated, never as native.
-- PT-B22 ReWY: the delta-rule backward reformulated, checked against `gdn_chunk_bwd`'s f64 oracle for
-  full, rectangular and partial chunks.
 
 WP-09 distributed (B-025..B-035, CPU part)
 - PT-B23 Rank-partitioned corpus with exposure guarantees; checkpoint resharding between world sizes
