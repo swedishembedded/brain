@@ -50,7 +50,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo
 ENV PATH=/opt/rust/cargo/bin:${PATH}
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+# rustup-init at a pinned release, checked against its published SHA-256
+# before it runs; the toolchain itself is rust-toolchain.toml's.
+ARG RUSTUP_VERSION=1.28.2
+ARG RUSTUP_SHA256_X86_64=20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c
+ARG RUSTUP_SHA256_AARCH64=e3853c5a252fca15252d07cb23a1bdd9377a8c6f3efa01531109281ae47f841c
+RUN machine="$(uname -m)" \
+    && case "$machine" in x86_64) sum="$RUSTUP_SHA256_X86_64" ;; aarch64) sum="$RUSTUP_SHA256_AARCH64" ;; *) echo "no rustup pin for $machine" >&2; exit 1 ;; esac \
+    && curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${machine}-unknown-linux-gnu/rustup-init" \
+    && echo "${sum}  /tmp/rustup-init" | sha256sum -c - \
+    && chmod +x /tmp/rustup-init && /tmp/rustup-init -y --profile minimal --default-toolchain none && rm /tmp/rustup-init
 
 # The images of every lane go into one directory, so one container serves every
 # card the lanes cover.
