@@ -28,6 +28,7 @@
 
 pub mod linalg;
 pub mod lowp;
+pub mod matrix;
 pub mod objective;
 pub mod scalar;
 
@@ -1424,7 +1425,20 @@ pub fn gaussian(n: usize, seed: u64) -> Vec<f32> {
 /// Modified Gram-Schmidt with one reorthogonalisation pass ("twice is enough"), in f64, so the columns are
 /// orthonormal to f32 rounding for any full-rank input. A column that falls below `1e-10` of its original norm
 /// after projection is linearly dependent on the earlier ones and is refused rather than normalised noise.
-pub fn thin_qr_q(a: &[f32], rows: usize, cols: usize) -> Result<Vec<f32>, String> {
+pub fn thin_qr_q<T: scalar::Fp>(a: &[T], rows: usize, cols: usize) -> Result<Vec<T>, String> {
+    gram_schmidt(a, rows, cols, false)
+}
+
+/// An orthonormal basis of the column space of `a` (`[rows, cols]`, `rows >= cols`) as `[rows, cols]` columns: the
+/// [`thin_qr_q`] of a full-rank `a`, with the column of every linearly dependent input column left zero instead of
+/// refused, so the range of a rank-deficient matrix (a sketch of a low-rank one) is still spanned exactly.
+pub fn range_basis<T: scalar::Fp>(a: &[T], rows: usize, cols: usize) -> Result<Vec<T>, String> {
+    gram_schmidt(a, rows, cols, true)
+}
+
+/// Modified Gram-Schmidt with one reorthogonalisation pass, in f64; a dependent column is zeroed when
+/// `zero_dependent`, refused otherwise.
+fn gram_schmidt<T: scalar::Fp>(a: &[T], rows: usize, cols: usize, zero_dependent: bool) -> Result<Vec<T>, String> {
     if a.len() != rows * cols {
         return Err(format!("thin_qr_q: {} values for a {rows} x {cols} matrix", a.len()));
     }
@@ -1432,7 +1446,7 @@ pub fn thin_qr_q(a: &[f32], rows: usize, cols: usize) -> Result<Vec<f32>, String
         return Err(format!("thin_qr_q: a thin QR needs rows >= cols (got {rows} x {cols})"));
     }
     // Column-major working copy: every Gram-Schmidt step walks whole columns.
-    let mut q: Vec<Vec<f64>> = (0..cols).map(|j| (0..rows).map(|i| a[i * cols + j] as f64).collect()).collect();
+    let mut q: Vec<Vec<f64>> = (0..cols).map(|j| (0..rows).map(|i| a[i * cols + j].to_f64()).collect()).collect();
     for j in 0..cols {
         let original = q[j].iter().map(|v| v * v).sum::<f64>().sqrt();
         for _ in 0..2 {
@@ -1446,16 +1460,20 @@ pub fn thin_qr_q(a: &[f32], rows: usize, cols: usize) -> Result<Vec<f32>, String
         }
         let norm = q[j].iter().map(|v| v * v).sum::<f64>().sqrt();
         if norm <= 1e-10 * original.max(f64::MIN_POSITIVE) || !norm.is_finite() {
+            if zero_dependent && norm.is_finite() {
+                q[j].iter_mut().for_each(|v| *v = 0.0);
+                continue;
+            }
             return Err(format!("thin_qr_q: column {j} is linearly dependent on the columns before it (norm {norm:e} of {original:e})"));
         }
         for v in &mut q[j] {
             *v /= norm;
         }
     }
-    let mut out = vec![0f32; rows * cols];
+    let mut out = vec![T::ZERO; rows * cols];
     for (j, col) in q.iter().enumerate() {
         for (i, v) in col.iter().enumerate() {
-            out[i * cols + j] = *v as f32;
+            out[i * cols + j] = T::from_f64(*v);
         }
     }
     Ok(out)

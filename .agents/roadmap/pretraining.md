@@ -98,6 +98,12 @@ from_scratch.rs::every_document_gets_a_loss_and_a_gradient_utility_against_the_t
 (admission, footprint and API-security tests not written); utility measured inside a running pretrain (the tracker
 supports refresh, nothing drives it from the fit loop); the per-document backward costs one backward per document.
 
+Built (WP-05, `pt/optim`):
+- PT-B09 reference matrix ops in `model::hostmath::matrix`, generic over f32/f64: products, quintic
+  Newton-Schulz (3.4445, -4.7750, 2.0315), the polar factor (cubic Newton-Schulz to a tolerance), power
+  iteration, spectral norm, randomized low-rank SVD (rank-deficient sketches keep zero basis columns through
+  `hostmath::range_basis`), effective rank; checked in f64 against `model::eigen`.
+
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
 
@@ -172,9 +178,8 @@ WP-01 one pretraining engine (B-001, B-021, B-038, B-040)
 WP-05 optimizers and schedules (B-007..B-011, B-010)
 - PT-B08 `FitOpts::optimizer` selects a `Rule` (part of the resume identity); the CPU and streamed paths
   honour it; a rule a build cannot run is refused by name (no substitution).
-- PT-B09 Shape-aware rules: a matrix update interface beside the element-wise one; reference matrix ops
-  in `hostmath` (Newton-Schulz orthogonalization, polar factor, power iteration, randomized low-rank SVD,
-  spectral norm) checked against `model::eigen` in f64.
+- PT-B09 Shape-aware rules: a matrix update interface beside the element-wise one (the reference matrix ops
+  are built, see Status).
 - PT-B10 Muon, then Hyperball (norm-constrained), MuonGS (radial component removed), SAMuon/SAMuon-lite,
   variance-adaptive Muon, Shampoo and SOAP (Kronecker preconditioners), PreFira (scaled low-rank),
   Monarch-Muon (block-structured): each a versioned CPU reference with first-update, second-update,
