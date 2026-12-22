@@ -40,6 +40,10 @@
 # ubuntu:24.04, resolved 2026-12-22.
 ARG BASE=ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 ARG CUDA_LANES="12 13"
+# The compute capabilities the AOT images are built for, comma-separated
+# (empty: brain-cuda-aot's default for the lane). Hopper's wgmma kernels
+# assemble only for the arch-specific sm_90a, so a lane-12 image names it.
+ARG CUDA_TARGETS=""
 
 FROM ${BASE} AS build
 ARG DEBIAN_FRONTEND=noninteractive
@@ -70,9 +74,9 @@ COPY scripts/build/install-cuda-userspace.py scripts/build/install-cuda-userspac
 RUN for lane in ${CUDA_LANES}; do scripts/build/install-cuda-userspace.py install "$lane"; done
 
 COPY . .
-ENV BRAIN_CUDA_AOT_DIR=/opt/brain/cuda-aot
+ARG CUDA_TARGETS
 RUN cargo build --release -p brain-cli \
-    && for lane in ${CUDA_LANES}; do LANE="$lane" scripts/build/cuda-aot.sh; done
+    && for lane in ${CUDA_LANES}; do LANE="$lane" scripts/build/cuda-aot.sh --out /opt/brain/cuda-aot ${CUDA_TARGETS:+--targets "$CUDA_TARGETS"}; done
 
 FROM build AS ci
 # Gates that need neither a GPU nor a network beyond the build above.
@@ -94,10 +98,11 @@ COPY --from=build /opt/brain/cuda-aot /opt/brain/cuda-aot
 # Fail the build, not the first request, when the binary links a library this
 # stage lacks. libcuda is loaded at run time from the host and is not linked.
 RUN ! ldd /usr/local/bin/brain | grep 'not found'
-ENV BRAIN_CUDA_AOT_DIR=/opt/brain/cuda-aot \
-    BRAIN_BACKEND=cuda \
+ENV BRAIN_BACKEND=cuda \
     HOME=/var/lib/brain \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility
 VOLUME ["/var/lib/brain"]
 USER 10001:10001
-ENTRYPOINT ["brain"]
+# brain reads its settings from flags, never the environment: the image's
+# AOT kernel directory is named on the entrypoint, so every command finds it.
+ENTRYPOINT ["brain", "--cuda-aot-dir", "/opt/brain/cuda-aot"]

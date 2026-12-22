@@ -46,8 +46,8 @@ fi
 ARCH="${1:-}"
 STEP="${2:-runtime}"
 case "$ARCH" in
-  amd64) LANES="12" ;;
-  arm64) LANES="12 13" ;;
+  amd64) LANES="12"; TARGETS="sm_61,sm_70,sm_80,sm_86,sm_89,sm_90a" ;;
+  arm64) LANES="12 13"; TARGETS="" ;;
   *) echo "usage: $0 amd64|arm64 [runtime|ci|smoke]" >&2; exit 2 ;;
 esac
 
@@ -60,7 +60,7 @@ IMAGE="${BRAIN_IMAGE:-brain:${VERSION}-cuda${LANES// /-}-${ARCH}}"
 RECIPE=tools/container/cuda.Containerfile
 
 build() {
-  "$ENGINE" build --platform "linux/$ARCH" --build-arg "CUDA_LANES=$LANES" \
+  "$ENGINE" build --platform "linux/$ARCH" --build-arg "CUDA_LANES=$LANES" --build-arg "CUDA_TARGETS=$TARGETS" \
     --target "$1" -f "$RECIPE" -t "$2" .
 }
 

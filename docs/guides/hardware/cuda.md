@@ -384,7 +384,10 @@ docker run --rm --read-only --tmpfs /tmp --user 10001 \
 ```
 
 The `state` volume must be writable by uid 10001. The key and the TLS
-material are mounted by the deployer and never baked into the image.
+material are mounted by the deployer and never baked into the image. The
+image's entrypoint names the image's own AOT directory with
+`--cuda-aot-dir`, so the command is a subcommand (`serve ...`) and the
+kernels built into the image are found without NVRTC.
 
 ## Checking a machine
 
