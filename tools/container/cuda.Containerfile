@@ -44,7 +44,7 @@ ARG CUDA_LANES="12 13"
 FROM ${BASE} AS build
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        build-essential pkg-config ca-certificates curl git python3 make \
+        build-essential cmake pkg-config ca-certificates curl git python3 make \
         libssl-dev libvulkan-dev libsdl2-dev libasound2-dev libudev-dev libdbus-1-dev \
     && rm -rf /var/lib/apt/lists/*
 
