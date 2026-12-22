@@ -4,3 +4,6 @@ data/
 out/
 resources
 *.bin
+# The machine-local cargo configuration (gitignored: a linker, a job count
+# for one box) never reaches an image build.
+.cargo/config.toml
