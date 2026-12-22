@@ -318,6 +318,79 @@ fn an_initialization_spec_and_an_imported_tokenizer_reach_the_checkpoint() {
     refused(imported("r3", 1).init(InitSpec { std: -1.0, ..InitSpec::default() }), "r3", "std");
 }
 
+/// What a rank's exact-resume generation after `step` steps holds of the model (a data-parallel rank keeps it under
+/// `<state>.job/rank<r>/`): every tensor of the state file (weights and moments the device holds) and every file the
+/// host optimizer committed beside it (master copies and moments it holds), by name. The stream position, which
+/// differs between ranks by design, is in the file's header and not compared.
+fn rank_state(state: &Path, rank: usize, step: u32) -> Vec<(String, Vec<u8>)> {
+    let dir = state.with_file_name(format!("{}.job", state.file_name().unwrap().to_string_lossy())).join(format!("rank{rank}"));
+    let path = dir.join(format!("gen{step:08}.state"));
+    let saved = checkpoint::st::load_safetensors(path.to_str().unwrap()).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut held: Vec<(String, Vec<u8>)> = saved.tensors.into_iter().map(|(name, data)| (name, data.iter().flat_map(|v| v.to_le_bytes()).collect())).collect();
+    fn walk(root: &Path, at: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        for entry in std::fs::read_dir(at).into_iter().flatten().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                walk(root, &p, out);
+            } else {
+                out.push((p.strip_prefix(root).unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap()));
+            }
+        }
+    }
+    walk(&dir, &path.with_extension("offdevice"), &mut held);
+    held.sort();
+    assert!(!held.is_empty(), "{}: holds nothing", path.display());
+    held
+}
+
+/// Pretraining runs through the full-parameter engine's placement: as two in-process data-parallel ranks, each on
+/// its own shard of the window stream with every step's gradients reduced, the ranks end with the same weights bit
+/// for bit, and those differ from one process training the whole stream; the report records the group. A training
+/// precision the architecture does not run is refused before the corpus is read or anything is written.
+#[brain_testutil::test]
+fn pretraining_trains_as_data_parallel_ranks_and_refuses_a_precision_it_cannot_run_before_loading() {
+    let dir = TempDir::new("pretrain-ranks");
+    write_corpus(&dir.join("corpus.jsonl"), 200, 0);
+    let made = init("qwen3", &dir.join("corpus.jsonl"), &dir.join("base"), 7).unwrap();
+    let run = |out: &str| Pretrain::from_pretrained(made.checkpoint.to_str().unwrap()).corpus(dir.join("corpus.jsonl")).steps(3).batch(2).block(32).lr(5e-3).seed(3).device(crate::chat_fixture::cpu()).out_dir(dir.join(out));
+    let state = dir.join("ranks.state");
+    let outcomes: Vec<brain::PretrainOutcome> = std::thread::scope(|scope| {
+        let handles: Vec<_> = brain::DataParallel::in_process(2)
+            .unwrap()
+            .into_iter()
+            .map(|rank| {
+                let (run, state) = (&run, &state);
+                scope.spawn(move || run(&format!("rank{}", rank.rank())).resume_state(state).checkpoint_every(3).data_parallel(rank).run().expect("the rank pretrains"))
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("a rank's thread")).collect()
+    });
+    for o in &outcomes {
+        assert_eq!((o.status, o.steps_completed), (FineTuneStatus::Completed, 3));
+        assert_eq!((o.parallel.world_size, o.parallel.sharding.as_deref()), (2, Some("replicated")));
+    }
+    assert!(outcomes[0].checkpoint.is_some() && outcomes[1].checkpoint.is_none(), "rank 0 alone exports");
+    assert_eq!(rank_state(&state, 0, 3), rank_state(&state, 1, 3), "the ranks' weights and optimizer state are bit-identical");
+    let single = run("single").run().unwrap();
+    assert_eq!(single.parallel.world_size, 1);
+    assert_ne!(single.weights_digest, outcomes[0].weights_digest, "the ranks trained on shards of the stream");
+
+    // ouro's full-parameter trainer runs f32 optimizer state only.
+    let ouro = init("ouro", &dir.join("corpus.jsonl"), &dir.join("ouro"), 7).unwrap();
+    let refused = Pretrain::from_pretrained(ouro.checkpoint.to_str().unwrap())
+        .corpus(dir.join("absent.jsonl"))
+        .train_precision(brain::TrainPrecision::parse("state=int8").unwrap())
+        .device(crate::chat_fixture::cpu())
+        .out_dir(dir.join("refused"))
+        .run()
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("ouro: train precision 'state=int8:64' is not supported"), "{refused}");
+    assert!(!dir.join("refused").exists(), "nothing is written before the refusal");
+    let stages = Pretrain::from_pretrained(ouro.checkpoint.to_str().unwrap()).corpus(dir.join("absent.jsonl")).stages(2).device(crate::chat_fixture::cpu()).out_dir(dir.join("refused")).run().unwrap_err().to_string();
+    assert!(stages.contains("2 stages asked for"), "{stages}");
+}
+
 /// Pretraining and a chat fine-tune weigh the exit-distribution entropy into the objective of a family with exit
 /// gates at the reference recipe's weights unless the run names one; a family without gates trains the plain
 /// objective and refuses a weight by name.

@@ -8,7 +8,7 @@
 use serde_json::{json, Value};
 
 use crate::create::{corpus, init_params};
-use crate::support::{assert_reservation_returned, data_digest, rig_qwen3, run_action, work_is_clean, Frames, Rig};
+use crate::support::{assert_reservation_returned, data_digest, rig_qwen3, rig_qwen3_on, run_action, work_is_clean, Frames, Rig};
 
 /// A tiny ouro created by `init_model` and installed as `local/<name>`.
 pub fn created(rig: &Rig, name: &str) {
@@ -101,4 +101,54 @@ fn pretrain_refuses_what_it_has_no_use_for_before_any_work() {
     assert!(ask(json!({}), &[("held_out", corpus(5))]).contains("does not use"));
     assert!(frames.events().is_empty() && work_is_clean(&rig.work_root));
     assert!(rig.exec.residency().placements.is_empty());
+}
+
+/// `pretrain` takes `full_train`'s placement: a check answers what the run would train with and what each card is
+/// charged; a run on two cards trains as two data-parallel ranks, streams rank 0's steps once and reports its group;
+/// a precision the architecture's trainer does not run, and a sharded stage without a group, are refused at the door.
+#[test]
+fn pretrain_on_two_cards_trains_as_ranks_and_checks_its_placement_at_the_door() {
+    use trainjob::pretrain::{spec, ACTION};
+    let rig = rig_qwen3_on("pretrain-cards", 16 << 30, &[0, 1], false);
+    // ouro's trainer does not expose its gradients to a data-parallel reduction; a qwen3 created the same way does.
+    created(&rig, "scratch");
+    let digest = data_digest(&rig, &corpus(400)).hex();
+    let mut qwen3 = init_params(&digest, "scratch-qwen3");
+    qwen3["arch"] = json!("qwen3");
+    qwen3["config"] = json!(json!({"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3", "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 2, "num_key_value_heads": 1, "head_dim": 16, "intermediate_size": 64, "max_position_embeddings": 512, "rope_theta": 10000.0, "rms_norm_eps": 1e-6, "tie_word_embeddings": false}).to_string());
+    run_action(&rig, trainjob::create::ACTION, &trainjob::create::spec(), qwen3, &[], &Frames::default()).expect("the qwen3 is created");
+    let params = |patch: Value| {
+        let mut p = pretrain_params(&rig, "local/scratch-qwen3", "pre-cards");
+        p["steps"] = json!(3);
+        p.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+        p
+    };
+    let frames = Frames::default();
+    let out = run_action(&rig, ACTION, &spec(), params(json!({"cards": 2})), &[], &frames).expect("the two-card run").outputs;
+    assert_eq!((out["status"].as_str(), out["steps_completed"].as_u64()), (Some("completed"), Some(3)), "{out}");
+    assert_eq!((&out["parallel"]["world_size"], &out["parallel"]["ranks"], &out["parallel"]["sharding"]), (&json!(2), &json!([0, 2]), &json!("replicated")), "{out}");
+    assert_eq!(frames.steps().len(), 3, "rank 0 streams each step once");
+    assert_reservation_returned(&rig);
+
+    let base = rig.dir.join("models").join("local").join("scratch-qwen3");
+    let rank_bytes = brain::Pretrain::from_pretrained(base.to_str().unwrap()).batch(2).block(32).sharding_plan(2, None, Some(brain::Sharding::Replicated)).unwrap().footprint.device_bytes;
+    let valid = run_action(&rig, ACTION, &spec(), params(json!({"cards": 2, "validate_only": true})), &[], &Frames::default()).expect("the check").outputs;
+    assert_eq!((valid["status"].as_str(), valid["arch"].as_str(), valid["separator"].as_str()), (Some("valid"), Some("qwen3"), Some("<|endoftext|>")), "{valid}");
+    assert_eq!((&valid["cards"], &valid["sharding"], &valid["device_bytes"]), (&json!(2), &json!("replicated"), &json!(rank_bytes)), "{valid}");
+
+    let mut ouro = params(json!({"train_precision": "state=int8"}));
+    ouro["base"] = json!("local/scratch");
+    let e = run_action(&rig, ACTION, &spec(), ouro, &[], &Frames::default()).unwrap_err();
+    assert!(e.contains("ouro: train precision 'state=int8:64' is not supported"), "{e}");
+    for (patch, needle) in [
+        (json!({"train_precision": "state=nope"}), "train_precision"),
+        (json!({"cards": 1, "sharding": "gradients"}), "two or more"),
+        (json!({"cards": 3}), "at most 2"),
+        (json!({"sharding": "halves"}), "sharding"),
+    ] {
+        let e = run_action(&rig, ACTION, &spec(), params(patch.clone()), &[], &Frames::default()).unwrap_err();
+        assert!(e.contains(needle), "{patch}: {e}");
+    }
+    assert!(work_is_clean(&rig.work_root));
+    assert_reservation_returned(&rig);
 }

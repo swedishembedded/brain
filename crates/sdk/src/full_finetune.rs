@@ -475,21 +475,7 @@ impl ChatFullFineTune {
         let (weights, model_dir, _) = loader::model_dir::resolve_base(&self.base, store_root.as_deref()).map_err(Error::ModelNotFound)?;
         let chat = chat_entry(self.arch_of(&model_dir))?;
         let open = (chat.checkpoint_path)(&weights, &model_dir);
-        let (footprint, _) = full_footprint(&open, block, true)?;
-        let activation_bytes = footprint.activation_bytes * u64::from(self.layout(1)?.rows);
-        let (modelled, terms) = rank_card_bytes(&footprint.trainable, activation_bytes, sharding, world, &self.run_precision()?)?;
-        let device_bytes = model::memplan::train_reservation(modelled, None);
-        let reason = match sharding {
-            Sharding::Replicated => "full fine-tune: fp32 weights and gradients on the card, AdamW moments and master weights in host memory".to_string(),
-            Sharding::Optimizer | Sharding::Gradients => format!("full fine-tune, one of {world} ranks sharding the optimizer state ({sharding:?}): fp32 weights and gradients and this rank's slice of the master and moments on the card"),
-            Sharding::Parameters => format!("full fine-tune, one of {world} ranks sharding the parameters: this rank's slices and the layers it gathers on the card"),
-        };
-        Ok(crate::TrainFootprint {
-            device_bytes,
-            breakdown: format!("{terms} + activations {:.2} GiB + {}% margin + {:.2} GiB device context = {:.2} GiB", gib(activation_bytes), model::memplan::TRAIN_MARGIN_PERCENT, gib(model::memplan::TRAIN_DEVICE_CONTEXT_BYTES), gib(device_bytes)),
-            base_tier: "f32".to_string(),
-            reason,
-        })
+        sharded_footprint_of(&open, block, self.layout(1)?.rows, sharding, world, &self.run_precision()?)
     }
 
     /// How a full fine-tune over `world` ranks on cards of `card_bytes` each (`None`: not known, nothing is refused
@@ -514,10 +500,7 @@ impl ChatFullFineTune {
         if self.native_sparse.is_some() && !chat.native_sparse {
             return Err(Error::InvalidRequest("ChatFullFineTune: native sparse attention training is not available for this architecture".to_string()));
         }
-        if self.stages > 0 && !chat.pipelined {
-            return Err(Error::Backend(format!("{}: {} stages asked for, and this architecture's trainer lays itself out over the cards and takes no stage count", "ChatFullFineTune", self.stages)));
-        }
-        Ok(())
+        FullLayout { precision: &self.precision, parallel: self.parallel.as_ref(), stages: self.stages }.check_stages("ChatFullFineTune", chat)
     }
 
     fn arch_of<'a>(&'a self, model_dir: &Path) -> &'a str {
@@ -619,13 +602,11 @@ impl ChatFullFineTune {
     /// advance: a short warmup, and an open-ended stream keeps its peak rate.
     fn plan(&self, chat: &crate::chat_trainer::ChatEntry, block: u32, seed: u64, policy_gradient: Option<&PolicyGradientConfig>, fit_rows: u32) -> Result<(model::FitOpts, f32)> {
         let precision = self.run_precision()?;
-        chat.train_precision.check(&precision).map_err(|why| Error::InvalidRequest(format!("ChatFullFineTune: {why}")))?;
+        let placement = FullLayout { precision: &precision, parallel: self.parallel.as_ref(), stages: self.stages };
+        placement.check("ChatFullFineTune", chat)?;
         let exit_entropy = exit_entropy_for(chat, self.exit_entropy, FINE_TUNE_EXIT_ENTROPY)?;
-        let sharding = self.parallel.as_ref().map_or(model::zero::Sharding::Replicated, crate::DataParallel::sharding);
-        // A parameter-sharded run builds its resident state over the group.
-        let parameter_group = self.parallel.as_ref().filter(|p| p.sharding() == model::zero::Sharding::Parameters).map(crate::DataParallel::shard_group);
         let layout = self.layout(fit_rows)?;
-        let requested = model::FitOpts { batch_size: layout.rows, grad_accum: layout.micro_batches, strict_updates: self.strict_updates, sharding, parameter_group, weight_decay: self.weight_decay, champion_beta: self.champion_beta, precision, stages: self.stages, native_sparse: self.native_sparse, exit_entropy, ..fit_opts(self.steps, block, self.lr, seed) };
+        let requested = placement.apply(model::FitOpts { batch_size: layout.rows, grad_accum: layout.micro_batches, strict_updates: self.strict_updates, weight_decay: self.weight_decay, champion_beta: self.champion_beta, native_sparse: self.native_sparse, exit_entropy, ..fit_opts(self.steps, block, self.lr, seed) });
         let requested = match self.stream {
             Some(_) => {
                 let open_ended = self.steps >= crate::rollout_stream::OPEN_ENDED_STREAM_STEPS;
@@ -1165,6 +1146,66 @@ fn gib(bytes: u64) -> f64 {
     bytes as f64 / (1u64 << 30) as f64
 }
 
+/// What one rank of a `world`-rank group sharding `sharding` asks of its card for a full-parameter run of the
+/// checkpoint `open` over `rows` rows of `block` tokens a micro-batch, trained in `precision`
+/// ([`ChatFullFineTune::sharded_footprint`] and [`crate::Pretrain::sharding_plan`] both price a rank by it).
+pub(crate) fn sharded_footprint_of(open: &Path, block: u32, rows: u32, sharding: Sharding, world: usize, precision: &model::TrainPrecision) -> Result<crate::TrainFootprint> {
+    let (footprint, _) = full_footprint(open, block, true)?;
+    let activation_bytes = footprint.activation_bytes * u64::from(rows);
+    let (modelled, terms) = rank_card_bytes(&footprint.trainable, activation_bytes, sharding, world, precision)?;
+    let device_bytes = model::memplan::train_reservation(modelled, None);
+    let reason = match sharding {
+        Sharding::Replicated => "full fine-tune: fp32 weights and gradients on the card, AdamW moments and master weights in host memory".to_string(),
+        Sharding::Optimizer | Sharding::Gradients => format!("full fine-tune, one of {world} ranks sharding the optimizer state ({sharding:?}): fp32 weights and gradients and this rank's slice of the master and moments on the card"),
+        Sharding::Parameters => format!("full fine-tune, one of {world} ranks sharding the parameters: this rank's slices and the layers it gathers on the card"),
+    };
+    Ok(crate::TrainFootprint {
+        device_bytes,
+        breakdown: format!("{terms} + activations {:.2} GiB + {}% margin + {:.2} GiB device context = {:.2} GiB", gib(activation_bytes), model::memplan::TRAIN_MARGIN_PERCENT, gib(model::memplan::TRAIN_DEVICE_CONTEXT_BYTES), gib(device_bytes)),
+        base_tier: "f32".to_string(),
+        reason,
+    })
+}
+
+/// How a full-parameter run is laid out over the hardware, whatever it trains on: the precision every parameter is
+/// stored in, the data-parallel group it is a rank of and the pipeline stages it is cut into. A chat full fine-tune
+/// ([`ChatFullFineTune`]) and pretraining ([`crate::Pretrain`]) are held to the same checks and set the same options
+/// through it.
+pub(crate) struct FullLayout<'a> {
+    pub precision: &'a model::TrainPrecision,
+    pub parallel: Option<&'a crate::DataParallel>,
+    pub stages: u32,
+}
+
+impl FullLayout<'_> {
+    /// Refuse, naming `trainer`, what `chat`'s full-parameter trainer does not run: a stage count from a trainer that
+    /// lays itself out, a precision it does not support. Reads nothing, so it runs before anything is loaded.
+    pub(crate) fn check(&self, trainer: &str, chat: &crate::chat_trainer::ChatEntry) -> Result<()> {
+        self.check_stages(trainer, chat)?;
+        chat.train_precision.check(self.precision).map_err(|why| Error::InvalidRequest(format!("{trainer}: {why}")))
+    }
+
+    /// The stage count alone, which a named architecture refuses before its base is even resolved.
+    pub(crate) fn check_stages(&self, trainer: &str, chat: &crate::chat_trainer::ChatEntry) -> Result<()> {
+        if self.stages > 0 && !chat.pipelined {
+            return Err(Error::Backend(format!("{trainer}: {} stages asked for, and this architecture's trainer lays itself out over the cards and takes no stage count", self.stages)));
+        }
+        Ok(())
+    }
+
+    /// The sharding the run's group asks for (replicated without a group).
+    pub(crate) fn sharding(&self) -> Sharding {
+        self.parallel.map_or(Sharding::Replicated, crate::DataParallel::sharding)
+    }
+
+    /// `opts` with this layout's precision, sharding, parameter group and stages.
+    pub(crate) fn apply(&self, opts: model::FitOpts) -> model::FitOpts {
+        // A parameter-sharded run builds its resident state over the group.
+        let parameter_group = self.parallel.filter(|p| p.sharding() == Sharding::Parameters).map(crate::DataParallel::shard_group);
+        model::FitOpts { sharding: self.sharding(), parameter_group, precision: self.precision.clone(), stages: self.stages, ..opts }
+    }
+}
+
 /// The bytes one rank of a `world`-rank group sharding `sharding` keeps on its card for the parameters `trainable`
 /// (name, elements) and `activation` bytes of one step, before the margin and the device context, with its terms
 /// for a refusal to quote. See [`ChatFullFineTune::sharded_footprint`].
@@ -1220,7 +1261,7 @@ fn layer_of(name: &str) -> Option<&str> {
 
 /// The rule of [`ChatFullFineTune::sharding_plan`] over `admits` (whether the run's precision can shard a way) and
 /// `footprint` (one rank's footprint sharded a way).
-fn pick_sharding(world: usize, card: Option<u64>, asked: Option<Sharding>, admits: impl Fn(Sharding) -> std::result::Result<(), String>, footprint: impl Fn(Sharding) -> Result<crate::TrainFootprint>) -> Result<ShardingPlan> {
+pub(crate) fn pick_sharding(world: usize, card: Option<u64>, asked: Option<Sharding>, admits: impl Fn(Sharding) -> std::result::Result<(), String>, footprint: impl Fn(Sharding) -> Result<crate::TrainFootprint>) -> Result<ShardingPlan> {
     let name = |s: Sharding| serde_json::to_value(s).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
     let fits = |f: &crate::TrainFootprint| card.is_none_or(|card| f.device_bytes <= card);
     let card_text = |card: u64| format!("{:.1} GiB", gib(card));

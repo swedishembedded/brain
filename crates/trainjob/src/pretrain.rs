@@ -19,7 +19,7 @@ use capability::{ActionResult, ActionSpec, Blob, BlobSpec, Invocation, Media, Pa
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::consolidate::{allow_cpu_param, exit_entropy_param, check_install_name, check_resume, checkpoint_every_param, checkpoint_outcome_of, open_run, resume_key_param};
+use crate::consolidate::{allow_cpu_param, check_install_name, check_resume, checkpoint_every_param, checkpoint_outcome_of, exit_entropy_param, open_run, resume_key_param, train_precision_of, train_precision_param};
 use crate::job::{self, trainer_failure, utf8, JobEnv, Workdir};
 use crate::request::{check_attached, DataRefs};
 
@@ -62,6 +62,11 @@ pub fn spec() -> ActionSpec {
         .param(ParamSpec::new("teacher", ParamType::Str, "the teacher a distill or hidden_align term reads, `<vendor>/<repo>` in the server's model store, of the base's architecture (required exactly when such a term is given)"))
         .param(ParamSpec::new("optimizer", ParamType::Str, "JSON document naming the update rule and its parameter groups: {\"rule\": \"adamw\"|\"lion\"|\"sgd\"|\"adafactor\"|\"muon\"|\"hyperball\"|\"muon_gs\"|\"samuon\"|\"variance_adaptive_muon\"|\"monarch_muon\"|\"shampoo\"|\"soap\", ...constants, \"groups\"?: [{\"role\", \"rule\"?, \"lr_scale\"?, \"weight_decay\"?}], \"diagnostics_every\"?: N} (default: AdamW with weight_decay)"))
         .param(ParamSpec::new("schedule", ParamType::Str, "JSON document of the learning-rate (and optional weight-decay) schedule as factors of lr and weight_decay: {\"kind\": \"constant\"|\"linear\"|\"warmup_cosine\"|\"wsd\"|\"piecewise\"|\"cyclic\", \"unit\"?: \"steps\"|\"tokens\", ...fields, \"weight_decay\"?: {\"kind\": ...}} (default: warmup then cosine to min_lr)"))
+        .param(train_precision_param())
+        .param(crate::parallel::cards_param("one rank of the run, sharded as `sharding` says", "every pretraining run; a resumable run resumes on the cards and sharding it began on"))
+        .param(crate::parallel::job_param("its sharding is the run's", ""))
+        .param(crate::parallel::sharding_param())
+        .param(ParamSpec::new("validate_only", ParamType::Bool, "check the request against the base and its architecture's trainer (train_precision, stages of the plan, lr, warmup, block against the model's positions, the separator, exit_entropy, arch, cards and sharding, the memory each card needs) and answer with what the run would train with, without training: host work that takes no card. A setting the run would refuse is refused the same way, at submission").default(json!(false)))
         .input(BlobSpec::new("dataset", Media::Bytes, "the training corpus (JSONL)"))
         .input(BlobSpec::new("held_out", Media::Bytes, "the held-out corpus (JSONL)"))
         .output(BlobSpec::new("report", Media::Text, "the report (JSON) when the server has no artifact store to publish a checkpoint to"))
@@ -97,6 +102,11 @@ pub struct Params {
     pub teacher: Option<String>,
     pub optimizer: Option<String>,
     pub schedule: Option<String>,
+    pub train_precision: Option<String>,
+    pub cards: u32,
+    pub job: Option<String>,
+    pub sharding: Option<String>,
+    pub validate_only: bool,
 }
 
 /// A request that passed the spec and every check that needs no file and no device.
@@ -107,6 +117,10 @@ pub struct Request {
     pub objectives: brain::ObjectiveSpec,
     pub optimizer: Option<brain::OptimizerSpec>,
     pub schedule: Option<brain::Schedule>,
+    /// How the run is spread over this server's cards and, with a `job`, over several servers.
+    pub spread: crate::parallel::Spread,
+    /// The sharding the request names, or its job's plan does; `None` leaves it to [`plan`].
+    pub sharding: Option<brain::Sharding>,
 }
 
 impl Request {
@@ -145,6 +159,9 @@ impl Request {
             check_install_name(name)?;
         }
         check_resume(ACTION, params.resume_key.as_deref(), params.checkpoint_every)?;
+        train_precision_of(ACTION, params.train_precision.as_deref())?;
+        let spread = crate::parallel::Spread::parse(ACTION, params.cards, params.job.as_deref(), params.seed, true)?;
+        let sharding = spread.sharding(ACTION, params.sharding.as_deref())?;
         check_attached(&data, inv)?;
         let objectives = match &params.objectives {
             Some(json) => brain::ObjectiveSpec::parse(json).map_err(|e| format!("{ACTION}: {e}"))?,
@@ -158,16 +175,23 @@ impl Request {
         let document = |name: &str, text: &str| serde_json::from_str::<serde_json::Value>(text).map_err(|e| format!("{ACTION}: {name} is not a JSON document: {e}"));
         let optimizer = params.optimizer.as_deref().map(|t| document("optimizer", t).and_then(|v| brain::OptimizerSpec::from_json(&v).map_err(|e| format!("{ACTION}: {e}")))).transpose()?;
         let schedule = params.schedule.as_deref().map(|t| document("schedule", t).and_then(|v| brain::Schedule::from_json(&v).map_err(|e| format!("{ACTION}: {e}")))).transpose()?;
-        Ok(Request { params, data, objectives, optimizer, schedule })
+        Ok(Request { params, data, objectives, optimizer, schedule, spread, sharding })
     }
 
     /// The SDK run over the staged corpora, every setting applied.
     pub fn pretrain(&self, base_dir: &std::path::Path, teacher_dir: Option<&std::path::Path>, staged: &job::Staged, out_dir: &std::path::Path) -> Result<brain::Pretrain, String> {
+        let mut run = self.settings(base_dir, teacher_dir)?.placed(true).corpus(&staged.train).out_dir(out_dir);
+        if let Some(path) = &staged.held_out {
+            run = run.held_out(path);
+        }
+        Ok(run)
+    }
+
+    /// The SDK run with every setting that does not depend on a staged corpus: what admission checks
+    /// ([`brain::Pretrain::check`]) and what the run trains with.
+    pub fn settings(&self, base_dir: &std::path::Path, teacher_dir: Option<&std::path::Path>) -> Result<brain::Pretrain, String> {
         let p = &self.params;
         let mut run = brain::Pretrain::from_pretrained(utf8(base_dir)?)
-            .placed(true)
-            .corpus(&staged.train)
-            .out_dir(out_dir)
             .steps(p.steps)
             .batch(p.batch)
             .block(p.block)
@@ -179,8 +203,8 @@ impl Request {
         if let Some(dir) = teacher_dir {
             run = run.teacher(utf8(dir)?);
         }
-        if let Some(path) = &staged.held_out {
-            run = run.held_out(path);
+        if let Some(precision) = train_precision_of(ACTION, p.train_precision.as_deref())? {
+            run = run.train_precision(precision);
         }
         if let Some(arch) = &p.arch {
             run = run.arch(arch.as_str());
@@ -219,23 +243,54 @@ impl Request {
     }
 }
 
-/// The card bytes a run of `request` on the base in `base_dir` reserves: the full-parameter footprint at the tokens
-/// of one micro-batch.
-pub fn footprint(request: &Request, base_dir: &std::path::Path) -> Result<brain::TrainFootprint, String> {
-    let p = &request.params;
-    let mut ft = brain::ChatFullFineTune::from_pretrained(utf8(base_dir)?);
-    if let Some(arch) = &p.arch {
-        ft = ft.arch(arch.as_str());
-    }
-    ft.footprint(p.block.saturating_mul(p.batch)).map_err(|e| format!("{ACTION}: {e}"))
+/// The run of `request` over the base in `base_dir`, every setting checked as the run would ([`brain::Pretrain::check`]),
+/// and how it shards over its ranks with what each rank asks of a card of this server
+/// ([`brain::Pretrain::sharding_plan`]): what admission charges every claimed card and what the run trains with.
+pub fn plan(env: &JobEnv, request: &Request, base_dir: &std::path::Path) -> Result<(brain::PretrainPlan, brain::ShardingPlan), String> {
+    let teacher_dir = request.params.teacher.as_deref().map(|t| job::resolve_base(env.models_dir.as_deref(), t)).transpose()?;
+    let run = request.settings(base_dir, teacher_dir.as_deref())?;
+    let checked = run.check().map_err(|e| format!("{ACTION}: {e}"))?;
+    let sharded = run.sharding_plan(request.spread.world(), env.largest_card_bytes, request.sharding).map_err(|e| format!("{ACTION}: {e}"))?;
+    Ok((checked, sharded))
 }
 
-/// Runs the `pretrain` job `inv` on the device this thread is scoped to.
-pub fn run(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -> ActionResult {
+/// What `validate_only` answers: the settings the run would train with, as the trainer resolved them, and the memory
+/// it would reserve on each card.
+fn validation_report(p: &Params, plan: &brain::PretrainPlan, sharded: &brain::ShardingPlan) -> serde_json::Value {
+    json!({
+        "status": "valid",
+        "objective": "pretrain",
+        "base": p.base,
+        "arch": plan.arch,
+        "steps": p.steps,
+        "batch": p.batch,
+        "block": p.block,
+        "grad_accum": p.grad_accum,
+        "separator": plan.separator,
+        "separator_id": plan.separator_id,
+        "exit_entropy": plan.exit_entropy,
+        "train_precision": p.train_precision.clone().unwrap_or_else(|| "fp32".to_string()),
+        "cards": p.cards,
+        "sharding": crate::parallel::sharding_name(sharded.sharding),
+        "device_bytes": sharded.footprint.device_bytes,
+        "footprint": sharded.footprint.reason,
+    })
+}
+
+/// Runs the `pretrain` job `inv` on `devices`, the cards claimed for it: on the one this thread is scoped to, or as one
+/// rank per card of the request's spread ([`crate::parallel::train_as_ranks`]), sharded as [`plan`] says.
+pub fn run(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], progress: &mut dyn FnMut(Progress)) -> ActionResult {
     inv.cancel.check()?;
     let request = Request::from_invocation(inv)?;
     let p = &request.params;
-    let resumable = match open_run(env, ACTION, p.resume_key.as_deref(), inv, p.seed, &crate::runs::Layout::single())? {
+    if p.validate_only {
+        let base_dir = job::resolve_base(env.models_dir.as_deref(), &p.base)?;
+        let (checked, sharded) = plan(env, &request, &base_dir)?;
+        let mut outcome = capability::Outcome::new();
+        outcome.outputs = validation_report(p, &checked, &sharded);
+        return Ok(outcome);
+    }
+    let resumable = match open_run(env, ACTION, p.resume_key.as_deref(), inv, p.seed, &request.spread.layout(request.sharding))? {
         Some(crate::runs::Opened::Completed(mut result)) => {
             result["resume"] = crate::runs::completed_report(p.resume_key.as_deref().unwrap_or_default());
             let mut outcome = capability::Outcome::new();
@@ -247,6 +302,7 @@ pub fn run(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -
     };
     let base_dir = job::resolve_base(env.models_dir.as_deref(), &p.base)?;
     let teacher_dir = p.teacher.as_deref().map(|t| job::resolve_base(env.models_dir.as_deref(), t)).transpose()?;
+    let (_, sharded) = plan(env, &request, &base_dir)?;
     let work = Workdir::create(env)?;
     progress(Progress::event(0, p.steps, json!({"type": "stage", "stage": "staging the corpora", "phase": crate::observe::STAGING})));
     let staged = job::stage(&request.data, &inv.blobs, env.store.as_ref(), &work)?;
@@ -258,13 +314,41 @@ pub fn run(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -
     }
     progress(Progress::event(0, p.steps, json!({"type": "stage", "stage": "encoding the corpora, loading the base and training", "phase": crate::observe::MODEL_LOAD})));
     let began = Instant::now();
-    let outcome = run.run_with(&inv.cancel, |step| progress(Progress::event(step.step, step.steps, job::step_frame(step, began.elapsed().as_secs_f64())))).map_err(trainer_failure)?;
+    let frame = |step: &brain::FineTuneProgress| Progress::event(step.step, step.steps, job::step_frame(step, began.elapsed().as_secs_f64()));
+    let outcome = if request.spread.ranked() {
+        // Every rank draws the same windows: the resumable run's seed, the request's, or one drawn here for all of
+        // them. Rank 0 writes where the run does, this server's other ranks each in a directory of their own; a
+        // resumable run's state path is the run's for every rank (the trainer keeps each rank's state apart beside it).
+        let seed = resumable.as_ref().map(crate::runs::Run::seed).or(p.seed).unwrap_or_else(brain::random_seed);
+        let rank = |i: usize, rank: brain::DataParallel, frames: Option<std::sync::mpsc::Sender<Progress>>| {
+            let dir = if i == 0 { out_dir.clone() } else { work.path().join(format!("rank-{i}")) };
+            let outcome = run.clone().out_dir(dir).seed(seed).data_parallel(rank).run_with(&inv.cancel, |step| {
+                if let Some(frames) = &frames {
+                    let _ = frames.send(frame(step));
+                }
+            });
+            outcome.map_err(trainer_failure)
+        };
+        let mut outcomes = crate::parallel::train_as_ranks(&request.spread, ACTION, env, devices, sharded.sharding, rank, progress)?;
+        outcomes.swap_remove(0)
+    } else {
+        run.run_with(&inv.cancel, |step| progress(frame(step))).map_err(trainer_failure)?
+    };
     if outcome.status != brain::FineTuneStatus::Completed {
         return Err(capability::failure::CANCELLED.to_string());
     }
+    work.ensure_within_quota()?;
+    // A server that runs none of a job's rank 0 answers for its ranks only: the server of rank 0 publishes the run.
+    if let Some(mut answer) = request.spread.answer_for_ranks("pretrain") {
+        if let Some(r) = resumable {
+            r.finish(&mut answer, outcome.resumed_at)?;
+        }
+        let mut result = capability::Outcome::new();
+        result.outputs = answer;
+        return Ok(result);
+    }
     let checkpoint = outcome.checkpoint.clone().ok_or("pretrain: the run completed with no checkpoint")?;
     let report = report(&outcome);
-    work.ensure_within_quota()?;
     let mut result = checkpoint_outcome_of(env, &checkpoint, p.install_as.as_deref(), report, resumable.map(|r| (r, outcome.resumed_at)))?;
     if env.store.is_none() {
         let text = result.outputs.to_string();
@@ -303,6 +387,7 @@ pub(crate) fn report(o: &brain::PretrainOutcome) -> serde_json::Value {
         "exposure": o.exposure.as_ref().map(|ledger| exposure(&ledger.totals)),
         "optimizer": o.optimizer,
         "schedule": o.schedule,
+        "parallel": o.parallel,
     })
 }
 

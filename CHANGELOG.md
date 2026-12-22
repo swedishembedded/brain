@@ -18,6 +18,10 @@ major version; a new capability bumps the minor version, a fix the patch version
 
 ## [Unreleased]
 
+### Added
+
+- Pretraining runs on the full-parameter engine's placement: `brain::Pretrain` takes `train_precision`, `data_parallel` (in-process or job ranks, each training its own share of the drawn windows) and `stages`, refused before the corpus is read when the architecture's trainer does not run them, and answers `check`, `footprint` and `sharding_plan`; the served `pretrain` action takes `train_precision`, `cards`, `job`, `sharding` and `validate_only` as `full_train` does, and its report carries `parallel`.
+
 ## [9.1.0] - 2026-12-15
 
 ### Added

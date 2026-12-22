@@ -58,6 +58,16 @@ pub fn job_param(plan_sharding: &str, needs: &str) -> ParamSpec {
     ParamSpec::new("job", ParamType::Str, &format!("JSON document that makes this run part of one data-parallel job spread over several servers: {{\"plan\": PLAN, \"first_rank\": N, \"secret_sha256\": \"<hex>\"}} where PLAN is the job plan every server is given (job, world_size, tp 1, pp 1, dp = world_size, coordinator = the address the server holding rank 0 was started to bind as a job coordinator, handshake_timeout_ms, op_timeout_ms, optional collectives and bucket_mib; {plan_sharding}), this server runs ranks first_rank .. first_rank + cards - 1, and secret_sha256 is the SHA-256 of the job secret this server was started with, never the secret; needs seed{needs}; with resume_key every server keeps its own ranks' state and the job resumes when every server is sent the same request again"))
 }
 
+/// `sharding`: what the ranks of a run spread over cards (or a job) shard among themselves.
+pub fn sharding_param() -> ParamSpec {
+    ParamSpec::new("sharding", ParamType::Str, "what the ranks of a run on several cards (or a job) shard among themselves: `replicated` (each holds everything), `optimizer` (ZeRO-1: the master copy and AdamW moments), `gradients` (ZeRO-2: those and the reduced gradients) or `parameters` (ZeRO-3: the weights too, gathered layer by layer; needs a resident train_precision with a layer window, such as weights=bf16,grad=bf16,window=2). Omitted, the run takes the first of replicated, gradients and parameters whose rank fits the server's largest card; with a job, the plan's sharding, which a named one must equal")
+}
+
+/// A sharding by its wire name (`gradients`).
+pub fn sharding_name(sharding: brain::Sharding) -> String {
+    serde_json::to_value(sharding).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
+}
+
 /// This server's part of a job spread over several servers, as the `job` document names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobRef {
@@ -151,6 +161,17 @@ impl Spread {
         };
         let sharding = sharding.filter(|_| self.ranked()).and_then(|s| serde_json::to_value(s).ok()).and_then(|v| v.as_str().map(str::to_string));
         crate::runs::Layout { world_size: self.world(), ranks: [ranks.start, ranks.end], sharding }
+    }
+
+    /// The sharding `action` names (`named`, by its wire name) or its job's plan does: a job's servers all shard as
+    /// the plan says, so a named one must equal it. `None` leaves the choice to the run's sharding plan.
+    pub fn sharding(&self, action: &str, named: Option<&str>) -> Result<Option<brain::Sharding>, String> {
+        let named = named.map(|name| serde_json::from_value::<brain::Sharding>(json!(name)).map_err(|_| format!("{action}: sharding {name:?} is none of replicated, optimizer, gradients, parameters"))).transpose()?;
+        match (&self.job, named) {
+            (Some(job), Some(named)) if named != job.plan.sharding => Err(format!("{action}: sharding {name} is not the job plan's {plan}: every server of a job shards as its plan says", name = sharding_name(named), plan = sharding_name(job.plan.sharding))),
+            (Some(job), _) => Ok(Some(job.plan.sharding)),
+            (None, named) => Ok(named),
+        }
     }
 
     /// Whether the run trains as ranks: on several cards, or as part of a job.

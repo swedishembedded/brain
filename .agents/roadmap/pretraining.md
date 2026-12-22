@@ -232,6 +232,19 @@ causal attention under the selection's mask) and `Cost` (routing and attention d
 dense causal count). Tests: `model` `nestor::tests` (sparse equals the dense masked reference to 1e-12 and keeping
 everything is dense causal attention; under 0.6 of the dense dot products on 48 tokens; every gradient entry against f64
 central differences with the routing held).
+Done (WP-01, WP-10, run control):
+- PT-B01 (2026-12-22): `Pretrain` takes `train_precision`, `data_parallel` and `stages` through the checks a chat full
+  fine-tune runs (`full_finetune::FullLayout`, one implementation for both), refused before the corpus is read; it
+  prices a rank with the shared `sharded_footprint_of`/`pick_sharding` (`Pretrain::footprint`, `sharding_plan`) and
+  answers `Pretrain::check`. Served `pretrain` takes `train_precision`, `cards`, `job`, `sharding`, `validate_only`
+  through `full_train`'s helpers (`parallel::Spread::sharding`, `sharding_param`, `consolidate::train_precision_of`)
+  and trains as ranks via `train_as_ranks`. Tests: `sdk it from_scratch::pretraining_trains_as_data_parallel_ranks_*`
+  (two in-process ranks hold bit-identical weights and optimizer state, differ from one rank),
+  `trainjob it pretrain::pretrain_on_two_cards_*`. Found: ouro's full trainer does not expose its gradients to a
+  data-parallel reduction (`tok.weight: this model does not expose its gradients for a reduction` at step 1), so
+  `Pretrain`/`full_train` of ouro as ranks fails at its first step instead of being refused at the door; open below.
+  The served multi-card suites (`full_cards`, this one) need the host's cards hidden (`CUDA_VISIBLE_DEVICES=""
+  VK_ICD_FILENAMES=/nonexistent.json`) on a machine with one visible GPU.
 
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
@@ -338,15 +351,15 @@ measured/calculated/estimated/unknown, phase seconds) and `hardware`; each step 
 ## Finish for release
 
 WP-01 one pretraining engine (B-001, B-021, B-038, B-040)
-- PT-B01 `Pretrain` takes `train_precision`, `data_parallel`, `stages` and the sharding plan through the
-  same checks `ChatFullFineTune` runs; the served action takes `train_precision`, `cards`, `job`,
-  `sharding`. Acceptance: two in-process ranks pretrain to byte-identical weights and differ from one rank;
-  a precision the architecture does not run is refused before anything loads.
 - PT-B02 `resolved` settings, `updates` and per-step `work` in the outcome, report and frames.
   Acceptance: a run with every default reports each effective value; a run with a forced non-finite step
   reports it skipped.
 - PT-B03 Budgets: `max_tokens` and `max_seconds` stop at a step boundary, recorded with the overshoot;
   the clock is injected so the test owns it.
+
+- PT-B28 Data-parallel ouro: its trainable model exposes gradients to the reduction (`Model::read_grad`/`write_grad`),
+  or a trainer that cannot reduce declares it and `FullLayout::check` refuses a `data_parallel` run by name before
+  loading. Acceptance: two in-process ouro ranks pretrain to bit-identical state, or the refusal names ouro.
 
 WP-05 optimizers and schedules (B-007..B-011, B-010)
 - PT-B10 PreFira (scaled low-rank): no publication of that name was found (the nearest is Fira,

@@ -50,7 +50,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::finetune::{base_digest, digest, fit_opts, resolve_seed, Asked};
-use crate::full_finetune::{chat_entry, plan_before_load, FullRun};
+use crate::full_finetune::{chat_entry, plan_before_load, FullLayout, FullRun};
 use crate::{CancelToken, Device, Error, FineTuneProgress, FineTuneStatus, Result};
 
 /// The fewest tokens a vocabulary holds beyond its 256 bytes and special tokens: one merge.
@@ -521,6 +521,10 @@ pub struct Pretrain {
     checkpoint_every: u32,
     optimizer: Option<model::optimizer::OptimizerSpec>,
     schedule: Option<model::schedule::Schedule>,
+    precision: model::TrainPrecision,
+    /// This run as one rank of a data-parallel group.
+    parallel: Option<crate::DataParallel>,
+    stages: u32,
 }
 
 /// What one pretraining run did.
@@ -566,6 +570,20 @@ pub struct PretrainOutcome {
     pub optimizer: Option<serde_json::Value>,
     /// The schedule the run trained with, every default written out; `None`: the default warmup-cosine.
     pub schedule: Option<serde_json::Value>,
+    /// How the run was spread over ranks, cards and servers, as it ran ([`crate::ParallelReport`]).
+    pub parallel: crate::ParallelReport,
+}
+
+/// What a pretraining run of some settings would train with, as [`Pretrain::check`] found it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PretrainPlan {
+    /// The registry id of the architecture whose trainer would run.
+    pub arch: String,
+    /// The weight of the exit-distribution entropy in the objective (0 for an architecture without exit gates).
+    pub exit_entropy: f32,
+    /// The separator token every document would be followed by, and its id.
+    pub separator: String,
+    pub separator_id: u32,
 }
 
 impl Pretrain {
@@ -601,7 +619,34 @@ impl Pretrain {
             checkpoint_every: 0,
             optimizer: None,
             schedule: None,
+            precision: model::TrainPrecision::default(),
+            parallel: None,
+            stages: 0,
         }
+    }
+
+    /// What the run stores each trainable parameter as (see [`crate::ChatFullFineTune::train_precision`]): one typed
+    /// value, parsed from `state=int8,sr=on,...` by [`model::TrainPrecision::parse`]; fp32 everywhere by default. A
+    /// choice the architecture's trainer does not run is refused by name before the corpus is read.
+    pub fn train_precision(mut self, precision: model::TrainPrecision) -> Self {
+        self.precision = precision;
+        self
+    }
+
+    /// Train as one rank of a data-parallel group ([`crate::DataParallel`]): every rank runs this pretraining with the
+    /// same settings and the same [`Self::seed`], each trains on its own share of the windows drawn (window `n` of the
+    /// run's stream goes to rank `n % world`), and every step's gradients are reduced over the group, sharded as the
+    /// group's [`crate::DataParallel::sharding`] says. Rank 0 alone writes the checkpoint.
+    pub fn data_parallel(mut self, rank: crate::DataParallel) -> Self {
+        self.parallel = Some(rank);
+        self
+    }
+
+    /// Cut the model into exactly this many pipeline stages (see [`crate::ChatFullFineTune::stages`]); an
+    /// architecture whose trainer lays itself out refuses a count by name.
+    pub fn stages(mut self, stages: u32) -> Self {
+        self.stages = stages;
+        self
     }
 
     /// The architecture of the base when the checkpoint does not tell it.
@@ -686,7 +731,6 @@ impl Pretrain {
         self.eval_batches = batches;
         self
     }
-    /// Abort at the first step whose loss or gradient is not finite (default: skip it).
     /// The weight of the exit-distribution entropy in the objective of a family with exit gates (a looped decoder):
     /// `loss - beta * H(p)` over the supervised positions, which keeps pretraining from collapsing the exit mass onto
     /// one depth. Default [`PRETRAIN_EXIT_ENTROPY`] for such a family, 0 for every other; `0` turns it off, and a
@@ -696,6 +740,7 @@ impl Pretrain {
         self
     }
 
+    /// Abort at the first step whose loss or gradient is not finite (default: skip it).
     pub fn strict_updates(mut self, strict: bool) -> Self {
         self.strict_updates = strict;
         self
@@ -760,19 +805,45 @@ impl Pretrain {
         self
     }
 
-    /// Run to completion.
-    pub fn run(&self) -> Result<PretrainOutcome> {
-        self.run_with(&CancelToken::default(), |_| {})
+    /// Check these settings against the base before anything is trained: the base resolves, its architecture has a
+    /// full-parameter trainer that runs the precision and stage count asked for, the row fits the model's positions,
+    /// the vocabulary holds the separator and the optimiser's plan is one the trainer accepts. Reads the base's config
+    /// and tokenizer only (no weight, no corpus), so a scheduler can refuse a run before it is queued;
+    /// [`Self::run_with`] makes the same checks.
+    ///
+    /// # Errors
+    /// The refusal [`Self::run_with`] would give for the same settings, before it reads anything else.
+    pub fn check(&self) -> Result<PretrainPlan> {
+        let base = self.resolve()?;
+        let (separator, separator_id) = self.separator_of(&PretrainBase::read_tokenizer(&base.model_dir)?)?;
+        let (_, exit_entropy) = self.plan(&base.chat, base.teacher.as_deref(), self.seed.unwrap_or_default())?;
+        Ok(PretrainPlan { arch: base.arch, exit_entropy, separator, separator_id })
     }
 
-    /// Run, reporting every optimizer step (and every evaluation, on its step) and stopping at the next step boundary
-    /// once `cancel` fires.
-    pub fn run_with(&self, cancel: &CancelToken, mut on_progress: impl FnMut(&FineTuneProgress)) -> Result<PretrainOutcome> {
-        let corpus = self.corpus.as_deref().ok_or_else(|| Error::MissingArgument("Pretrain: no corpus; call .corpus(path)".to_string()))?;
-        let out_dir = self.out_dir.as_deref().ok_or_else(|| Error::MissingArgument("Pretrain: no out directory; call .out_dir(path)".to_string()))?;
-        if self.eval_every > 0 && self.held_out.is_none() {
-            return Err(Error::InvalidRequest("Pretrain: eval_every needs a held-out corpus".to_string()));
-        }
+    /// What this run asks of a card: one rank's full-parameter footprint at one micro-batch of `batch` rows of
+    /// `block` tokens (see [`crate::ChatFullFineTune::footprint`]); a model, not a measurement.
+    ///
+    /// # Errors
+    /// The base is not found or is of an architecture without a full-parameter trainer.
+    pub fn footprint(&self) -> Result<crate::TrainFootprint> {
+        let base = self.resolve()?;
+        crate::full_finetune::sharded_footprint_of(&base.open, self.block, self.batch, crate::Sharding::Replicated, 1, &self.precision)
+    }
+
+    /// How a pretraining run over `world` ranks on cards of `card_bytes` each shards, and what each rank then asks of
+    /// its card: the rule of [`crate::ChatFullFineTune::sharding_plan`] over this run's micro-batch and precision.
+    ///
+    /// # Errors
+    /// The refusals of [`crate::ChatFullFineTune::sharding_plan`].
+    pub fn sharding_plan(&self, world: usize, card_bytes: Option<u64>, asked: Option<crate::Sharding>) -> Result<crate::ShardingPlan> {
+        let base = self.resolve()?;
+        let precision = &self.precision;
+        crate::full_finetune::pick_sharding(world, card_bytes, asked, |s| s.admits(precision), |s| crate::full_finetune::sharded_footprint_of(&base.open, self.block, self.batch, s, world, precision))
+    }
+
+    /// The base, its architecture's trainer and the checks that need nothing but the base's config: the layout over
+    /// the hardware and the row against the model's positions.
+    fn resolve(&self) -> Result<PretrainBase> {
         if self.batch == 0 || self.block < 2 || self.grad_accum == 0 {
             return Err(Error::InvalidRequest("Pretrain: batch and grad_accum must be at least 1 and block at least 2".to_string()));
         }
@@ -783,55 +854,44 @@ impl Pretrain {
             None => crate::study::arch_of_checkpoint(&model_dir).map_or("qwen3", |a| a.id),
         };
         let chat = chat_entry(arch)?;
+        self.layout().check("Pretrain", &chat)?;
         let open = (chat.checkpoint_path)(&weights, &model_dir);
         if let Some(positions) = positions_of(&open) {
             if u64::from(self.block) > positions {
                 return Err(Error::InvalidRequest(format!("Pretrain: block {} is longer than the model's {positions} positions", self.block)));
             }
         }
-        let tok_path = model_dir.join("tokenizer.json");
-        let tok = data::qwen_tokenizer::QwenBpe::from_file(crate::finetune::utf8(&tok_path)?).map_err(|e| Error::Backend(format!("{}: {e}", tok_path.display())))?;
-        let (separator, separator_id) = match &self.separator {
-            Some(named) => {
-                let id = tok.special_id(named).ok_or_else(|| Error::InvalidRequest(format!("Pretrain: the vocabulary has no special token {named:?} to separate documents with; name one with separator")))?;
-                (named.clone(), id)
-            }
-            None => data::text_record::document_separator(&tok).map_err(|e| Error::InvalidRequest(format!("Pretrain: {e}; name a separator")))?,
-        };
-        let vocab = (chat.vocab)(&open).map_err(Error::Backend)?;
-        let tokenizer = digest(&tok_path)?;
-        let prepared = out_dir.join("prepared");
-        std::fs::create_dir_all(&prepared).map_err(|e| Error::Backend(format!("{}: {e}", prepared.display())))?;
-        let io = |e: std::io::Error| Error::Backend(format!("{}: {e}", prepared.display()));
-        let text = TextCorpus { tok: &tok, separator: &separator, separator_id, tokenizer: &tokenizer, vocab };
-        let train = text.prepare(corpus, &prepared, "train")?;
-        let held_out = self.held_out.as_deref().map(|path| text.prepare(path, &prepared, "val")).transpose()?;
-        if held_out.is_none() {
-            // No held-out corpus: an empty held-out stream, the dataset's "nothing to score".
-            data::binio::write_u32_bin(&prepared.join("val.u32.bin"), &[]).map_err(io)?;
-        }
-        std::fs::write(prepared.join("meta.json"), data::binio::Meta::vocab_only(vocab)).map_err(io)?;
-
-        let set = if self.placed {
-            gpu_core::devices::ComputeSet { gpus: gpu_core::devices::current_gpu().into_iter().collect(), ..gpu_core::devices::ambient_compute_set().clone() }
-        } else {
-            crate::device::resolve(&self.device)?
-        };
-        plan_before_load(&open, self.block, &set)?;
-        let seed = resolve_seed(self.seed, self.resume_state.as_deref())?;
         let teacher = match (&self.teacher, self.objectives.needs_teacher()) {
             (Some(named), true) => {
                 let (weights, dir, _) = loader::model_dir::resolve_base(named, store_root.as_deref()).map_err(Error::ModelNotFound)?;
-                let path = (chat.checkpoint_path)(&weights, &dir);
-                let digest = base_digest(&path)?;
-                Some((path, digest))
+                Some((chat.checkpoint_path)(&weights, &dir))
             }
             (None, true) => return Err(Error::InvalidRequest("Pretrain: a distill or hidden_align objective term needs a teacher; call .teacher(base)".to_string())),
             (Some(_), false) => return Err(Error::InvalidRequest("Pretrain: a teacher was given but no objective term reads it".to_string())),
             (None, false) => None,
         };
-        let exit_entropy = crate::full_finetune::exit_entropy_for(&chat, self.exit_entropy, PRETRAIN_EXIT_ENTROPY)?;
-        let requested = model::FitOpts {
+        Ok(PretrainBase { arch: arch.to_string(), chat, open, model_dir, teacher })
+    }
+
+    fn layout(&self) -> FullLayout<'_> {
+        FullLayout { precision: &self.precision, parallel: self.parallel.as_ref(), stages: self.stages }
+    }
+
+    /// The separator token documents are followed by: the one named, else the vocabulary's document separator.
+    fn separator_of(&self, tok: &data::qwen_tokenizer::QwenBpe) -> Result<(String, u32)> {
+        match &self.separator {
+            Some(named) => {
+                let id = tok.special_id(named).ok_or_else(|| Error::InvalidRequest(format!("Pretrain: the vocabulary has no special token {named:?} to separate documents with; name one with separator")))?;
+                Ok((named.clone(), id))
+            }
+            None => data::text_record::document_separator(tok).map_err(|e| Error::InvalidRequest(format!("Pretrain: {e}; name a separator"))),
+        }
+    }
+
+    /// The optimiser's validated options with `seed`, and the exit-entropy weight they carry.
+    fn plan(&self, chat: &crate::chat_trainer::ChatEntry, teacher: Option<&Path>, seed: u64) -> Result<(model::FitOpts, f32)> {
+        let exit_entropy = crate::full_finetune::exit_entropy_for(chat, self.exit_entropy, PRETRAIN_EXIT_ENTROPY)?;
+        let requested = self.layout().apply(model::FitOpts {
             batch_size: self.batch,
             min_lr: self.min_lr.unwrap_or(self.lr / 10.0),
             warmup: self.warmup.unwrap_or((self.steps / 20).max(1)),
@@ -846,12 +906,61 @@ impl Pretrain {
             // third of one.
             initial_probe_batches: 0,
             objectives: self.objectives.clone(),
-            teacher: teacher.as_ref().map(|(path, _)| path.clone()),
+            teacher: teacher.map(Path::to_path_buf),
             optimizer: self.optimizer.clone(),
             schedule: self.schedule.clone(),
             ..fit_opts(self.steps, self.block, self.lr, seed)
-        };
+        });
         let opts = model::training_plan::ValidatedTrainingPlan::build(requested, &[]).map_err(|e| Error::InvalidRequest(format!("Pretrain: {e}")))?.into_opts();
+        Ok((opts, exit_entropy))
+    }
+
+    /// Run to completion.
+    pub fn run(&self) -> Result<PretrainOutcome> {
+        self.run_with(&CancelToken::default(), |_| {})
+    }
+
+    /// Run, reporting every optimizer step (and every evaluation, on its step) and stopping at the next step boundary
+    /// once `cancel` fires.
+    pub fn run_with(&self, cancel: &CancelToken, mut on_progress: impl FnMut(&FineTuneProgress)) -> Result<PretrainOutcome> {
+        let corpus = self.corpus.as_deref().ok_or_else(|| Error::MissingArgument("Pretrain: no corpus; call .corpus(path)".to_string()))?;
+        let out_dir = self.out_dir.as_deref().ok_or_else(|| Error::MissingArgument("Pretrain: no out directory; call .out_dir(path)".to_string()))?;
+        if self.eval_every > 0 && self.held_out.is_none() {
+            return Err(Error::InvalidRequest("Pretrain: eval_every needs a held-out corpus".to_string()));
+        }
+        // Every check that needs no corpus and no weight comes first: a refused run reads and writes nothing.
+        let PretrainBase { chat, open, model_dir, teacher, .. } = self.resolve()?;
+        let tok_path = model_dir.join("tokenizer.json");
+        let tok = PretrainBase::read_tokenizer(&model_dir)?;
+        let (separator, separator_id) = self.separator_of(&tok)?;
+        let set = if self.placed {
+            gpu_core::devices::ComputeSet { gpus: gpu_core::devices::current_gpu().into_iter().collect(), ..gpu_core::devices::ambient_compute_set().clone() }
+        } else {
+            crate::device::resolve(&self.device)?
+        };
+        // Where this rank trains, as resolved: what the run's report says it ran on.
+        let ran_on = crate::data_parallel::place_rank("Pretrain", self.parallel.as_ref(), self.seed, &set.gpus)?;
+        // The fp32 plan prices every weight and gradient on the cards; a resident build plans its own state.
+        if self.precision.resident.is_none() {
+            plan_before_load(&open, self.block, &set)?;
+        }
+        let seed = resolve_seed(self.seed, self.resume_state.as_deref())?;
+        let (opts, exit_entropy) = self.plan(&chat, teacher.as_deref(), seed)?;
+
+        let vocab = (chat.vocab)(&open).map_err(Error::Backend)?;
+        let tokenizer = digest(&tok_path)?;
+        let prepared = out_dir.join("prepared");
+        std::fs::create_dir_all(&prepared).map_err(|e| Error::Backend(format!("{}: {e}", prepared.display())))?;
+        let io = |e: std::io::Error| Error::Backend(format!("{}: {e}", prepared.display()));
+        let text = TextCorpus { tok: &tok, separator: &separator, separator_id, tokenizer: &tokenizer, vocab };
+        let train = text.prepare(corpus, &prepared, "train")?;
+        let held_out = self.held_out.as_deref().map(|path| text.prepare(path, &prepared, "val")).transpose()?;
+        if held_out.is_none() {
+            // No held-out corpus: an empty held-out stream, the dataset's "nothing to score".
+            data::binio::write_u32_bin(&prepared.join("val.u32.bin"), &[]).map_err(io)?;
+        }
+        std::fs::write(prepared.join("meta.json"), data::binio::Meta::vocab_only(vocab)).map_err(io)?;
+
         let base_digest = base_digest(&open)?;
         let mut identity = serde_json::json!({
             "objective": "pretrain",
@@ -871,11 +980,10 @@ impl Pretrain {
         if !self.objectives.terms.is_empty() {
             identity["objectives"] = serde_json::json!(self.objectives);
         }
-        if let Some((_, digest)) = &teacher {
-            identity["teacher"] = serde_json::json!(digest);
+        if let Some(path) = &teacher {
+            identity["teacher"] = serde_json::json!(crate::finetune::base_digest(path)?);
         }
-        let precision = model::TrainPrecision::default();
-        let run = FullRun { chat: &chat, open: &open, tokenizer_dir: &model_dir, prepared_dir: &prepared, out_dir, opts: &opts, set: &set, precision: &precision, resume_state: self.resume_state.as_deref(), checkpoint_every: self.checkpoint_every, identity, parallel: None, policy_gradient: None, stream: None };
+        let run = FullRun { chat: &chat, open: &open, tokenizer_dir: &model_dir, prepared_dir: &prepared, out_dir, opts: &opts, set: &set, precision: &self.precision, resume_state: self.resume_state.as_deref(), checkpoint_every: self.checkpoint_every, identity, parallel: self.parallel.as_ref(), policy_gradient: None, stream: None };
         let mut terms = Vec::new();
         let mut on_step = |p: &FineTuneProgress| {
             terms.clone_from(&p.terms);
@@ -910,6 +1018,7 @@ impl Pretrain {
             terms,
             optimizer: self.optimizer.as_ref().map(model::optimizer::OptimizerSpec::to_json),
             schedule: self.schedule.as_ref().map(model::schedule::Schedule::to_json),
+            parallel: crate::data_parallel::ParallelReport::of(self.parallel.as_ref(), ran_on),
         })
     }
 }
@@ -987,6 +1096,25 @@ impl TextCorpus<'_> {
             Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => Err(Error::Backend(format!("{}: holds no documents", path.display()))),
             Err(e) => Err(Error::Backend(format!("{}: {e}", out.display()))),
         }
+    }
+}
+
+/// The base a [`Pretrain`] trains, resolved: its architecture's trainer and the files it opens.
+struct PretrainBase {
+    arch: String,
+    chat: crate::chat_trainer::ChatEntry,
+    /// The checkpoint the trainer opens.
+    open: PathBuf,
+    /// The directory of the base's tokenizer files.
+    model_dir: PathBuf,
+    /// The checkpoint the objective terms' teacher is read from, when a term reads one.
+    teacher: Option<PathBuf>,
+}
+
+impl PretrainBase {
+    fn read_tokenizer(model_dir: &Path) -> Result<data::qwen_tokenizer::QwenBpe> {
+        let tok_path = model_dir.join("tokenizer.json");
+        data::qwen_tokenizer::QwenBpe::from_file(crate::finetune::utf8(&tok_path)?).map_err(|e| Error::Backend(format!("{}: {e}", tok_path.display())))
     }
 }
 

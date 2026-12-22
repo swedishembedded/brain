@@ -66,6 +66,16 @@ pub(crate) fn exit_entropy_param(default_text: &str) -> ParamSpec {
 }
 
 /// `checkpoint_every`: how often a resumable run saves its training state.
+/// `train_precision`, in the grammar of [`brain::TrainPrecision::parse`]: what every full-parameter action takes.
+pub(crate) fn train_precision_param() -> ParamSpec {
+    ParamSpec::new("train_precision", ParamType::Str, "what each trainable parameter, its gradient and its optimiser state are stored as, `key=value,...` (e.g. `state=int8,sr=on`); the default is fp32 everywhere. `weights=bf16,projected=RANK,refresh=STEPS` forms the weight gradients in bases of RANK input directions refit every STEPS optimizer steps, for the architectures whose trainer runs it. An unknown key or value is refused before anything loads")
+}
+
+/// `action`'s `train_precision`, parsed; `None` when the request names none (fp32 everywhere).
+pub(crate) fn train_precision_of(action: &str, spec: Option<&str>) -> Result<Option<brain::TrainPrecision>, String> {
+    spec.map(|spec| brain::TrainPrecision::parse(spec).map_err(|e| format!("{action}: train_precision: {e}"))).transpose()
+}
+
 pub(crate) fn checkpoint_every_param() -> ParamSpec {
     ParamSpec::new("checkpoint_every", ParamType::Int, "with resume_key: save the exact training state every this many steps (default 25), so a job that dies loses at most this many").min(1.0).max(capability::bounds::TRAIN_COUNT).step(1.0)
 }
@@ -109,12 +119,12 @@ pub fn full_spec() -> ActionSpec {
         .param(ParamSpec::new("seed", ParamType::Int, "seed of the batch order (random when omitted; the report carries the one used)").min(0.0))
         .param(crate::parallel::cards_param("one rank of the run, sharded as `sharding` says", "every full fine-tune; a resumable run resumes on the cards and sharding it began on"))
         .param(crate::parallel::job_param("its sharding is the run's", ""))
-        .param(ParamSpec::new("sharding", ParamType::Str, "what the ranks of a run on several cards (or a job) shard among themselves: `replicated` (each holds everything), `optimizer` (ZeRO-1: the master copy and AdamW moments), `gradients` (ZeRO-2: those and the reduced gradients) or `parameters` (ZeRO-3: the weights too, gathered layer by layer; needs a resident train_precision with a layer window, such as weights=bf16,grad=bf16,window=2). Omitted, the run takes the first of replicated, gradients and parameters whose rank fits the server's largest card; with a job, the plan's sharding, which a named one must equal"))
+        .param(crate::parallel::sharding_param())
         .param(ParamSpec::new("max_block", ParamType::Int, "the longest training row in tokens: the memory reserved for the run is sized to it, and a longer record is refused by name").default(json!(8192)).min(64.0).max(1_048_576.0).step(1.0))
         .param(ParamSpec::new("thinking", ParamType::Bool, "train the model to reason before it answers (off: trained for no-think mode)").default(json!(true)))
         .param(ParamSpec::new("arch", ParamType::Str, "the base's architecture when its directory carries no config.json to tell it by"))
         .param(optional_f("replay_share", "the share of draws that come from the replay sets in all, in (0, 1)", 0.0, 1.0))
-        .param(ParamSpec::new("train_precision", ParamType::Str, "what each trainable parameter, its gradient and its optimiser state are stored as, `key=value,...` (e.g. `state=int8,sr=on`); the default is fp32 everywhere. `weights=bf16,projected=RANK,refresh=STEPS` forms the weight gradients in bases of RANK input directions refit every STEPS optimizer steps, for the architectures whose trainer runs it. An unknown key or value is refused before anything loads"))
+        .param(train_precision_param())
         .param(install_param())
         .param(resume_key_param())
         .param(checkpoint_every_param())
@@ -199,19 +209,10 @@ impl FullRequest {
         if let Some(name) = &params.install_as {
             check_install_name(name)?;
         }
-        if let Some(spec) = &params.train_precision {
-            brain::TrainPrecision::parse(spec).map_err(|e| format!("full_train: train_precision: {e}"))?;
-        }
+        train_precision_of(FULL_ACTION, params.train_precision.as_deref())?;
         check_resume(FULL_ACTION, params.resume_key.as_deref(), params.checkpoint_every)?;
         let spread = crate::parallel::Spread::parse(FULL_ACTION, params.cards, params.job.as_deref(), params.seed, true)?;
-        let named = params.sharding.as_deref().map(|name| serde_json::from_value::<brain::Sharding>(json!(name)).map_err(|_| format!("full_train: sharding {name:?} is none of replicated, optimizer, gradients, parameters"))).transpose()?;
-        let sharding = match (&spread.job, named) {
-            (Some(job), Some(named)) if named != job.plan.sharding => {
-                return Err(format!("full_train: sharding {name} is not the job plan's {plan}: every server of a job shards as its plan says", name = sharding_name(named), plan = sharding_name(job.plan.sharding)));
-            }
-            (Some(job), _) => Some(job.plan.sharding),
-            (None, named) => named,
-        };
+        let sharding = spread.sharding(FULL_ACTION, params.sharding.as_deref())?;
         check_attached(&data, inv)?;
         Ok(FullRequest { params, data, spread, sharding })
     }
@@ -440,15 +441,10 @@ pub(crate) fn full_fine_tune(base_dir: &Path, p: &FullParams) -> Result<brain::C
     if let Some(v) = p.replay_share {
         ft = ft.replay_share(v);
     }
-    if let Some(spec) = &p.train_precision {
-        ft = ft.train_precision(brain::TrainPrecision::parse(spec).map_err(|e| format!("full_train: train_precision: {e}"))?);
+    if let Some(precision) = train_precision_of(FULL_ACTION, p.train_precision.as_deref())? {
+        ft = ft.train_precision(precision);
     }
     Ok(ft)
-}
-
-/// A sharding by its wire name (`gradients`).
-fn sharding_name(sharding: brain::Sharding) -> String {
-    serde_json::to_value(sharding).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
 }
 
 /// The trainer of `request` over the base in `base_dir`, every setting checked as the run would ([`brain::ChatFullFineTune::check`]),
@@ -479,7 +475,7 @@ fn validation_report(p: &FullParams, plan: &brain::ChatFullFineTunePlan, sharded
         "exit_entropy": plan.exit_entropy,
         "train_precision": p.train_precision.clone().unwrap_or_else(|| "fp32".to_string()),
         "cards": p.cards,
-        "sharding": sharding_name(sharded.sharding),
+        "sharding": crate::parallel::sharding_name(sharded.sharding),
         "device_bytes": footprint.device_bytes,
         "footprint": footprint.reason,
     })

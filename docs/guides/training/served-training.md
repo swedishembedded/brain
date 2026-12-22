@@ -174,7 +174,12 @@ default 8), `block` (tokens per row, default 256, at most the model's positions)
 1e-3), `min_lr` (default a tenth of `lr`), `warmup` (default a twentieth of the run), `weight_decay` (default 0.1),
 `grad_clip` (default 1), `eval_every` (needs `held_out`), `eval_batches` (default 8), `separator` (default
 `<|endoftext|>`), `strict_updates`, `seed`, `arch`, `install_as`, `resume_key`, `checkpoint_every`, `exit_entropy`,
-`objectives`, `teacher`. For an architecture whose depth is chosen by exit gates (Ouro), `exit_entropy` is the weight `beta` of the
+`objectives`, `teacher`, and the placement params of `full_train`: `train_precision`, `cards`, `job` and `sharding` (one data-parallel rank per
+card, each training its own share of the drawn windows, with the same rules, refusals and per-card charge), and
+`validate_only`, which answers with what the run would train with (`arch`, `separator`, `exit_entropy`,
+`train_precision`, `cards`, `sharding`, `device_bytes`) without training. A precision or stage count the
+architecture's trainer does not run is refused at submission. The report adds `parallel`, as `full_train`'s does.
+For an architecture whose depth is chosen by exit gates (Ouro), `exit_entropy` is the weight `beta` of the
 entropy-regularised objective of arXiv:2510.25741: the exit-weighted loss minus `beta` times the entropy of each
 supervised position's exit distribution, which keeps training from collapsing the exit mass onto one pass. It
 defaults to that recipe's weights, 0.1 for `pretrain` and 0.05 for `full_train`; 0 turns it off; any other weight

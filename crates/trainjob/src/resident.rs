@@ -276,10 +276,15 @@ impl TrainResident {
             return Err(format!("{}: this server has no artifact store (--artifact-store), so a corpus cannot be named by digest", pretrain::ACTION));
         }
         self.check_digests(&request.data.digests())?;
+        request.spread.admit(pretrain::ACTION, self.devices, self.env.job_access.as_ref())?;
         let base_dir = job::resolve_base(self.env.models_dir.as_deref(), &p.base)?;
-        let footprint = pretrain::footprint(&request, &base_dir)?;
-        self.fits_a_card(pretrain::ACTION, footprint.device_bytes, &format!("{}; rows of up to {} tokens", footprint.reason, p.block), "lower max_block or hold the base narrower")?;
-        Ok(Reservation::Card(footprint.device_bytes, 1))
+        // Every setting the trainer would refuse is refused here, before the run is queued: the architecture and its
+        // precision and stages, the optimiser's plan, the sharding and whether a rank of it fits a card.
+        let (_, plan) = pretrain::plan(&self.env, &request, &base_dir)?;
+        if p.validate_only {
+            return Ok(Reservation::Host(64 << 20));
+        }
+        Ok(Reservation::Card(plan.footprint.device_bytes, request.spread.cards))
     }
 
     fn admit_init(&self, inv: &Invocation) -> Result<Reservation, String> {
@@ -552,7 +557,7 @@ impl Instance for TrainInstance {
             consolidate::FULL_ACTION => &mut |progress| consolidate::run_full(env, inv, &self.devices, progress),
             consolidate::MERGE_ACTION => &mut |progress| consolidate::run_merge(env, inv, progress),
             create::ACTION => &mut |progress| create::run(env, inv, progress),
-            pretrain::ACTION => &mut |progress| pretrain::run(env, inv, progress),
+            pretrain::ACTION => &mut |progress| pretrain::run(env, inv, &self.devices, progress),
             dryrun::ACTION => &mut |progress| dryrun::run(env, inv, progress),
             timeline::ACTION => &mut |progress| timeline::run(env, inv, progress),
             timeline::SYNTHESIZE => &mut |_| timeline::synthesize(env, inv),
