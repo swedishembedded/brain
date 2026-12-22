@@ -336,19 +336,55 @@ kernel one multiprocessor keeps resident, as the driver computes it for that
 kernel's register and shared-memory use; times the multiprocessor count it is
 the grid that fills the device. `CudaLaunch::NONE` is the plain launch.
 
-## Container image for Arm servers
+## Container images
 
-`make container/runtime` builds an aarch64 image for Grace-Hopper and other Arm + CUDA
-servers from `tools/container/aarch64-cuda.Containerfile`. The runtime image
-holds the `brain` binary and the ahead-of-time kernel images of both toolkit
-lanes and no CUDA toolkit: the driver comes from the host through the
-container runtime, and kernels load without NVRTC. `make container/ci` builds
-the CI stage, which runs the gates that need no GPU (paths, scope, file size,
-license headers, the kernel tables, `cargo check`, and the CUDA crates' tests
-on the CPU), so a CI runner and a developer machine run the same recipe.
-`make container/smoke` runs `brain devices` in the image on the host's GPU.
-Set `CONTAINER_ENGINE` to choose between docker and podman and `BRAIN_IMAGE`
-for the tag.
+One recipe, `tools/container/cuda.Containerfile`, builds the CUDA image for
+two architectures:
+
+| Make target | Image | For |
+|---|---|---|
+| `make container/amd64/runtime` | `brain:<version>-cuda12-amd64` | x86-64 hosts; CUDA lane 12 covers Pascal (`sm_61`, Tesla P40) through Hopper |
+| `make container/arm64/runtime` | `brain:<version>-cuda12-13-arm64` | Grace-Hopper and other Arm + CUDA servers; lanes 12 and 13 |
+
+The release name of the amd64 image is
+`swedishembedded/brain:v<version>-cuda12-amd64`. `make container/<arch>/ci`
+builds the CI stage, which runs the gates that need no GPU (paths, scope, file
+size, license headers, the kernel tables, `cargo check`, and the CUDA crates'
+tests on the CPU), so a CI runner and a developer machine run the same recipe.
+`make container/<arch>/smoke` runs `brain devices` in the image on the host's
+GPU. Set `CONTAINER_ENGINE` to choose between docker and podman and
+`BRAIN_IMAGE` for the tag. Building for the other architecture needs binfmt
+emulation, and a CUDA build under emulation is slow.
+
+The runtime image holds the `brain` binary, the ahead-of-time kernel images,
+CA certificates and the shared libraries the binary links. It has no compiler,
+no CUDA toolkit and no model weights: the driver comes from the host through
+the container runtime, and kernels load without NVRTC. The build fails if the
+binary links a library the image lacks. The image runs as uid 10001 and
+`ENTRYPOINT` is `brain`.
+
+### Running it read-only on one card
+
+The root filesystem is read-only in use. Writable state is brain's data
+directory `/var/lib/brain` (HOME of the image user) and `/tmp`; models are
+mounted, not baked. Inference-only serving writes nothing to the model store
+except a best-effort scan cache, so the store mounts read-only. With the
+NVIDIA Container Toolkit's CDI specification generated on the host, a card is
+selected by its UUID (`nvidia-ctk cdi list`, or `nvidia-smi -L`):
+
+```bash
+docker run --rm --read-only --tmpfs /tmp --user 10001 \
+  --device nvidia.com/gpu=GPU-<uuid> \
+  -v models:/models:ro -v state:/var/lib/brain \
+  -v /etc/brain:/etc/brain:ro -p 8788:8788 \
+  brain:<version>-cuda12-amd64 \
+  serve --models-dir /models --brain-data-dir /var/lib/brain \
+  --openai 0.0.0.0:8788 --api-key-file /etc/brain/api-key \
+  --tls-cert /etc/brain/tls.crt --tls-key /etc/brain/tls.key
+```
+
+The `state` volume must be writable by uid 10001. The key and the TLS
+material are mounted by the deployer and never baked into the image.
 
 ## Checking a machine
 

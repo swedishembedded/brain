@@ -167,23 +167,44 @@ package/deb/publish: release/notes
 		--notes-file target/release-notes-v$(BRAIN_VERSION).md \
 		target/debian/brain_$(BRAIN_VERSION)_$$(dpkg --print-architecture).deb
 
-# The aarch64 CUDA image and its CI-equivalent gates; see
-# tools/container/aarch64-cuda.Containerfile and scripts/build/container.sh.
+# The CUDA images (amd64 on lane 12 for Pascal through Hopper, arm64 on lanes 12
+# and 13) and their CI-equivalent gates; see tools/container/cuda.Containerfile
+# and scripts/build/container.sh.
 ## container - lists the container image targets; builds nothing
 container:
 	$(LIST_CHILDREN)
 
-## container/runtime - build the aarch64 CUDA runtime image (driver-only, AOT kernels)
-container/runtime:
-	scripts/build/container.sh runtime
+## container/amd64 - lists the amd64 CUDA image targets; builds nothing
+container/amd64:
+	$(LIST_CHILDREN)
 
-## container/ci - build the image's CI stage: the gates that need no GPU
-container/ci:
-	scripts/build/container.sh ci
+## container/amd64/runtime - build brain:<version>-cuda12-amd64 (driver-only, AOT kernels, non-root, read-only root)
+container/amd64/runtime:
+	scripts/build/container.sh amd64 runtime
 
-## container/smoke - run the image on this host's GPU (brain devices)
-container/smoke:
-	scripts/build/container.sh smoke
+## container/amd64/ci - build the amd64 image's CI stage: the gates that need no GPU
+container/amd64/ci:
+	scripts/build/container.sh amd64 ci
+
+## container/amd64/smoke - run the amd64 image on this host's GPU (brain devices)
+container/amd64/smoke:
+	scripts/build/container.sh amd64 smoke
+
+## container/arm64 - lists the arm64 CUDA image targets; builds nothing
+container/arm64:
+	$(LIST_CHILDREN)
+
+## container/arm64/runtime - build brain:<version>-cuda12-13-arm64 (Grace-Hopper and other Arm + CUDA servers)
+container/arm64/runtime:
+	scripts/build/container.sh arm64 runtime
+
+## container/arm64/ci - build the arm64 image's CI stage: the gates that need no GPU
+container/arm64/ci:
+	scripts/build/container.sh arm64 ci
+
+## container/arm64/smoke - run the arm64 image on this host's GPU (brain devices)
+container/arm64/smoke:
+	scripts/build/container.sh arm64 smoke
 
 ## cuda - lists the CUDA toolchain and kernel targets; does nothing
 cuda:
@@ -2422,7 +2443,8 @@ help:
 # Declared last so every generated list above is already defined.
 .PHONY: build build/debug build/release build/profiling \
         package package/deb package/deb/debug package/deb/release package/deb/publish \
-        container container/runtime container/ci container/smoke \
+        container container/amd64 container/amd64/runtime container/amd64/ci container/amd64/smoke \
+        container/arm64 container/arm64/runtime container/arm64/ci container/arm64/smoke \
         cuda cuda/aot cuda/install cuda/coverage gh200 gh200/probe gh200/placement \
         environment environment/requirements environment/full environment/openvino \
         npu npu/diagnose \

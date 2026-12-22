@@ -115,7 +115,7 @@ Brain's CUDA backend touches NVIDIA software in three ways, and none of them
 puts NVIDIA code into a shipped artifact.
 
 - **The runtime image ships no toolkit library.** The `runtime` stage of
-  `tools/container/aarch64-cuda.Containerfile` copies exactly two things out
+  `tools/container/cuda.Containerfile` copies exactly two things out
   of the build stage: the `brain` binary and the ahead-of-time kernel images
   (the `BRAIN_CUDA_AOT_DIR` directory). The driver and `libcuda` come from the host through
   the container runtime and are never redistributed by us. Without NVRTC or
