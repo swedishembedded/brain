@@ -206,7 +206,10 @@ def host_gcc_dir(lane: str) -> Path:
 def install_host_gcc(lane: str) -> None:
     """Unpack the distribution's gcc `HOST_GCC[lane]` packages under the prefix."""
     version = HOST_GCC[lane]
-    triplet = f"{platform.machine()}-linux-gnu"
+    # Debian spells the triplet in package names with a hyphen where the
+    # machine name has an underscore: gcc-14-x86-64-linux-gnu on amd64,
+    # gcc-14-aarch64-linux-gnu on arm64.
+    triplet = f"{platform.machine().replace('_', '-')}-linux-gnu"
     state = prefix() / ".apt"
     for sub in ("state/lists/partial", "cache/archives/partial"):
         (state / sub).mkdir(parents=True, exist_ok=True)
