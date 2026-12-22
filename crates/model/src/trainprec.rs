@@ -347,8 +347,8 @@ pub fn apply_train_precision<M: crate::Model>(model: &mut M, precision: &TrainPr
     if precision.is_default() {
         return Ok(());
     }
-    if precision.gemm.is_some() {
-        return Err(format!("{name}: emulated low-precision GEMMs ('gemm') are not wired into this trainer; it runs f32 GEMMs"));
+    if let Some(policy) = &precision.gemm {
+        model.set_emulated_gemm(policy).map_err(|e| format!("{name}: emulated low-precision GEMMs ('gemm'): {e}"))?;
     }
     if let Some(policy) = precision.activations {
         model.set_saved_policy(policy).map_err(|e| format!("{name}: {e}"))?;
@@ -610,14 +610,20 @@ pub struct TrainPrecisionSupport {
     pub f32_streamed: bool,
     /// ... and form the linears' weight gradients in a fitted basis (`projected=`, `refresh=`): resident layers only.
     pub projected_gradients: bool,
+    /// Its per-layer linears run emulated low-precision GEMMs (`gemm=`, `gemm@<name>=`, [`crate::lowprec`]) through
+    /// [`crate::Model::set_emulated_gemm`].
+    pub emulated_gemm: bool,
 }
 
 impl TrainPrecisionSupport {
     /// `Ok` when `p` asks for nothing this model does not run; otherwise the refusal, naming the model and the key.
     /// Whether a particular parameter can take a choice is the later business of [`TrainPrecision::resolve`].
     pub fn check(&self, p: &TrainPrecision) -> Result<(), String> {
-        if p.gemm.is_some() {
-            return Err(format!("{}: train precision 'gemm' is not supported: its full fine-tune runs f32 GEMMs (the emulated low-precision passes of model::lowprec are not wired into any trainer)", self.model));
+        if p.gemm.is_some() && !self.emulated_gemm {
+            return Err(format!("{}: train precision 'gemm' is not supported: its full fine-tune runs f32 GEMMs (no emulated low-precision passes)", self.model));
+        }
+        if p.gemm.is_some() && p.resident.is_some() {
+            return Err(format!("{}: train precision 'gemm' is not supported with resident weights ('weights='): the emulated passes read f32 weights", self.model));
         }
         let state = p.policy.default.state;
         let state_ok = match self.state {
@@ -797,7 +803,7 @@ mod tests {
         let projected = TrainPrecision::parse("weights=bf16,projected=4").unwrap();
         assert_ne!(format!("{dense:?}"), format!("{projected:?}"), "a resumed run's fingerprint tells the two apart");
 
-        let runs = TrainPrecisionSupport { model: "wired", state: StateSupport::Any, resident: true, layer_streamed: true, f32_streamed: false, projected_gradients: true };
+        let runs = TrainPrecisionSupport { model: "wired", state: StateSupport::Any, resident: true, layer_streamed: true, f32_streamed: false, projected_gradients: true, emulated_gemm: false };
         assert!(runs.check(&projected).is_ok());
         let e = runs.check(&TrainPrecision::parse("weights=bf16,window=1,projected=4").unwrap()).unwrap_err();
         assert!(e.contains("wired") && e.contains("window") && e.contains("projected"), "{e}");
@@ -809,23 +815,23 @@ mod tests {
     /// Spec: a model's declared support decides a request, and a refusal names the model and the key.
     #[test]
     fn declared_support_refuses_what_a_model_does_not_run_by_name() {
-        let fused = TrainPrecisionSupport { model: "tiny", state: StateSupport::DeviceFused, resident: true, layer_streamed: false, f32_streamed: false, projected_gradients: false };
+        let fused = TrainPrecisionSupport { model: "tiny", state: StateSupport::DeviceFused, resident: true, layer_streamed: false, f32_streamed: false, projected_gradients: false, emulated_gemm: false };
         assert!(fused.check(&TrainPrecision::default()).is_ok());
         assert!(fused.check(&TrainPrecision::parse("state=int8,weights=bf16").unwrap()).is_ok());
         let e = fused.check(&TrainPrecision::parse("state=log8").unwrap()).unwrap_err();
         assert!(e.contains("tiny") && e.contains("state=log8:64"), "{e}");
         let e = fused.check(&TrainPrecision::parse("weights=nf4,window=2").unwrap()).unwrap_err();
         assert!(e.contains("tiny") && e.contains("window"), "{e}");
-        let fp32 = TrainPrecisionSupport { model: "plain", state: StateSupport::Fp32, resident: false, layer_streamed: false, f32_streamed: false, projected_gradients: false };
+        let fp32 = TrainPrecisionSupport { model: "plain", state: StateSupport::Fp32, resident: false, layer_streamed: false, f32_streamed: false, projected_gradients: false, emulated_gemm: false };
         assert!(fp32.check(&TrainPrecision::parse("state=bf16").unwrap()).unwrap_err().contains("plain"));
         assert!(fp32.check(&TrainPrecision::parse("weights=fp8").unwrap()).unwrap_err().contains("weights=fp8:128"));
-        let any = TrainPrecisionSupport { model: "wide", state: StateSupport::Any, resident: false, layer_streamed: false, f32_streamed: false, projected_gradients: false };
+        let any = TrainPrecisionSupport { model: "wide", state: StateSupport::Any, resident: false, layer_streamed: false, f32_streamed: false, projected_gradients: false, emulated_gemm: false };
         assert!(any.check(&TrainPrecision::parse("state=log8:32").unwrap()).is_ok());
         // f32 layers streaming through a store window are their own offer: a model with a narrow resident state of
         // its own does not take them by that, and a store model takes them with or without a window.
         let e = fused.check(&TrainPrecision::parse("weights=f32,window=1").unwrap()).unwrap_err();
         assert!(e.contains("tiny") && e.contains("weights=f32"), "{e}");
-        let streamed = TrainPrecisionSupport { model: "store", state: StateSupport::Any, resident: false, layer_streamed: false, f32_streamed: true, projected_gradients: false };
+        let streamed = TrainPrecisionSupport { model: "store", state: StateSupport::Any, resident: false, layer_streamed: false, f32_streamed: true, projected_gradients: false, emulated_gemm: false };
         assert!(streamed.check(&TrainPrecision::parse("weights=f32,window=1").unwrap()).is_ok());
         assert!(streamed.check(&TrainPrecision::parse("weights=f32").unwrap()).is_ok());
         assert!(streamed.check(&TrainPrecision::parse("weights=bf16").unwrap()).unwrap_err().contains("weights=bf16"));

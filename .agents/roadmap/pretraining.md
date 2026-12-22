@@ -28,8 +28,27 @@ operand, Hadamard along the contraction axis on both), `LowPrecisionPolicy` per 
 "emulated". Tests: `model/tests/it/lowprec.rs` (grids decoded from bit layouts, rounding-step bounds, stochastic
 rounding unbiased over 16384 seeds with a stated Hoeffding bound, Hadamard orthonormality, kernel parity, per-pass
 axis and Frobenius error bounds, a two-layer network trained with emulated FP8 and NVFP4 recipes against f32);
-finding #656. Open: no trainer runs `gemm` yet (every `TrainPrecisionSupport::check` refuses it by model name); the
-device path is the two kernels in front of `Ops::matmul`/`matmul_dx`/`matmul_dw`, listed below as PT-B21b.
+finding #656.
+
+PT-B21b emulated low-precision GEMMs in a trainer (done 2026-12-22): the device form of each pass is
+`GemmPrecision::{forward,dgrad,wgrad}_steps` (`model::lowprec`): both operands staged in shared scratch
+(`EmulatedScratch`) by `hadamard_step`/`qdq_step` along the pass's contraction axis, in their own layouts (the
+same values `staged_operands` gives the host emulation), then the ordinary f32 `Ops::matmul`/`matmul_dx`/
+`matmul_dw`; an f32 pass records nothing, so a build without `gemm` dispatches exactly what it did. The narrowest
+seam was the trainer's own linear dispatch, not `Ops` (which takes a `Weight`, no layer name): qwen3 resolves the
+policy per linear name at `Model::set_emulated_gemm` (reached through `apply_train_precision`), runs its seven
+per-layer linears through it in the training graph (a cached prefill stays f32), keeps the embedding and the LM
+head f32 and refuses a `gemm@` rule that asks otherwise, and refuses adapters, resident weights, trimmed batches
+and contraction axes that are not whole blocks (the tokens of a micro-batch for the wgrad). Random streams are
+keyed by run seed, linear name and update (`lowprec::linear_step_seed`, `Model::begin_update` called by the fit
+loop); the seeds are baked into the recorded steps, so a seeded recipe records its passes again per update (#657).
+`TrainPrecisionSupport::emulated_gemm` is true for qwen3 alone; every other family refuses by name; the report is
+`Model::emulated_gemm_report` (each linear's numerics, "emulated"). Tests: `model/tests/it/lowprec.rs` (device
+passes equal the host emulation up to f32 summation order, staged operands bit-exact), `qwen3/tests/it/
+emulated_gemm.rs` (FP8 recipe keeps 100.0% and NVFP4+RHT16 99.4% of the f32 loss reduction in 40 steps on a tiny
+qwen3, both differ from f32, one seed one run, `gemm=off` bit-identical to the default build, refusals). Open:
+the SDK and served `train_precision` of `Pretrain` (PT-B01) carry `gemm` through once wired; the emulated report
+is not yet in the SDK outcome; the LM head and embedding are not emulated.
 
 PT-B22 ReWY (done 2026-12-22): `model::gdn::gdn_chunk_bwd_with(GdnWyBackward::ReWy, ..)` takes the local WY backward
 through the triangular residual system `(I - attn0) R = Vb - Kbd S` of arXiv 2611.01940 (paper read 2026-12-22):
@@ -154,12 +173,6 @@ WP-07 architecture (B-016..B-020)
   each with forward/backward goldens and gradcheck.
 - PT-B20 MoE diagnostics: router entropy, expert load, per-expert gradient norm, inactive-expert detection
   through `Objective::metrics`.
-
-WP-08 precision (B-021..B-024)
-- PT-B21b Emulated low-precision GEMMs in a real trainer: `Ops::matmul`/`matmul_dx`/`matmul_dw` dispatch
-  `lowprec::qdq_step`/`hadamard_step` on operand scratch when the layer's `GemmPrecision` asks, the policy
-  resolved per linear at build time; one family (qwen3) declares support. Acceptance: a tiny qwen3 full
-  fine-tune under `gemm=` equals the host emulation of its linears and learns what f32 learns.
 
 WP-09 distributed (B-025..B-035, CPU part)
 - PT-B23 Checkpoint resharding between world sizes

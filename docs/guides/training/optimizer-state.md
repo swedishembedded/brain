@@ -353,8 +353,16 @@ forward, input-gradient and weight-gradient products (formats `e4m3`, `e5m2`,
 transform first), and `gemm@<name>=...` overrides it for the linears whose name
 contains `<name>` (`gemm@lm_head=off`). The products stay f32 over decoded
 operands: this is an emulation of FP8/FP4 training numerics, not native
-low-precision arithmetic (`model::lowprec`). No full fine-tune runs it yet, so
-every trainer refuses `gemm` by name.
+low-precision arithmetic (`model::lowprec`). The qwen3 full fine-tune runs it on
+its per-layer linears (attention q/k/v/o, MLP gate/up/down), staging each pass's
+operands on the device before its f32 product; its embedding and LM head stay
+f32, and a `gemm@` rule that asks otherwise for them is refused. Every
+low-precision contraction axis must be whole blocks of its format (32 values,
+16 for NVFP4), the tokens of a micro-batch for the weight gradient included.
+The stochastic streams are keyed by the run seed, the linear and the optimizer
+update, and two runs with one seed are bit-identical. The trainer's report
+(`Model::emulated_gemm_report`) lists each linear's numerics and says "emulated". Every other trainer refuses
+`gemm` by name, as does a resident (`weights=`) run.
 
 The optimizer-state part of that value reaches every model through one generic
 path. A model that keeps a `ParamStore` and the fused device `Optim` exposes them

@@ -39,6 +39,7 @@ mod engine_score_continuation;
 mod kv_roundtrip_train;
 mod engine_variants;
 mod embed_cost;
+mod emulated_gemm;
 mod external_head;
 mod fim_request;
 mod finetune_full_hf;

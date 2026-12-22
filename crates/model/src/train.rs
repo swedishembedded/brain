@@ -2712,6 +2712,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         if let Some(parts) = model.optimizer_parts() {
             parts.gpu.reset_memory_peak();
         }
+        model.begin_update(applied + 1);
         model.zero_grads();
         // Under --kernel-profile the first step prints the device time of each kernel kind it ran.
         let step_loss = match model.optimizer_parts().filter(|_| step == first_step) {

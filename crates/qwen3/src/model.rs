@@ -399,6 +399,8 @@ pub fn pipelines() -> &'static [(&'static str, &'static str)] {
         model::ops::extend_kernel_list(&mut v, &[("anchor_rows_copy", kernels::ANCHOR_ROWS_COPY)]);
         // Another model's gradient of a residual stream point added into this one's (`Qwen::enable_residual_grad`).
         model::ops::extend_kernel_list(&mut v, &[("add_inplace", kernels::ADD_INPLACE)]);
+        // The emulated low-precision operands of a training build's linears (`Qwen::set_emulated_gemm`).
+        model::ops::extend_kernel_list(&mut v, &model::lowprec::KERNELS);
         v
     })
 }
@@ -669,6 +671,22 @@ pub fn check_resident_store_precision(cfg: &QwenConfig, shard: &Shard, precision
     precision.resident_store().resolve(&store, false)
 }
 
+/// The emulated low-precision numerics of a training build's per-layer linears ([`Qwen::set_emulated_gemm`]).
+struct EmulatedGemm {
+    /// Each low-precision linear's numerics by weight name; a linear absent here runs its f32 products.
+    linears: HashMap<String, model::lowprec::GemmPrecision>,
+    scratch: model::lowprec::EmulatedScratch,
+    /// The run seed the random streams are keyed on (`Model::pin_rounding_seed`).
+    run_seed: Cell<u64>,
+    /// The optimizer update the recorded passes' streams are keyed on (`Model::begin_update`).
+    update: u32,
+    /// Whether any linear draws random streams, so the recorded passes change with the update.
+    seeded: bool,
+    /// The run seed the recorded passes were keyed on, once `Model::begin_update` recorded them.
+    recorded_seed: Option<u64>,
+    report: String,
+}
+
 pub struct Qwen {
     pub gpu: Gpu,
     pub cfg: QwenConfig,
@@ -849,6 +867,8 @@ pub struct Qwen {
     // Gradients another model adds to this one's residual stream entering a layer (`Qwen::enable_residual_grad`), by
     // layer, with the `add_inplace` kernel; each is cleared once consumed.
     residual_grads: Vec<(usize, DeviceBuffer)>,
+    /// The per-layer linears' emulated low-precision GEMM numerics (`Qwen::set_emulated_gemm`); `None` runs f32.
+    emulated: Option<EmulatedGemm>,
     /// `[1]`: `1/count` for the current batch, the CE gradient's scale.
     inv_count: DeviceBuffer,
     /// Rows of logits the head holds at once (`model::head_ce::rows_for_budget`).
@@ -1892,6 +1912,7 @@ impl Qwen {
             trim_step: None,
             hidden_grad: None,
             residual_grads: Vec::new(),
+            emulated: None,
             inv_count: bwd(1),
             head_rows: head_rows as u32,
             flash,
@@ -2438,6 +2459,28 @@ impl Qwen {
         self.ops.matmul(s, w, act, out, 0);
     }
 
+    /// [`Self::ops_linear`] for a linear of the training graph: under the linear's emulated low-precision forward
+    /// ([`Self::set_emulated_gemm`]) when `emulate` and one is set, its f32 product otherwise.
+    fn linear_fwd(&self, s: &mut Vec<Step>, emulate: bool, act: &Act, wname: &str, out: &DeviceBuffer) {
+        if let Some((e, p)) = self.emulated.as_ref().filter(|_| emulate).and_then(|e| e.linears.get(wname).map(|p| (e, p))) {
+            let (x, xr0, m, k) = self.ops.f32_rows(act);
+            assert_eq!(xr0, 0, "qwen: an emulated linear reads whole activation rows");
+            let n = self.linear_out(wname);
+            let seed = model::lowprec::linear_step_seed(e.run_seed.get(), e.update, wname);
+            if p.forward_steps(&self.ops, s, &e.scratch, x, self.w(wname), out, (m as usize, n, k as usize), seed).expect("qwen: shapes checked by set_emulated_gemm") {
+                return;
+            }
+        }
+        self.ops_linear(s, act, wname, out);
+    }
+
+    /// The output width of the per-layer linear `wname`.
+    fn linear_out(&self, wname: &str) -> usize {
+        // `blocks.<l>.<leaf>`
+        let leaf = wname.splitn(3, '.').nth(2).unwrap_or(wname);
+        linear_dims(&self.cfg, leaf).0 as usize
+    }
+
     /// The weight-only int8 variant of a plain fp32 GEMM kernel id.
     fn w8_variant(&self, kernel: usize) -> usize {
         let name = if kernel == MATMUL {
@@ -2512,7 +2555,11 @@ impl Qwen {
                 rt.backward(self.ops.tensor_gemm(), s, &self.adapter_params(), wname, d_out, x, dx, m, k, nout, &|s, dy| self.base_dx(s, dy, wname, dx, m, k, nout, acc));
             }
             None => {
-                if self.trainable(wname) {
+                let emulated = self.emulated.as_ref().and_then(|e| e.linears.get(wname).map(|p| (e, p, model::lowprec::linear_step_seed(e.run_seed.get(), e.update, wname))));
+                let shape = (m as usize, nout as usize, k as usize);
+                if let Some((e, p, seed)) = emulated.filter(|_| self.trainable(wname)).filter(|(_, p, _)| p.wgrad.is_some()) {
+                    p.wgrad_steps(&self.ops, s, &e.scratch, d_out, x, self.g(wname), shape, seed).expect("qwen: shapes checked by set_emulated_gemm");
+                } else if self.trainable(wname) {
                     if self.ops.tensor_gemm().is_active() {
                         // Tensor-core products where the device runs them (TF32 for the fp32 gradient), accumulating
                         // as the kernel below does; the fp32 reference tier keeps the exact kernel.
@@ -2527,7 +2574,12 @@ impl Qwen {
                     let i = ft.index_of(wname).unwrap_or_else(|| panic!("qwen: {wname} is neither optimised nor resident"));
                     ft.weight_grad(&self.ops, s, i, x, d_out, m);
                 }
-                self.base_dx(s, d_out, wname, dx, m, k, nout, acc);
+                match emulated.filter(|(_, p, _)| p.dgrad.is_some()) {
+                    Some((e, p, seed)) => {
+                        p.dgrad_steps(&self.ops, s, &e.scratch, d_out, self.w(wname), dx, shape, acc != 0, seed).expect("qwen: shapes checked by set_emulated_gemm");
+                    }
+                    None => self.base_dx(s, d_out, wname, dx, m, k, nout, acc),
+                }
             }
         }
     }
@@ -2839,17 +2891,19 @@ impl Qwen {
         let ga = self.gqa(b_use, t_use);
         let lb = &self.layers[l];
         let p = |name: &str| format!("blocks.{l}.{name}");
+        // Only the training graph's linears emulate low-precision numerics; a cached prefill serves in f32.
+        let emulate = matches!(attend, Attend::Causal);
         // --- attention --- (projections stay here: they carry LoRA/bias;
         // norms/RoPE/attention-core come from the shared block builders)
         s.push(self.rms_step(&self.res[l], self.w(&p("ln1.weight")), &lb.xn1, d, n));
         // xn1 quantized once (`Ops::act`), shared by q/k/v; on an all-fp32
         // model `ops_act` is a no-op.
         let act1 = self.ops_act(s, &lb.xn1, n, d);
-        self.ops_linear(s, &act1, &p("attn.wq.weight"), &lb.q_pre);
+        self.linear_fwd(s, emulate, &act1, &p("attn.wq.weight"), &lb.q_pre);
         self.lora_fwd(s, "wq", &lb.xn1, &p("attn.wq.weight"), &lb.q_pre, n, d, hq, recompute);
-        self.ops_linear(s, &act1, &p("attn.wk.weight"), &lb.k_pre);
+        self.linear_fwd(s, emulate, &act1, &p("attn.wk.weight"), &lb.k_pre);
         self.lora_fwd(s, "wk", &lb.xn1, &p("attn.wk.weight"), &lb.k_pre, n, d, hkv, recompute);
-        self.ops_linear(s, &act1, &p("attn.wv.weight"), &lb.v);
+        self.linear_fwd(s, emulate, &act1, &p("attn.wv.weight"), &lb.v);
         self.lora_fwd(s, "wv", &lb.xn1, &p("attn.wv.weight"), &lb.v, n, d, hkv, recompute);
         // Qwen2 q/k/v projection bias (Qwen3 is bias-free).
         if c.attn_bias {
@@ -2932,23 +2986,23 @@ impl Qwen {
             }
         }
         let act_o = self.ops_act(s, &lb.ctx, n, hq);
-        self.ops_linear(s, &act_o, &p("attn.wo.weight"), &self.proj);
+        self.linear_fwd(s, emulate, &act_o, &p("attn.wo.weight"), &self.proj);
         self.lora_fwd(s, "wo", &lb.ctx, &p("attn.wo.weight"), &self.proj, n, hq, d, recompute);
         s.push(self.gpu.step(ADD2, &[&self.res[l], &self.proj, &lb.xmid], &[n * d], n * d));
         // --- SwiGLU MLP ---
         s.push(self.rms_step(&lb.xmid, self.w(&p("ln2.weight")), &lb.xn2, d, n));
         // xn2 quantized once, shared by gate/up.
         let act2 = self.ops_act(s, &lb.xn2, n, d);
-        self.ops_linear(s, &act2, &p("mlp.gate.weight"), &lb.gate_pre);
+        self.linear_fwd(s, emulate, &act2, &p("mlp.gate.weight"), &lb.gate_pre);
         self.lora_fwd(s, "gate", &lb.xn2, &p("mlp.gate.weight"), &lb.gate_pre, n, d, ff, recompute);
-        self.ops_linear(s, &act2, &p("mlp.up.weight"), &lb.up);
+        self.linear_fwd(s, emulate, &act2, &p("mlp.up.weight"), &lb.up);
         self.lora_fwd(s, "up", &lb.xn2, &p("mlp.up.weight"), &lb.up, n, d, ff, recompute);
         s.push(block::swiglu_fwd(&self.gpu, &ids, &lb.gate_pre, &lb.up, &lb.h, n * ff));
         if recompute {
             return;
         }
         let act_h = self.ops_act(s, &lb.h, n, ff);
-        self.ops_linear(s, &act_h, &p("mlp.down.weight"), &self.mlp_out);
+        self.linear_fwd(s, emulate, &act_h, &p("mlp.down.weight"), &self.mlp_out);
         self.lora_fwd(s, "down", &lb.h, &p("mlp.down.weight"), &self.mlp_out, n, ff, d, false);
         s.push(self.gpu.step(ADD2, &[&lb.xmid, &self.mlp_out, &self.res[l + 1]], &[n * d], n * d));
         // DeepStack: add level `l`'s merged vision features into the image rows
@@ -3821,6 +3875,68 @@ impl Qwen {
             if let Some((plan, zero)) = &inj.clear {
                 s.push(self.gpu.step(inj.kernel, &[plan, zero, &self.dres[layer]], &[inj.rows, d], inj.rows * d));
             }
+        }
+    }
+
+    /// Run the per-layer linears' forward, dgrad and wgrad GEMMs under `policy`'s emulated low-precision numerics
+    /// (`model::lowprec`), each linear resolved by its weight name (`blocks.<l>.attn.wq.weight`, ...): its operands
+    /// rotated and quantize-dequantized on the device before an f32 product, the f32 passes untouched. The embedding
+    /// and the LM head keep f32 GEMMs; a rule that asks otherwise for them is refused rather than ignored. Needs an f32
+    /// full fine-tune build of whole sequences (no adapters, no resident weights, no trimmed batches) whose every
+    /// low-precision contraction axis is whole blocks of its format (the tokens of a batch for the wgrad). Rebuilds the
+    /// recorded passes; returns the per-linear report, which says "emulated".
+    pub fn set_emulated_gemm(&mut self, policy: &model::lowprec::LowPrecisionPolicy) -> Result<String, String> {
+        if self.decode_only || self.bwd_steps.steps.is_empty() || self.adapter.is_some() || self.resident.is_some() || self.trim_batch {
+            return Err("qwen3: emulated GEMMs need an f32 full fine-tune build of whole sequences (no adapters, no resident weights, no trimmed batches)".into());
+        }
+        for table in ["lm_head.weight", "tok.weight"] {
+            if let Some((_, p)) = policy.rules.iter().find(|(m, p)| m.matches(table, usize::MAX) && !p.is_f32()) {
+                return Err(format!("qwen3: {table} runs f32 GEMMs (the chunked head and the embedding gather are not emulated); a rule asks {} for it", p.spec()));
+            }
+        }
+        let rows = (self.b * self.t) as usize;
+        let mut linears = HashMap::new();
+        let mut lines = Vec::new();
+        let (mut widest_n, mut widest_k) = (0usize, 0usize);
+        for l in self.shard.start..self.shard.end {
+            for leaf in ["attn.wq.weight", "attn.wk.weight", "attn.wv.weight", "attn.wo.weight", "mlp.gate.weight", "mlp.up.weight", "mlp.down.weight"] {
+                let name = format!("blocks.{l}.{leaf}");
+                let p = policy.resolve(&name);
+                lines.push(format!("{name}: {}", p.describe()));
+                if p.is_f32() {
+                    continue;
+                }
+                if !self.weights.get(&name).is_some_and(Weight::is_dense_f32) || !self.trainable(&name) {
+                    return Err(format!("qwen3: {name} is not a trained f32 linear; emulated GEMMs read the f32 weights a full fine-tune trains"));
+                }
+                let (n, k) = linear_dims(&self.cfg, leaf);
+                p.check_shape(rows, n as usize, k as usize).map_err(|e| format!("qwen3: {name} ({rows} tokens, {n} outputs, {k} inputs): {e}"))?;
+                (widest_n, widest_k) = (widest_n.max(n as usize), widest_k.max(k as usize));
+                linears.insert(name, p);
+            }
+        }
+        lines.push("lm_head and tok embedding: f32 GEMMs".into());
+        let report = lines.join("\n");
+        self.emulated = if linears.is_empty() {
+            None
+        } else {
+            for (name, _) in model::lowprec::KERNELS {
+                self.gpu.kernel_index(name).ok_or_else(|| format!("qwen3: kernel '{name}' is not registered"))?;
+            }
+            let seeded = linears.values().any(|p| p.is_seeded());
+            let run_seed = self.emulated.as_ref().map_or(0, |e| e.run_seed.get());
+            Some(EmulatedGemm { linears, scratch: model::lowprec::EmulatedScratch::new(&self.gpu, rows, widest_n, widest_k), run_seed: Cell::new(run_seed), update: 1, seeded, recorded_seed: None, report: report.clone() })
+        };
+        self.record_passes_again();
+        Ok(report)
+    }
+
+    /// Record the forward and backward passes again (a change of what a linear computes).
+    fn record_passes_again(&mut self) {
+        self.fwd_steps = self.forward_steps(self.b, self.t);
+        self.run_tapes.get_mut().clear();
+        if !self.bwd_steps.steps.is_empty() {
+            self.bwd_steps = self.build_backward_steps();
         }
     }
 
@@ -5317,6 +5433,26 @@ impl model::Model for Qwen {
         // Domain-separated from the batch generator, which the run keys on the same seed.
         let seed = seed ^ 0x5eed_0000_1234_9876;
         self.opt.set_rounding_seed(seed);
+        // The emulated GEMMs' streams take the run seed too; `begin_update` records the passes with it.
+        if let Some(e) = &self.emulated {
+            e.run_seed.set(seed.rotate_left(23));
+        }
+    }
+    fn set_emulated_gemm(&mut self, policy: &model::lowprec::LowPrecisionPolicy) -> Result<String, String> {
+        Qwen::set_emulated_gemm(self, policy)
+    }
+    fn emulated_gemm_report(&self) -> Option<String> {
+        self.emulated.as_ref().map(|e| e.report.clone())
+    }
+    fn begin_update(&mut self, t: u32) {
+        let Some(e) = self.emulated.as_mut().filter(|e| e.seeded) else { return };
+        // The recorded passes carry their seeds; a new update (or a run seed pinned since) records them again.
+        let key = (t, e.run_seed.get());
+        if e.update != t || e.recorded_seed != Some(key.1) {
+            e.update = t;
+            e.recorded_seed = Some(key.1);
+            self.record_passes_again();
+        }
     }
     fn last_grad_norm(&self) -> Option<f32> {
         match &self.resident {

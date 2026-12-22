@@ -1163,7 +1163,7 @@ impl ChatTrainer for Qwen4Trainer {
     /// The base is decoded to f32 on the host.
     const LORA_BASES: model::policy::TrainBases = model::policy::TrainBases { model: FAMILY, bases: &[gpu_core::select::Dtype::F32] };
     /// f32 values and f32 moments on the host.
-    const TRAIN_PRECISION: model::TrainPrecisionSupport = model::TrainPrecisionSupport { model: FAMILY, state: model::StateSupport::Fp32, resident: false, layer_streamed: false, f32_streamed: false, projected_gradients: false };
+    const TRAIN_PRECISION: model::TrainPrecisionSupport = model::TrainPrecisionSupport { model: FAMILY, state: model::StateSupport::Fp32, resident: false, layer_streamed: false, f32_streamed: false, projected_gradients: false, emulated_gemm: false };
 
     fn checkpoint_path(_weights: &Path, model_dir: &Path) -> PathBuf {
         model_dir.to_path_buf()

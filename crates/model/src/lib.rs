@@ -552,6 +552,26 @@ pub trait Model {
         Err("this model has no native sparse attention training".to_string())
     }
 
+    /// Run the per-layer linears' forward, dgrad and wgrad GEMMs under `policy`'s emulated low-precision numerics
+    /// ([`lowprec`], `TrainPrecision::gemm`), each linear resolved by its name, before the first forward (the fit loop
+    /// applies it through [`trainprec::apply_train_precision`]). `Ok` carries the per-linear report, which says
+    /// "emulated". The default refuses by name, never training in f32 instead.
+    fn set_emulated_gemm(&mut self, _policy: &lowprec::LowPrecisionPolicy) -> Result<String, String> {
+        Err("this model's trainer runs f32 GEMMs only".into())
+    }
+
+    /// The per-linear statement of the emulated GEMM numerics [`Model::set_emulated_gemm`] set, `None` when every GEMM
+    /// is f32.
+    fn emulated_gemm_report(&self) -> Option<String> {
+        None
+    }
+
+    /// The forward and backward that follow feed optimizer update `t` (1-based, AdamW's step index): a model whose
+    /// emulated GEMMs draw random streams (stochastic rounding, randomized Hadamard signs) keys them on it, so every
+    /// update draws afresh and a resumed run draws what the uninterrupted one did. Called by the fit loop before each
+    /// step's micro-steps; the default has nothing keyed on the update.
+    fn begin_update(&mut self, _t: u32) {}
+
     /// Keep what `policy` names of the forward for the backward ([`saved::SavedPolicy`]): every layer's intermediates,
     /// or the residual between layers with each layer replayed before its backward. Called before the first forward
     /// (the fit loop applies the run's `activations=` precision). The default keeps everything and refuses any other

@@ -632,3 +632,4 @@ What belongs where:
 | 654 | A weight calibrated or balanced on part of a batch drifts with the batch | [`654-a-weight-calibrated-or-balanced-on-part-of-a-batch-drifts-with-the-batch.md`](654-a-weight-calibrated-or-balanced-on-part-of-a-batch-drifts-with-the-batch.md) |
 | 655 | A hash map's order in a parameter store makes a clipped step unrepeatable | [`655-a-hash-maps-order-in-a-parameter-store-makes-a-clipped-step-unrepeatable.md`](655-a-hash-maps-order-in-a-parameter-store-makes-a-clipped-step-unrepeatable.md) |
 | 656 | Stochastic rounding is unbiased only under a block scale that never clips | [`656-stochastic-rounding-is-unbiased-only-under-a-block-scale-that-never-clips.md`](656-stochastic-rounding-is-unbiased-only-under-a-block-scale-that-never-clips.md) |
+| 657 | A seed baked into a recorded step repeats its draws every step | [`657-a-seed-baked-into-a-recorded-step-repeats-every-step.md`](657-a-seed-baked-into-a-recorded-step-repeats-every-step.md) |

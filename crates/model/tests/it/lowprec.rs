@@ -24,12 +24,15 @@
 //!   error of every pass is inside the Frobenius bound its operand errors imply.
 //! * A small network trained with the emulated FP8 and NVFP4 recipes learns what the f32 run learns, and every report
 //!   of the numerics says "emulated", never "native".
+//! * On the device, each pass of an emulated linear ([`GemmPrecision::forward_steps`], `dgrad_steps`, `wgrad_steps`)
+//!   computes the host emulation of that pass: the staged operands are the host's bit for bit, so the products differ
+//!   only by f32 summation order (bounded by `2 k eps sum |a b|` per element); an f32 pass records nothing.
 
 use data::rng::{random_seed, Lcg};
 use gpu_core::Gpu;
 use model::hostmath::lowp::{hadamard, train_qdq, train_qdq_rows, LowFormat, Rounding, Strided};
 use model::hostmath::{fp4_ue8m0_qdq, linear_rows, mxfp8_qdq};
-use model::lowprec::{hadamard_step, qdq_step, GemmPrecision, LowPrecisionPolicy, Pass, KERNELS};
+use model::lowprec::{hadamard_step, qdq_step, EmulatedScratch, GemmPrecision, LowPrecisionPolicy, Pass, KERNELS};
 
 /// Every finite non-negative value of a grid, decoded from `exp_bits`/`man_bits` with exponent bias `bias`; `skip_top`
 /// drops the all-ones exponent field (E5M2's infinities and NaNs) and `skip_last` the single top code (E4M3's NaN).
@@ -379,9 +382,88 @@ fn the_policy_grammar_resolves_per_layer_and_reports_emulation() {
     let lines = policy.report(&["layers.0.attn.q", "lm_head"]);
     assert!(lines.contains("layers.0.attn.q: fwd e4m3") && lines.contains("emulated") && lines.contains("lm_head: f32 GEMMs"), "{lines}");
     assert!(!precision.is_default());
-    let support = model::TrainPrecisionSupport { model: "any", state: model::StateSupport::Any, resident: true, layer_streamed: true, f32_streamed: true, projected_gradients: true };
+    let support = model::TrainPrecisionSupport { model: "any", state: model::StateSupport::Any, resident: true, layer_streamed: true, f32_streamed: true, projected_gradients: true, emulated_gemm: false };
     let refusal = support.check(&precision).unwrap_err();
     assert!(refusal.contains("any") && refusal.contains("'gemm'"), "{refusal}");
+}
+
+/// `got` equals `want` up to f32 summation order: per element within `2 inner eps sum_i |a_i b_i|`, the textbook
+/// bound on two orderings of an `inner`-term f32 sum, plus one rounding of the accumulated result on each side (the
+/// operands `a` `[rows, inner]` and `b` `[cols, inner]` are the staged, already rounded ones, so nothing else may
+/// differ).
+#[allow(clippy::too_many_arguments)]
+fn same_product(label: &str, got: &[f32], want: &[f32], a: &[f32], b: &[f32], rows: usize, inner: usize, cols: usize) {
+    for r in 0..rows {
+        for c in 0..cols {
+            let mass: f64 = (0..inner).map(|i| (a[r * inner + i] as f64 * b[c * inner + i] as f64).abs()).sum();
+            let (g, w) = (got[r * cols + c] as f64, want[r * cols + c] as f64);
+            // Plus one rounding on each side of the value an accumulating pass adds onto (the device's add into the
+            // output, the host's add of the same start value).
+            let bound = 2.0 * inner as f64 * f32::EPSILON as f64 * mass + f32::EPSILON as f64 * (g.abs() + w.abs()) + f32::MIN_POSITIVE as f64;
+            assert!((g - w).abs() <= bound, "{label}: [{r}, {c}] device {g} vs host {w}, beyond {bound:e}");
+        }
+    }
+}
+
+#[brain_testutil::test]
+fn the_device_passes_of_an_emulated_linear_compute_the_host_emulation() {
+    let list: &'static [(&str, &str)] = Box::leak(model::ops::training_kernel_list().iter().copied().chain(KERNELS).collect::<Vec<_>>().into_boxed_slice());
+    let ops = model::ops::Ops::new(gpu_core::testgpu::dev(list)).expect("Ops::new");
+    let g = ops.gpu();
+    let mut rng = Lcg::new(random_seed());
+    let (m, n, k) = (64usize, 32usize, 96usize);
+    let x: Vec<f32> = rng.vec_scaled(m * k, 1.0);
+    let w: Vec<f32> = rng.vec_scaled(n * k, 0.2);
+    let dy: Vec<f32> = rng.vec_scaled(m * n, 0.01);
+    let (xb, wb, dyb) = (g.storage_init("x", &x), g.storage_init("w", &w), g.storage_init("dy", &dy));
+    let scratch = EmulatedScratch::new(g, m, n, k);
+    let seed = rng.next_u64();
+    for spec in ["fwd:e4m3/dgrad:e5m2+sr/wgrad:e5m2+sr", "all:nvfp4/dgrad:nvfp4+sr+rht16/wgrad:nvfp4+sr+rht16", "fwd:mxfp4+had32/wgrad:mxfp4+sr"] {
+        let p = GemmPrecision::parse(spec).unwrap();
+        let run = |record: &dyn Fn(&mut Vec<gpu_core::Step>, &gpu_core::DeviceBuffer) -> bool, words: usize, seeded: &[f32]| -> Option<Vec<f32>> {
+            let out = g.storage_init("out", seeded);
+            let mut s = Vec::new();
+            if !record(&mut s, &out) {
+                assert!(s.is_empty(), "{spec}: an f32 pass records nothing");
+                return None;
+            }
+            g.submit(&[], &s);
+            Some(g.read(&out, words))
+        };
+        let y = run(&|s, out| p.forward_steps(&ops, s, &scratch, &xb, &wb, out, (m, n, k), seed).unwrap(), m * n, &vec![0.0; m * n]);
+        // dgrad accumulates onto what dx held, wgrad always accumulates: both start from a known non-zero value.
+        let dx = run(&|s, out| p.dgrad_steps(&ops, s, &scratch, &dyb, &wb, out, (m, n, k), true, seed).unwrap(), m * k, &vec![0.5; m * k]);
+        let dw = run(&|s, out| p.wgrad_steps(&ops, s, &scratch, &dyb, &xb, out, (m, n, k), seed).unwrap(), n * k, &vec![0.25; n * k]);
+        let staged = |pass: Pass, a: (&[f32], Strided, bool), b: (&[f32], Strided, bool)| p.staged_operands(pass, a, b, seed).unwrap();
+        match (p.forward, y) {
+            (Some(_), Some(y)) => {
+                let (xq, wq) = staged(Pass::Forward, (&x, Strided::rows(m, k), false), (&w, Strided::rows(n, k), false));
+                same_product(&format!("{spec} fwd"), &y, &p.forward(&x, &w, m, n, k, seed).unwrap(), &xq, &wq, m, k, n);
+            }
+            (None, None) => {}
+            (want, got) => panic!("{spec}: forward {want:?} recorded {}", got.is_some()),
+        }
+        match (p.dgrad, dx) {
+            (Some(_), Some(dx)) => {
+                let (dyq, wtq) = staged(Pass::Dgrad, (&dy, Strided::rows(m, n), true), (&w, Strided::columns(k, n), false));
+                let want: Vec<f32> = p.dgrad(&dy, &w, m, n, k, seed).unwrap().iter().map(|v| v + 0.5).collect();
+                same_product(&format!("{spec} dgrad"), &dx, &want, &dyq, &wtq, m, n, k);
+            }
+            (None, None) => {}
+            (want, got) => panic!("{spec}: dgrad {want:?} recorded {}", got.is_some()),
+        }
+        match (p.wgrad, dw) {
+            (Some(_), Some(dw)) => {
+                let (dytq, xtq) = staged(Pass::Wgrad, (&dy, Strided::columns(n, m), true), (&x, Strided::columns(k, m), false));
+                let want: Vec<f32> = p.wgrad(&dy, &x, m, n, k, seed).unwrap().iter().map(|v| v + 0.25).collect();
+                same_product(&format!("{spec} wgrad"), &dw, &want, &dytq, &xtq, n, m, k);
+            }
+            (None, None) => {}
+            (want, got) => panic!("{spec}: wgrad {want:?} recorded {}", got.is_some()),
+        }
+    }
+    let mut s = Vec::new();
+    assert!(GemmPrecision::parse("fwd:nvfp4").unwrap().forward_steps(&ops, &mut s, &scratch, &xb, &wb, &dyb, (m, n, 24), seed).is_err(), "a contraction that is not whole blocks is refused");
 }
 
 /// A two-layer ReLU network `y = W2 relu(W1 x)` fitted to a fixed random teacher by SGD on the mean squared error,

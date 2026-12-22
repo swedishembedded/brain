@@ -30,6 +30,7 @@
 //! its tensor-core accumulation order; [`GemmPrecision::describe`] says so in every report.
 
 use crate::hostmath::lowp::{self, LowFormat, Rounding, Strided};
+use crate::ops::{Ops, Weight};
 use gpu_core::{DeviceBuffer, Dispatch, Gpu, Step};
 use paramstore::precision::Matcher;
 
@@ -214,28 +215,29 @@ impl GemmPrecision {
     /// `y = x W^T` (`x: [m, k]`, `w: [n, k]`) under the forward pass's numerics. `step_seed` keys the step's random
     /// streams. `Err` when `k` is not whole blocks of the format or the rotation.
     pub fn forward(&self, x: &[f32], w: &[f32], m: usize, n: usize, k: usize, step_seed: u64) -> Result<Vec<f32>, String> {
-        let (xq, wq) = self.operands(Pass::Forward, (x, Strided::rows(m, k), false), (w, Strided::rows(n, k), false), step_seed)?;
+        let (xq, wq) = self.staged_operands(Pass::Forward, (x, Strided::rows(m, k), false), (w, Strided::rows(n, k), false), step_seed)?;
         Ok(crate::hostmath::linear_rows(&xq, &wq, m, k, n))
     }
 
     /// `dx = dy W` (`dy: [m, n]`, `w: [n, k]`) under the dgrad pass's numerics.
     pub fn dgrad(&self, dy: &[f32], w: &[f32], m: usize, n: usize, k: usize, step_seed: u64) -> Result<Vec<f32>, String> {
         // `W` quantized along `n`: its columns, as the rows of `W^T` ([k, n]).
-        let (dyq, wtq) = self.operands(Pass::Dgrad, (dy, Strided::rows(m, n), true), (w, Strided::columns(k, n), false), step_seed)?;
+        let (dyq, wtq) = self.staged_operands(Pass::Dgrad, (dy, Strided::rows(m, n), true), (w, Strided::columns(k, n), false), step_seed)?;
         Ok(crate::hostmath::linear_rows(&dyq, &wtq, m, n, k))
     }
 
     /// `dW = dy^T x` (`dy: [m, n]`, `x: [m, k]`) under the wgrad pass's numerics.
     pub fn wgrad(&self, dy: &[f32], x: &[f32], m: usize, n: usize, k: usize, step_seed: u64) -> Result<Vec<f32>, String> {
-        let (dytq, xtq) = self.operands(Pass::Wgrad, (dy, Strided::columns(n, m), true), (x, Strided::columns(k, m), false), step_seed)?;
+        let (dytq, xtq) = self.staged_operands(Pass::Wgrad, (dy, Strided::columns(n, m), true), (x, Strided::columns(k, m), false), step_seed)?;
         Ok(crate::hostmath::linear_rows(&dytq, &xtq, n, m, k))
     }
 
     /// Both operands of `pass`, each a strided view whose rows run along the contraction axis, rotated and
     /// quantize-dequantized as the pass asks and returned as row-major `[rows, contraction]` copies. The bool marks
-    /// the gradient operand (stochastic rounding applies to it alone).
-    fn operands(&self, pass: Pass, a: (&[f32], Strided, bool), b: (&[f32], Strided, bool), step_seed: u64) -> Result<(Vec<f32>, Vec<f32>), String> {
-        let seed = step_seed ^ pass.salt();
+    /// the gradient operand (stochastic rounding applies to it alone). The device passes ([`Self::forward_steps`],
+    /// [`Self::dgrad_steps`], [`Self::wgrad_steps`]) stage exactly these values.
+    pub fn staged_operands(&self, pass: Pass, a: (&[f32], Strided, bool), b: (&[f32], Strided, bool), step_seed: u64) -> Result<(Vec<f32>, Vec<f32>), String> {
+        let seed = pass_seed(pass, step_seed);
         let q = self.pass(pass);
         let prepare = |(x, view, is_grad): (&[f32], Strided, bool), operand: u64| -> Result<Vec<f32>, String> {
             let dense = Strided::rows(view.rows, view.k);
@@ -257,13 +259,155 @@ impl GemmPrecision {
                 lowp::hadamard(&v, dense, h.block, h.randomized.then_some(seed), &mut rotated);
                 v = rotated;
             }
-            let rounding = if is_grad && q.stochastic_grad { Rounding::Stochastic { seed: seed.rotate_left(17) ^ operand } } else { Rounding::Nearest };
+            let rounding = operand_rounding(q, is_grad, seed, operand);
             let mut out = vec![0f32; v.len()];
             lowp::train_qdq(&v, dense, q.format, rounding, &mut out);
             Ok(out)
         };
         Ok((prepare(a, 1)?, prepare(b, 2)?))
     }
+
+    /// Record `y = x W^T` (`x: [m, k]`, `w: [n, k]`, both row-major f32 on the device, `y` overwritten) under the
+    /// forward pass's numerics: both operands staged in `scratch` as [`Self::staged_operands`] stages them, then the
+    /// run's ordinary f32 product ([`Ops::matmul`]) over the staged values. `Ok(false)`, with nothing recorded, when the
+    /// forward is f32: the caller dispatches its own product, unchanged.
+    #[allow(clippy::too_many_arguments)]
+    pub fn forward_steps(&self, ops: &Ops, s: &mut Vec<Step>, scratch: &EmulatedScratch, x: &DeviceBuffer, w: &DeviceBuffer, y: &DeviceBuffer, (m, n, k): (usize, usize, usize), step_seed: u64) -> Result<bool, String> {
+        let Some(q) = self.forward else { return Ok(false) };
+        scratch.check(Pass::Forward, m, n, k)?;
+        let seed = pass_seed(Pass::Forward, step_seed);
+        let mut staged = Vec::new();
+        stage(ops.gpu(), &mut staged, q, (x, Strided::rows(m, k), false), 1, seed, &scratch.a, &scratch.rotated)?;
+        stage(ops.gpu(), &mut staged, q, (w, Strided::rows(n, k), false), 2, seed, &scratch.b, &scratch.rotated)?;
+        s.extend(staged);
+        ops.matmul(s, &Weight::dense_f32(scratch.b.clone(), n as u32, k as u32), &ops.act_f32(&scratch.a, 0, m as u32, k as u32), y, 0);
+        Ok(true)
+    }
+
+    /// Record `dx (+)= dy W` (`dy: [m, n]`, `w: [n, k]`; `accumulate` adds onto `dx`) under the dgrad pass's numerics:
+    /// `dy` staged along its rows, `W` along its columns (written back in its own `[n, k]` layout), then
+    /// [`Ops::matmul_dx`]. `Ok(false)`, with nothing recorded, when the dgrad is f32.
+    #[allow(clippy::too_many_arguments)]
+    pub fn dgrad_steps(&self, ops: &Ops, s: &mut Vec<Step>, scratch: &EmulatedScratch, dy: &DeviceBuffer, w: &DeviceBuffer, dx: &DeviceBuffer, (m, n, k): (usize, usize, usize), accumulate: bool, step_seed: u64) -> Result<bool, String> {
+        let Some(q) = self.dgrad else { return Ok(false) };
+        scratch.check(Pass::Dgrad, m, n, k)?;
+        let seed = pass_seed(Pass::Dgrad, step_seed);
+        let mut staged = Vec::new();
+        stage(ops.gpu(), &mut staged, q, (dy, Strided::rows(m, n), true), 1, seed, &scratch.a, &scratch.rotated)?;
+        stage(ops.gpu(), &mut staged, q, (w, Strided::columns(k, n), false), 2, seed, &scratch.b, &scratch.rotated)?;
+        s.extend(staged);
+        ops.matmul_dx(s, &Weight::dense_f32(scratch.b.clone(), n as u32, k as u32), &scratch.a, m as u32, dx, accumulate);
+        Ok(true)
+    }
+
+    /// Record `dW += dy^T x` (`dy: [m, n]`, `x: [m, k]`, `dw: [n, k]`, always accumulated as every weight gradient is)
+    /// under the wgrad pass's numerics: both operands staged along their columns (the token axis), in their own
+    /// layouts, then [`Ops::matmul_dw`]. `Ok(false)`, with nothing recorded, when the wgrad is f32.
+    #[allow(clippy::too_many_arguments)]
+    pub fn wgrad_steps(&self, ops: &Ops, s: &mut Vec<Step>, scratch: &EmulatedScratch, dy: &DeviceBuffer, x: &DeviceBuffer, dw: &DeviceBuffer, (m, n, k): (usize, usize, usize), step_seed: u64) -> Result<bool, String> {
+        let Some(q) = self.wgrad else { return Ok(false) };
+        scratch.check(Pass::Wgrad, m, n, k)?;
+        let seed = pass_seed(Pass::Wgrad, step_seed);
+        let mut staged = Vec::new();
+        stage(ops.gpu(), &mut staged, q, (dy, Strided::columns(n, m), true), 1, seed, &scratch.a, &scratch.rotated)?;
+        stage(ops.gpu(), &mut staged, q, (x, Strided::columns(k, m), false), 2, seed, &scratch.b, &scratch.rotated)?;
+        s.extend(staged);
+        ops.matmul_dw(s, &scratch.b, &scratch.a, m as u32, n as u32, k as u32, dw);
+        Ok(true)
+    }
+
+    /// Whether any pass draws from the step's random streams (stochastic rounding or randomized Hadamard signs): only
+    /// then do a model's recorded passes change with the step seed.
+    pub fn is_seeded(&self) -> bool {
+        Pass::ALL.iter().filter_map(|&p| self.pass(p)).any(|q| q.stochastic_grad || q.hadamard.is_some_and(|h| h.randomized))
+    }
+
+    /// `Ok` when a linear of `n` outputs and `k` inputs trained on `m` tokens can run these numerics: each low-precision
+    /// pass's contraction axis (`k` forward, `n` dgrad, `m` wgrad) is whole blocks of its format and of its rotation.
+    pub fn check_shape(&self, m: usize, n: usize, k: usize) -> Result<(), String> {
+        for (pass, len) in [(Pass::Forward, k), (Pass::Dgrad, n), (Pass::Wgrad, m)] {
+            let Some(q) = self.pass(pass) else { continue };
+            if !len.is_multiple_of(q.format.block()) {
+                return Err(format!("{} {}: the contraction axis has {len} values, not whole blocks of {}", pass.name(), q.format.name(), q.format.block()));
+            }
+            if let Some(h) = q.hadamard.filter(|h| !len.is_multiple_of(h.block)) {
+                return Err(format!("{}: the contraction axis has {len} values, not whole Hadamard blocks of {}", pass.name(), h.block));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The seed of `pass`'s random streams within a step keyed by `step_seed`.
+fn pass_seed(pass: Pass, step_seed: u64) -> u64 {
+    step_seed ^ pass.salt()
+}
+
+/// How the operand numbered `operand` (1 or 2) of a pass seeded with `seed` rounds: stochastically for the gradient
+/// operand of a pass that asks for it, nearest otherwise.
+fn operand_rounding(q: PassPrecision, is_grad: bool, seed: u64, operand: u64) -> Rounding {
+    if is_grad && q.stochastic_grad {
+        Rounding::Stochastic { seed: seed.rotate_left(17) ^ operand }
+    } else {
+        Rounding::Nearest
+    }
+}
+
+/// Steps leaving `qdq(rotate(src))` over `view` in `dst` at the view's own positions (`rotated` holds the rotation
+/// when the pass asks for one): the device form of one operand of [`GemmPrecision::staged_operands`].
+#[allow(clippy::too_many_arguments)]
+fn stage(g: &Gpu, s: &mut Vec<Step>, q: PassPrecision, (src, view, is_grad): (&DeviceBuffer, Strided, bool), operand: u64, seed: u64, dst: &DeviceBuffer, rotated: &DeviceBuffer) -> Result<(), String> {
+    let input = match q.hadamard {
+        Some(h) => {
+            s.push(hadamard_step(g, src, rotated, view, h.block, h.randomized.then_some(seed))?);
+            rotated
+        }
+        None => src,
+    };
+    s.push(qdq_step(g, input, dst, view, q.format, operand_rounding(q, is_grad, seed, operand))?);
+    Ok(())
+}
+
+/// The device scratch an emulated linear stages its two operands in (and the rotation between), reused by every
+/// linear and every pass of a model: the passes run in recorded order, each product reading its staged operands
+/// before the next pass writes them.
+pub struct EmulatedScratch {
+    a: DeviceBuffer,
+    b: DeviceBuffer,
+    rotated: DeviceBuffer,
+    /// The largest `(tokens, outputs, inputs)` of a linear the scratch holds.
+    rows: usize,
+    n: usize,
+    k: usize,
+}
+
+impl EmulatedScratch {
+    /// Scratch for linears of at most `rows` tokens, `n` outputs and `k` inputs (each the largest over the linears
+    /// that share it).
+    pub fn new(g: &Gpu, rows: usize, n: usize, k: usize) -> EmulatedScratch {
+        let a = rows * n.max(k);
+        let b = (n * k).max(rows * k);
+        EmulatedScratch { a: g.storage(a as u64), b: g.storage(b as u64), rotated: g.storage(a.max(b) as u64), rows, n, k }
+    }
+
+    fn check(&self, pass: Pass, m: usize, n: usize, k: usize) -> Result<(), String> {
+        if m > self.rows || n > self.n || k > self.k {
+            return Err(format!("{}: a [{m} x {k}] by [{n} x {k}] product does not fit scratch for [{} x {}] by [{} x {}]", pass.name(), self.rows, self.k, self.n, self.k));
+        }
+        Ok(())
+    }
+}
+
+/// The step seed of the linear named `linear` in the step that feeds optimizer update `update` of a run seeded
+/// `run_seed`: every linear and every update draws independent stochastic-rounding and Hadamard-sign streams, and a
+/// resumed run draws what the uninterrupted one did.
+pub fn linear_step_seed(run_seed: u64, update: u32, linear: &str) -> u64 {
+    // FNV-1a over the name, then a SplitMix64 finalizer over the three keys.
+    let name = linear.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
+    let mut z = run_seed ^ name.rotate_left(29) ^ u64::from(update).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
 }
 
 /// Per-layer GEMM numerics: the first rule whose matcher accepts the layer's name decides, else the default.
