@@ -54,7 +54,10 @@ the same mechanism is listed under "Needs a GPU run or hardware".
 (JSON: `{"kind": "warmup_cosine"|"wsd"|"constant"|"linear"|"piecewise", "unit": "steps"|"tokens", ...}`),
 `cards`/`job`/`sharding` (the `full_train` grammar), `budget` (`{"max_tokens", "max_seconds"}`, stopping
 at a step boundary), `data.train` may name a token-shard manifest by digest as well as JSONL, `mixture`
-(domain weights over a manifest's domains), `objectives` (auxiliary terms with weights), `validate_only`.
+(domain weights over a manifest's domains), `objectives` (auxiliary terms with weights), `validate_only`,
+`checkpoint_at` (`{"steps": [...], "tokens": [...]}`: keep the weights at each milestone, published like the
+final checkpoint; the report lists them as `checkpoints: [{"step", "tokens", "flops", "digest"}]`), and a
+service action `tokenize_corpus` (JSONL or a prepared corpus plus a tokenizer, to a token-shard manifest).
 The report gains `resolved` (every effective setting, defaults included, plus the optimizer's resolved
 parameter groups), `updates` (`attempted`, `applied`, `skipped_nonfinite`), `tokens` (`forwarded`,
 `loss`, `update`, `unique`, `epochs`, per-domain exposure), `work` (`flops` with `classification`
@@ -151,6 +154,8 @@ WP-10 accounting (B-037..B-041)
   accounting, as a separately selected optimisation experiment (B-031, B-032).
 - PT-B26 Nested conditional computation (Nestor): conditional attention routing over substructures with
   a dense reference on tiny inputs, sparse backward and executed-cost measurement (B-020).
+- PT-B27 Milestone checkpoints (`checkpoint_at`) and the `tokenize_corpus` action of the served contract,
+  each kept checkpoint resumable as a fork (a new run identity) distinct from an exact resume.
 
 ## Needs a GPU run or hardware
 
