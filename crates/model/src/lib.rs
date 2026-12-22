@@ -78,6 +78,7 @@ pub mod editing;
 pub mod engram;
 pub mod eigen;
 pub mod hostmath;
+pub mod matopt;
 pub mod index_share;
 pub mod cq;
 pub mod ctc;

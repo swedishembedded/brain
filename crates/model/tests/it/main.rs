@@ -203,6 +203,7 @@ mod serve_sampling;
 mod serve_speculative;
 mod serve_state_blocks;
 mod serve_visit_state;
+mod matopt;
 mod norm_clip_ops;
 mod short_conv;
 mod softcap;

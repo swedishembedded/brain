@@ -103,6 +103,21 @@ Built (WP-05, `pt/optim`):
   Newton-Schulz (3.4445, -4.7750, 2.0315), the polar factor (cubic Newton-Schulz to a tolerance), power
   iteration, spectral norm, randomized low-rank SVD (rank-deficient sketches keep zero basis columns through
   `hostmath::range_basis`), effective rank; checked in f64 against `model::eigen`.
+- PT-B09/PT-B10 the matrix update interface `model::matopt::MatrixRule::update` (whole `[rows, cols]` weight,
+  gradient, per-tensor `MatrixState`, `optim::rule::StepScalars`), beside the element-wise `Rule::update`, with
+  versioned CPU references: `muon/1`, `hyperball/1` (MuonH, arXiv:2606.16899), `muon_gs/1` (arXiv:2610.37647),
+  `samuon/1` and `samuon_lite/1` (arXiv:2608.25990), `muon_nsr/1` and `muon_vs/1` (arXiv:2601.14603),
+  `monarch_muon/1` (arXiv:2610.17429, the optimizer over one block-diagonal factor), `shampoo/1`, `soap/1`.
+  `crates/model/tests/it/matopt.rs` holds the first, second and tenth update, a binding clip and a bit-exact
+  save/resume of each against an independent f64 implementation in the test (own Newton-Schulz, Jacobi
+  eigensolver, power iteration); measured error at most 6.1e-6 of the step, band 1e-4.
+  Constants a paper leaves open are required fields, not defaults: hyperball's `eps` (1e-15 is NVIDIA's
+  emerging-optimizers value, not the paper's), Muon-NSR/VS `eps` (unstated), SAMuon's `warmup_steps`,
+  `power_iters`, `rank` (the paper's width rule `k = 32 sqrt(d/512)` is the caller's), Monarch-Muon's per-block
+  `scale` (its practical variants are in an appendix not verified here), SOAP's `beta1`, `beta2`, `eps`,
+  `shampoo_beta`, `precondition_frequency`. Departures, each in the module docs: SOAP takes an exact
+  eigendecomposition every `precondition_frequency` steps instead of one QR power step and, like its reference
+  code, applies no update at the first step; Shampoo takes exact inverse fourth roots every step.
 
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
@@ -178,12 +193,10 @@ WP-01 one pretraining engine (B-001, B-021, B-038, B-040)
 WP-05 optimizers and schedules (B-007..B-011, B-010)
 - PT-B08 `FitOpts::optimizer` selects a `Rule` (part of the resume identity); the CPU and streamed paths
   honour it; a rule a build cannot run is refused by name (no substitution).
-- PT-B09 Shape-aware rules: a matrix update interface beside the element-wise one (the reference matrix ops
-  are built, see Status).
-- PT-B10 Muon, then Hyperball (norm-constrained), MuonGS (radial component removed), SAMuon/SAMuon-lite,
-  variance-adaptive Muon, Shampoo and SOAP (Kronecker preconditioners), PreFira (scaled low-rank),
-  Monarch-Muon (block-structured): each a versioned CPU reference with first-update, second-update,
-  ten-update, save/resume and clipping goldens from an independent f64 implementation.
+- PT-B10 PreFira (scaled low-rank): no publication of that name was found (the nearest is Fira,
+  arXiv:2410.01623); it needs its citation before a reference can be written, and is not invented here. The
+  Monarch parameterization itself (`P1 L P2 R` layers in a model) is architecture work; `monarch_muon` updates
+  a factor such a layer stores.
 - PT-B11 Parameter roles: a role per tensor (embedding, head, hidden matrix, vector, bias, router, expert,
   tied) from the model's manifest, with per-role rule, learning-rate scale and weight decay; a tied tensor
   is updated once.
