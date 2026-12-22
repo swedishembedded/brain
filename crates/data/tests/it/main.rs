@@ -7,6 +7,7 @@
 //! process-wide state (the current directory, environment variables): the
 //! others run beside it.
 
+mod batch_sources;
 mod chat_champion_logprobs;
 mod chat_compaction;
 mod chat_conversation_encoder;
@@ -35,6 +36,7 @@ mod llama_bpe_parity;
 mod packed_rows;
 mod t5xxl_precompiled_parity;
 mod text_records;
+mod token_shards;
 mod tokenizer_identity_real;
 mod umt5_tokenizer_parity;
 mod wordpiece_parity;

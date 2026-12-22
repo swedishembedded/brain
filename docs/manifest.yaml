@@ -61,6 +61,7 @@ navigation:
       - docs/reference/sdk.md
       - docs/reference/configuration.md
       - docs/reference/training-capabilities.md
+      - docs/reference/token-corpus.md
       - docs/reference/quantized-loading.md
       - title: API
         pages:

@@ -10,9 +10,12 @@
 //! - `y`: next-token targets (`i32`); masked positions are [`IGNORE`] (`-1`),
 //!   the cross-entropy ignore index.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::rng::Rng;
+use crate::token_shard::TokenCorpus;
 
 /// Target value for positions excluded from the loss.
 pub const IGNORE: i32 = -1;
@@ -48,7 +51,7 @@ impl Default for BatchConfig {
 
 /// A loaded token split plus precomputed line starts for aligned sampling.
 pub struct TokenDataset {
-    data: Vec<u32>,
+    data: Tokens,
     line_starts: Option<Vec<usize>>,
     /// Optional per-token supervision mask (parallel to `data`): `mask[i] == true`
     /// means "token `i` is a trainable target". Used for chat / tool-call
@@ -76,10 +79,48 @@ pub struct TokenDataset {
     examples: Option<Examples>,
 }
 
+/// Where a dataset's tokens are: held in memory, or read on demand from a token corpus
+/// ([`crate::token_shard`]), which keeps no more than the span being read.
+enum Tokens {
+    Resident(Vec<u32>),
+    Corpus(Arc<TokenCorpus>),
+}
+
+impl Tokens {
+    fn len(&self) -> usize {
+        match self {
+            Tokens::Resident(v) => v.len(),
+            Tokens::Corpus(c) => c.tokens() as usize,
+        }
+    }
+
+    /// The tokens `a..e`. A corpus that fails to read a span it opened and verified has lost its storage under the
+    /// run: that stops the run, naming the shard, rather than training on anything else.
+    fn span(&self, a: usize, e: usize) -> Cow<'_, [u32]> {
+        match self {
+            Tokens::Resident(v) => Cow::Borrowed(&v[a..e]),
+            Tokens::Corpus(c) => Cow::Owned(c.read(a as u64..e as u64).unwrap_or_else(|err| panic!("token corpus {}: {err}", c.dir().display()))),
+        }
+    }
+}
+
 /// Example boundaries plus the token a short row is padded with.
 struct Examples {
     bounds: Vec<(usize, usize)>,
+    /// Where each example's targets end when it is a window of a longer document ([`TokenDataset::from_corpus`]):
+    /// the document's end, so a window's last token is trained on the document's next token. `None`: every example
+    /// ends its own targets.
+    targets_end: Option<Vec<usize>>,
+    /// The document each example is a window of; `None` when each example is a document of its own.
+    documents: Option<Vec<usize>>,
     pad: u32,
+}
+
+impl Examples {
+    /// One past the last token example `p`'s targets may read.
+    fn targets_end(&self, p: usize) -> usize {
+        self.targets_end.as_ref().map_or(self.bounds[p].1, |ends| ends[p])
+    }
 }
 
 /// An example that cannot be a row on its own, because it is longer than the
@@ -201,7 +242,7 @@ impl TokenDataset {
         } else {
             None
         };
-        TokenDataset { data, line_starts, mask: None, weights: None, champion: None, champion_beta: 0.0, examples: None }
+        TokenDataset { data: Tokens::Resident(data), line_starts, mask: None, weights: None, champion: None, champion_beta: 0.0, examples: None }
     }
 
     /// Wrap a token array with an explicit per-token supervision mask (see
@@ -257,14 +298,97 @@ impl TokenDataset {
             });
         }
         Ok(TokenDataset {
-            data,
+            data: Tokens::Resident(data),
             line_starts: None,
             mask: Some(mask),
             weights: None,
             champion: None,
             champion_beta: 0.0,
-            examples: Some(Examples { bounds: examples, pad }),
+            examples: Some(Examples { bounds: examples, targets_end: None, documents: None, pad }),
         })
+    }
+
+    /// The documents of a token corpus as **windows that never cross a document**, read from the shards on demand.
+    ///
+    /// Each document is cut into consecutive windows of at most `block_size` tokens; a window is one example, laid out
+    /// alone in its row and padded with `pad`. Every token of a document but its first is a target exactly once: a
+    /// window's last token is trained on the document's next token (the first of the following window), and the
+    /// document's last token predicts nothing, so no target and no attention ever reach another document. A document
+    /// of one token has no target and no window. The dataset holds the window list (two offsets a window, plus the
+    /// document each belongs to), never the tokens: a batch reads its rows' spans from the corpus.
+    pub fn from_corpus(corpus: Arc<TokenCorpus>, pad: u32, cfg: &BatchConfig) -> Self {
+        assert!(cfg.block_size > 0, "a row holds at least one token");
+        let (mut bounds, mut targets_end, mut documents) = (Vec::new(), Vec::new(), Vec::new());
+        for (d, doc) in corpus.documents().iter().enumerate() {
+            let (start, end) = (doc.start as usize, doc.end() as usize);
+            let mut s = start;
+            while s + 1 < end {
+                bounds.push((s, (s + cfg.block_size).min(end)));
+                targets_end.push(end);
+                documents.push(d);
+                s += cfg.block_size;
+            }
+        }
+        TokenDataset {
+            data: Tokens::Corpus(corpus),
+            line_starts: None,
+            mask: None,
+            weights: None,
+            champion: None,
+            champion_beta: 0.0,
+            examples: Some(Examples { bounds, targets_end: Some(targets_end), documents: Some(documents), pad }),
+        }
+    }
+
+    /// The token corpus the dataset reads from, when it was built by [`Self::from_corpus`].
+    pub fn corpus(&self) -> Option<&TokenCorpus> {
+        match &self.data {
+            Tokens::Corpus(c) => Some(c),
+            Tokens::Resident(_) => None,
+        }
+    }
+
+    /// The document example `example` belongs to: the corpus document it is a window of
+    /// ([`Self::from_corpus`]), else the example itself. `None` for a plain token stream or an unknown example.
+    pub fn example_document(&self, example: usize) -> Option<usize> {
+        let ex = self.examples.as_ref()?;
+        (example < ex.bounds.len()).then(|| ex.documents.as_ref().map_or(example, |d| d[example]))
+    }
+
+    /// The targets example `example`'s row carries: the tokens after its first that its row trains on, before the
+    /// supervision mask. `None` for a plain token stream or an unknown example.
+    pub fn example_targets_span(&self, example: usize, cfg: &BatchConfig) -> Option<std::ops::Range<usize>> {
+        let ex = self.examples.as_ref()?;
+        let &(a, _) = ex.bounds.get(example)?;
+        Some(a + 1..ex.targets_end(example).min(a + 1 + cfg.block_size))
+    }
+
+    /// How many supervised targets example `example`'s row trains: its [`Self::example_targets_span`] under the
+    /// supervision mask. `None` for a plain token stream or an unknown example.
+    pub fn example_supervised(&self, example: usize, cfg: &BatchConfig) -> Option<u64> {
+        let span = self.example_targets_span(example, cfg)?;
+        Some(match &self.mask {
+            Some(m) => span.filter(|&t| m[t]).count() as u64,
+            None => span.len() as u64,
+        })
+    }
+
+    /// Lay example `p` of `ex` out in the row `x`/`y` (each `block_size` long, pre-filled with padding and IGNORE):
+    /// its tokens, and the targets its [`Examples::targets_end`] and the supervision mask allow.
+    fn fill_example_row(&self, ex: &Examples, p: usize, x: &mut [u32], y: &mut [i32]) {
+        let bl = x.len();
+        let (a, e) = ex.bounds[p];
+        let targets_end = ex.targets_end(p);
+        let span = self.data.span(a, targets_end.max(e).min(a + bl + 1));
+        for t in 0..bl {
+            let target = a + 1 + t;
+            if a + t < e {
+                x[t] = span[t];
+            }
+            if target < targets_end && self.mask.as_ref().is_none_or(|m| m[target]) {
+                y[t] = span[t + 1] as i32;
+            }
+        }
     }
 
     /// The example starts of a stream whose examples each END with
@@ -335,17 +459,8 @@ impl TokenDataset {
         let mut x = vec![ex.pad; bs * bl];
         let mut y = vec![IGNORE; bs * bl];
         for (b, pick) in picks.iter().enumerate() {
-            let Some(&(a, e)) = pick.and_then(|p| ex.bounds.get(p)) else { continue };
-            for t in 0..bl {
-                let target = a + 1 + t;
-                let supervised = target < e && self.mask.as_ref().is_none_or(|m| m[target]);
-                if a + t < e {
-                    x[b * bl + t] = self.data[a + t];
-                }
-                if supervised {
-                    y[b * bl + t] = self.data[target] as i32;
-                }
-            }
+            let Some(p) = pick.filter(|&p| p < ex.bounds.len()) else { continue };
+            self.fill_example_row(ex, p, &mut x[b * bl..(b + 1) * bl], &mut y[b * bl..(b + 1) * bl]);
         }
         Some((x, y))
     }
@@ -438,14 +553,16 @@ impl TokenDataset {
                 return Err(PackingError::RowOverflow { row: r, tokens, row_len: bl });
             }
             let mut at = 0usize;
-            for (a, e) in bounds {
+            for (&pick, (a, e)) in picks.iter().zip(bounds) {
+                let targets_end = ex.targets_end(pick);
+                let span = self.data.span(a, targets_end.max(e).min(e + 1));
                 for t in 0..e - a {
                     let i = r * bl + at + t;
                     let target = a + 1 + t;
-                    x[i] = self.data[a + t];
+                    x[i] = span[t];
                     segments[i] = document;
-                    if target < e && self.mask.as_ref().is_none_or(|m| m[target]) {
-                        y[i] = self.data[target] as i32;
+                    if target < targets_end && self.mask.as_ref().is_none_or(|m| m[target]) {
+                        y[i] = span[t + 1] as i32;
                     }
                 }
                 at += e - a;
@@ -498,7 +615,7 @@ impl TokenDataset {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.data.is_empty()
+        self.data.len() == 0
     }
 
     /// Line starts whose next newline fits within `block_size` (mirrors
@@ -609,25 +726,22 @@ impl TokenDataset {
             // One row, one example: `end` bounds both the tokens copied in and
             // the targets, so nothing from the next example is ever visible or
             // supervised. The rest of the row is padding with IGNORE targets.
+            x.fill(ex.pad);
+            y.fill(IGNORE);
             for b in 0..bs {
                 let pick = rng.gen_range_inclusive(0, ex.bounds.len() as i64 - 1) as usize;
-                let (a, e) = ex.bounds[pick];
-                starts[b] = a;
-                for t in 0..bl {
-                    let target = a + 1 + t;
-                    let supervised = target < e && self.mask.as_ref().is_none_or(|m| m[target]);
-                    x[b * bl + t] = if a + t < e { self.data[a + t] } else { ex.pad };
-                    y[b * bl + t] = if supervised { self.data[target] as i32 } else { IGNORE };
-                }
+                starts[b] = ex.bounds[pick].0;
+                self.fill_example_row(ex, pick, &mut x[b * bl..(b + 1) * bl], &mut y[b * bl..(b + 1) * bl]);
             }
             return (x, y, starts);
         }
         for b in 0..bs {
             let start = self.sample_start(cfg, rng);
             starts[b] = start;
+            let span = self.data.span(start, start + bl + 1);
             for t in 0..bl {
-                x[b * bl + t] = self.data[start + t];
-                y[b * bl + t] = self.data[start + 1 + t] as i32;
+                x[b * bl + t] = span[t];
+                y[b * bl + t] = span[t + 1] as i32;
             }
         }
 

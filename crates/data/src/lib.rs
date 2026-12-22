@@ -14,6 +14,7 @@
 //! [`binio::read_f32_bin`] (time series).
 
 pub mod base64;
+pub mod batch_source;
 pub mod binio;
 pub mod chat;
 pub mod engram_vocab;
@@ -50,6 +51,7 @@ pub mod rng;
 pub mod special_match;
 pub mod sample;
 pub mod text_record;
+pub mod token_shard;
 pub mod tokenizer;
 pub mod tokenizer_identity;
 pub mod unigram;
