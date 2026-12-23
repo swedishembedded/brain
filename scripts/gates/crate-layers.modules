@@ -77,6 +77,7 @@ brain-model	half	1
 brain-model	hostmath	1
 brain-model	matopt	1
 brain-model	optimizer	1
+brain-model	pipesched	1
 brain-model	ringcollective	1
 brain-model	roles	1
 brain-model	schedule	1
@@ -179,6 +180,7 @@ brain-model	head_ce	5
 brain-model	hostopt	5
 brain-model	job_params	5
 brain-model	parallel	5
+brain-model	pipetempo	5
 brain-model	score	5
 brain-model	session	5
 brain-model	shard	5

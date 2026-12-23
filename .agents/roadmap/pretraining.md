@@ -273,6 +273,26 @@ Done (WP-02 token data, data part of WP-09):
   applying an unagreed step, the newest committed generation is the step before with equal, verifying files on both
   ranks, and the restarted job ends on the uninterrupted run's weights bit for bit (`qwen3`
   `it::pretrain_faults`, the shared `conformance_faults` harness).
+- PT-B25 pipeline schedules on local stages (2026-12-23): `model::pipesched` holds the schedules as data (GPipe;
+  1F1B with `S - 1 - i` warm-up forwards, at most `S - i` micro-batches in flight), `simulate` (the timeline under
+  per-stage op costs: makespan, busy and idle per stage, the bubble; equal costs give `(m + S - 1)(f + b)` and
+  `(S - 1)/(m + S - 1)`), and `TempoStage`, PipeTempo's version rule (arXiv:2612.17260, read 2026-12-23: window
+  `max(1, S - s)`, forward reads the newest version, backward uses that one; staleness at most one update and at
+  most two versions, the paper's Proposition 1 and Eq. 1 checked over a 64-micro-batch stream for 1-8 stages).
+  `Pipeline::pipelined_fwd_bwd_over` runs either schedule from that data on one thread per stage, skips the
+  recomputation where a backward follows its own forward, and reports per stage busy/idle seconds and op counts
+  (`Pipeline::last_step`, `PipelineStepReport::modelled`). `model::pipetempo::TempoTrainer` is the experiment arm:
+  stage-local windows, host AdamW per stage with its own step count, weight stashing (at most one old version),
+  per-stage `StageLr` (unscaled, `sqrt(m_s)`, `m_s`: required, the paper uses both), staleness, version and
+  useful-work accounting per segment, and a checkpoint at a drained segment boundary (every stage's weights,
+  moments, version, window position and partial window gradient in one file). Departures, in its module docs:
+  segments drain (the consistent checkpoint point; the paper never drains), AdamW instead of SCG/Muon, per-stage
+  clip, tied tensors refused. Tests: `model` lib `pipesched::tests` (schedule shapes, textbook makespan and bubble,
+  Proposition 1), `qwen3` `it::pipeline_schedules` (three CPU stages: GPipe and 1F1B gradients equal sequential
+  accumulation within 1e-4 relative with every stage second accounted; PipeTempo trains, staleness <= 1, versions
+  <= 2 (1 on the last stage), stashed backwards occur, and a run saved mid-window after three segments and resumed
+  in a fresh pipeline ends bit-identical to the uninterrupted six). No numerical equivalence to the synchronous
+  schedule is claimed or tested.
 
 Open from WP-02/WP-09 data:
 - The served `pretrain` names its corpus by blob digest (one JSONL file): a token corpus is a directory of
@@ -348,9 +368,10 @@ WP-10 accounting (B-037..B-041)
   each figure classified measured/calculated/estimated/unknown, unknown never reported as 0; hardware
   identity (`perf::env`) in the record.
 
-- PT-B25 Pipeline schedules on local ranks: synchronous microbatch pipeline pretraining, then PipeTempo
-  stage-local accumulation intervals with versioned stage weights, bounded staleness and staleness
-  accounting, as a separately selected optimisation experiment (B-031, B-032).
+- PT-B25 open (the CPU mechanisms are built, below): the fit loop and the served `pretrain` selecting a
+  schedule (`stages` runs GPipe through `PipelineModel` today; 1F1B is `PipelineModel::set_schedule`) and
+  reporting `PipelineStepReport` per step; PipeTempo driven from the fit loop (its segments are a driver of
+  their own) and with the run's optimizer rules instead of AdamW; stages on separate cards or processes.
 - PT-B26 (rest) Nestor in a family's attention (a device path and a model opting in).
 - PT-B27 Milestone checkpoints (`checkpoint_at`) and the `tokenize_corpus` action of the served contract,
   each kept checkpoint resumable as a fork (a new run identity) distinct from an exact resume.

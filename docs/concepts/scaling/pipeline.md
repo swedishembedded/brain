@@ -40,9 +40,45 @@ Run naively, a pipeline has only one stage doing real work at a time — the
 rest are idle waiting for data to arrive. Splitting a batch into
 micro-batches and pipelining them (a GPipe-style schedule) fixes that: while
 one stage is working on micro-batch *k*, the next stage works on
-micro-batch *k-1*, so all stages overlap. This is bit-exact with running the
-micro-batches sequentially and accumulating their gradients — pipelining
-changes only the schedule, not the result.
+micro-batch *k-1*, so all stages overlap. This equals running the
+micro-batches sequentially and accumulating their gradients up to the order
+of the accumulation: pipelining changes only the schedule, not the update.
+
+Two synchronous schedules are available (`Pipeline::set_schedule`):
+
+- **GPipe** (the default): every forward of the step, then every backward in
+  reverse. A stage keeps the input of every micro-batch of the step.
+- **1F1B**: stage *i* of *S* runs *S - 1 - i* warm-up forwards, then one
+  forward and one backward in turn, then drains. A stage keeps the inputs of
+  at most *S - i* micro-batches, whatever the step's micro-batch count.
+
+Both recompute a stage's forward before its backward (activations are not
+kept), except where the backward directly follows the same micro-batch's
+forward. Every pipelined step reports, per stage, its busy seconds, its idle
+seconds (the step's wall time less the busy time), and its forward,
+recomputed-forward and backward counts (`Pipeline::last_step`); the same
+schedule laid out under the step's measured op costs gives the idle time the
+schedule itself causes (`PipelineStepReport::modelled`). With equal op costs
+both schedules idle a fraction *(S - 1) / (m + S - 1)* of the stage-time for
+*m* micro-batches.
+
+## PipeTempo (an experiment)
+
+`model::pipetempo::TempoTrainer` is a separate arm after PipeTempo
+(arXiv:2612.17260): it keeps the 1F1B order but never stops the pipeline to
+update. Stage *s* of *S* (1-based) averages its own window of
+*max(1, S - s)* backwards and updates its own weights when the window
+completes; a micro-batch's backward runs against the weights its forward
+read (the stage keeps at most one old version), so every backward is at most
+one local update stale. Each segment of micro-batches reports per stage its
+updates, its staleness (largest and mean), the weight versions it held, its
+useful seconds against recomputation, weight swaps and updates, and the
+modelled concurrent timeline. A segment drains at its end, so a checkpoint
+taken there holds every stage's weights, moments, version, window position
+and partial window gradient from the same moment, and a resumed run
+continues bit for bit. Its updates are not the synchronous ones: it is an
+optimisation experiment, never a numerically equivalent schedule. A tied
+embedding (one tensor on two stages) is refused.
 
 ## Which models support it
 

@@ -117,6 +117,8 @@ pub mod ops;
 pub mod devcollective;
 pub mod gradbucket;
 pub mod netcollective;
+pub mod pipesched;
+pub mod pipetempo;
 pub mod ringcollective;
 pub mod sealedwire;
 pub mod parallel;
@@ -163,7 +165,7 @@ pub use sealedwire::JobSecret;
 pub use grid::{Axis, Coord, Grid, LocalGroups};
 pub use parallel::DataParallel;
 pub use plan::{plan_tp, Hardware, ModelShape, TpPlan};
-pub use shard::{plan_balanced, plan_stage_layout, Pipeline, PipelineModel, Shard, ShardCost, Shardable, StreamPlan};
+pub use shard::{plan_balanced, plan_stage_layout, Pipeline, PipelineModel, PipelineStepReport, Shard, ShardCost, Shardable, StageStepReport, StreamPlan};
 
 pub use objective::{Objective, StepVerdict, Supply};
 /// A model's gradients on the device ([`Model::device_grads`]): the card and, per optimised parameter in

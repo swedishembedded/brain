@@ -66,6 +66,7 @@ use gpu_core::select::Dtype;
 
 use backend_cpu::par;
 
+use crate::pipesched::PipelineSchedule;
 use crate::training::TokenObjectives;
 use crate::{Model, OffDeviceState};
 
@@ -726,6 +727,61 @@ pub struct Pipeline<M: Shardable> {
     fused: Option<FusedAdam>,
     /// The global gradient norm the latest clipped stage-local step measured.
     last_norm: std::cell::Cell<Option<f32>>,
+    /// The order [`Self::pipelined_fwd_bwd_over`] runs each stage's micro-batches in.
+    schedule: PipelineSchedule,
+    /// What the latest [`Self::pipelined_fwd_bwd_over`] measured.
+    last_step: Option<PipelineStepReport>,
+}
+
+/// One stage's share of a pipelined step ([`PipelineStepReport`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StageStepReport {
+    /// The stage's layers, `[start, end)`.
+    pub layers: (usize, usize),
+    /// Seconds the stage spent running its ops (uploading a micro-batch, its forward, its recomputed forward and its
+    /// backward, and the read that hands the result on), measured on the host around each op.
+    pub busy_seconds: f64,
+    /// The step's wall time less the busy time: waiting for a neighbour, or for the step to end.
+    pub idle_seconds: f64,
+    pub forwards: u32,
+    /// Forwards run again before a backward (activations are rematerialised, not kept).
+    pub recomputes: u32,
+    pub backwards: u32,
+    /// Seconds of the forwards, and of each backward with its recomputed forward: the per-op costs the modelled
+    /// timeline ([`PipelineStepReport::modelled`]) takes.
+    pub forward_seconds: f64,
+    pub backward_seconds: f64,
+}
+
+/// What one pipelined step of micro-batches measured: its schedule, its wall time and each stage's busy and idle
+/// time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PipelineStepReport {
+    pub schedule: PipelineSchedule,
+    pub microbatches: usize,
+    pub wall_seconds: f64,
+    pub stages: Vec<StageStepReport>,
+}
+
+impl PipelineStepReport {
+    /// The measured idle share of the step's stage-time.
+    pub fn bubble_fraction(&self) -> f64 {
+        let total = self.wall_seconds * self.stages.len() as f64;
+        if total <= 0.0 {
+            0.0
+        } else {
+            self.stages.iter().map(|s| s.idle_seconds).sum::<f64>() / total
+        }
+    }
+
+    /// The schedule's timeline under the step's measured mean op costs ([`crate::pipesched::simulate`]): the idle time
+    /// the schedule itself causes, without the host's own scheduling noise.
+    pub fn modelled(&self) -> Result<crate::pipesched::Timeline, String> {
+        let mean = |seconds: f64, n: u32| if n == 0 { 0.0 } else { seconds / f64::from(n) };
+        let forward: Vec<f64> = self.stages.iter().map(|s| mean(s.forward_seconds, s.forwards)).collect();
+        let backward: Vec<f64> = self.stages.iter().map(|s| mean(s.backward_seconds, s.backwards)).collect();
+        crate::pipesched::simulate(&crate::pipesched::stage_ops(self.schedule, self.stages.len(), self.microbatches), &forward, &backward)
+    }
 }
 
 impl<M: Shardable> Pipeline<M> {
@@ -793,7 +849,7 @@ impl<M: Shardable> Pipeline<M> {
                 }
             }
         }
-        Pipeline { stages, shards, holders, fused: None, last_norm: std::cell::Cell::new(None) }
+        Pipeline { stages, shards, holders, fused: None, last_norm: std::cell::Cell::new(None), schedule: PipelineSchedule::default(), last_step: None }
     }
 
     pub fn n_stages(&self) -> usize {
@@ -801,6 +857,20 @@ impl<M: Shardable> Pipeline<M> {
     }
     pub fn shards(&self) -> &[Shard] {
         &self.shards
+    }
+
+    /// Run [`Self::pipelined_fwd_bwd_over`]'s micro-batches in `schedule`'s order (GPipe unless set).
+    pub fn set_schedule(&mut self, schedule: PipelineSchedule) {
+        self.schedule = schedule;
+    }
+
+    pub fn schedule(&self) -> PipelineSchedule {
+        self.schedule
+    }
+
+    /// What the latest pipelined step measured, `None` before the first.
+    pub fn last_step(&self) -> Option<&PipelineStepReport> {
+        self.last_step.as_ref()
     }
 
     /// Stage `i`: the first holds the embedding (and takes a model's image
@@ -981,18 +1051,16 @@ impl<M: Shardable> Pipeline<M> {
         }
     }
 
-    /// Run `microbatches` through the pipeline with a **GPipe** schedule: stages
-    /// run **concurrently** (one thread per GPU, connected by channels), so while
-    /// stage *i* processes microbatch *k* stage *i+1* processes *k-1* — overlapping
-    /// the cards instead of the plain sequential (one-batch) path's 1/p duty
-    /// cycle. Activations are **re-materialised** in the backward (each stage
-    /// keeps only per-microbatch *input residuals* and recomputes its forward
-    /// before its backward), so activation memory is `O(p · b·t·d)` regardless of
-    /// the microbatch count. Gradients accumulate across microbatches; returns the
-    /// summed loss. Equal, up to float summation order, to running the
-    /// microbatches sequentially with grad-accum: the backward visits them in
-    /// reverse, so accumulated gradients can differ in their last bits
-    /// (`shard_microbatch.rs` holds them within 1e-3 relative).
+    /// Run `microbatches` through the pipeline in the pipeline's schedule ([`Self::set_schedule`], GPipe by
+    /// default; [`crate::pipesched::stage_ops`]): stages run **concurrently** (one thread per stage, connected by
+    /// channels), so while stage *i* processes micro-batch *k* stage *i+1* processes *k-1*, overlapping the cards
+    /// instead of the plain sequential (one-batch) path's 1/p duty cycle. Activations are **re-materialised** in the
+    /// backward (each stage keeps only per-micro-batch *input residuals* and recomputes its forward before its
+    /// backward, unless the backward directly follows the same micro-batch's forward), so a stage holds the inputs of
+    /// the micro-batches it has in flight: all of them under GPipe, at most `p - i` under 1F1B. Gradients accumulate across micro-batches; returns the summed loss. Equal, up to float
+    /// summation order, to running the micro-batches sequentially with grad-accum: the backwards visit them in
+    /// another order, so accumulated gradients can differ in their last bits (`shard_microbatch.rs` holds them within
+    /// 1e-3 relative). Each stage's busy and idle time is measured ([`Self::last_step`]).
     ///
     /// Call [`Self::zero_grads`] first and an optimiser step (e.g.
     /// [`Self::adamw_step`] with `extra_scale = 1/m`) after.
@@ -1008,26 +1076,20 @@ impl<M: Shardable> Pipeline<M> {
     /// `None` keeps each micro-batch's own count.
     pub fn pipelined_fwd_bwd_over(&mut self, microbatches: &[crate::Batch], loss_denominator: Option<f32>) -> f32 {
         use std::sync::mpsc::{channel, Receiver, Sender};
+        use std::time::Instant;
         let p = self.stages.len();
         let m = microbatches.len();
-        if p == 1 {
-            // Degenerate pipeline: just accumulate the microbatches on the one stage.
-            let st = &self.stages[0];
-            let mut total = 0.0;
-            for mb in microbatches {
-                st.set_batch(clone_batch(mb));
-                set_denominator(st, loss_denominator);
-                total += st.run_forward_stage().unwrap_or(0.0);
-                st.run_backward_stage();
-            }
-            return total;
-        }
+        // One stage has nothing to overlap: each micro-batch's forward is followed by its backward, which then reuses
+        // the forward's activations instead of recomputing them.
+        let schedule = if p == 1 { PipelineSchedule::OneFOneB } else { self.schedule };
+        let ops = crate::pipesched::stage_ops(schedule, p, m);
+        let clock = Instant::now();
         // fwd[s]: stage s -> s+1 ; bwd[s]: stage s+1 -> s   (s in 0..p-1)
         let mut fwd_tx: Vec<Option<Sender<Vec<f32>>>> = Vec::new();
         let mut fwd_rx: Vec<Option<Receiver<Vec<f32>>>> = Vec::new();
         let mut bwd_tx: Vec<Option<Sender<Vec<f32>>>> = Vec::new();
         let mut bwd_rx: Vec<Option<Receiver<Vec<f32>>>> = Vec::new();
-        for _ in 0..p - 1 {
+        for _ in 0..p.saturating_sub(1) {
             let (ft, fr) = channel();
             let (bt, br) = channel();
             fwd_tx.push(Some(ft));
@@ -1036,57 +1098,96 @@ impl<M: Shardable> Pipeline<M> {
             bwd_rx.push(Some(br));
         }
         let mbs = microbatches;
-        std::thread::scope(|sc| {
+        let (total, mut stages): (f32, Vec<StageStepReport>) = std::thread::scope(|sc| {
             let mut handles = Vec::new();
-            for (s, stage) in self.stages.iter_mut().enumerate() {
+            for ((s, stage), ops) in self.stages.iter_mut().enumerate().zip(&ops) {
                 let fin = if s > 0 { fwd_rx[s - 1].take() } else { None };
-                let fout = if s < p - 1 { fwd_tx[s].take() } else { None };
-                let bin = if s < p - 1 { bwd_rx[s].take() } else { None };
+                let fout = if s + 1 < p { fwd_tx[s].take() } else { None };
+                let bin = if s + 1 < p { bwd_rx[s].take() } else { None };
                 let bout = if s > 0 { bwd_tx[s - 1].take() } else { None };
+                let layers = (self.shards[s].start, self.shards[s].end);
                 handles.push(sc.spawn(move || {
                     // Per-microbatch input residual (None on the embed stage, which
-                    // recomputes straight from the tokens).
+                    // recomputes straight from the tokens), dropped after its backward.
                     let mut stash: Vec<Option<Vec<f32>>> = (0..m).map(|_| None).collect();
                     let mut total = 0.0f32;
-                    // Forward phase (microbatches in order).
+                    let mut report = StageStepReport { layers, busy_seconds: 0.0, idle_seconds: 0.0, forwards: 0, recomputes: 0, backwards: 0, forward_seconds: 0.0, backward_seconds: 0.0 };
                     // Only the head stage computes the loss, so only it takes the denominator.
                     let denominator = if fout.is_none() { loss_denominator } else { None };
-                    for mb in 0..m {
-                        stage.set_batch(clone_batch(&mbs[mb]));
-                        set_denominator(stage, denominator);
-                        if let Some(rx) = &fin {
-                            // A closed channel here means the NEIGHBOUR stage
-                            // died — a cascade, not the root cause. Say so,
-                            // instead of a bare RecvError unwrap that buries
-                            // the first stage's real panic among p-1 copies.
-                            let input = rx.recv().unwrap_or_else(|_| panic!("stage {s}: upstream stage terminated mid-forward (cascade — see the first stage panic for the root cause)"));
-                            stage.write_in_res(&input);
-                            stash[mb] = Some(input);
+                    let mut previous = None;
+                    for &op in ops {
+                        match op {
+                            crate::pipesched::StageOp::Forward(mb) => {
+                                let input = fin.as_ref().map(|rx| {
+                                    // A closed channel here means the NEIGHBOUR stage
+                                    // died: a cascade, not the root cause. Say so,
+                                    // instead of a bare RecvError unwrap that buries
+                                    // the first stage's real panic among p-1 copies.
+                                    rx.recv().unwrap_or_else(|_| panic!("stage {s}: upstream stage terminated mid-forward (cascade: see the first stage panic for the root cause)"))
+                                });
+                                let busy = Instant::now();
+                                stage.set_batch(clone_batch(&mbs[mb]));
+                                set_denominator(stage, denominator);
+                                if let Some(input) = input {
+                                    stage.write_in_res(&input);
+                                    stash[mb] = Some(input);
+                                }
+                                let loss = stage.run_forward_stage();
+                                let out = fout.as_ref().map(|_| stage.read_out_res());
+                                let seconds = busy.elapsed().as_secs_f64();
+                                report.forward_seconds += seconds;
+                                report.busy_seconds += seconds;
+                                report.forwards += 1;
+                                match (&fout, out) {
+                                    (Some(tx), Some(out)) => tx.send(out).unwrap_or_else(|_| panic!("stage {s}: downstream stage terminated mid-forward (cascade: see the first stage panic for the root cause)")),
+                                    _ => total += loss.expect("head stage returns a loss"),
+                                }
+                            }
+                            crate::pipesched::StageOp::Backward(mb) => {
+                                let busy = Instant::now();
+                                let input = stash[mb].take();
+                                // Right after its own forward the stage still holds the micro-batch's activations.
+                                if previous != Some(crate::pipesched::StageOp::Forward(mb)) {
+                                    stage.set_batch(clone_batch(&mbs[mb]));
+                                    set_denominator(stage, denominator);
+                                    if let Some(inp) = input {
+                                        stage.write_in_res(&inp);
+                                    }
+                                    stage.run_forward_stage(); // re-materialise activations
+                                    report.recomputes += 1;
+                                }
+                                let mut seconds = busy.elapsed().as_secs_f64();
+                                if let Some(rx) = &bin {
+                                    let d = rx.recv().unwrap_or_else(|_| panic!("stage {s}: downstream stage terminated mid-backward (cascade: see the first stage panic for the root cause)"));
+                                    let busy = Instant::now();
+                                    stage.write_out_dres(&d);
+                                    stage.run_backward_stage();
+                                    seconds += busy.elapsed().as_secs_f64();
+                                } else {
+                                    let busy = Instant::now();
+                                    stage.run_backward_stage();
+                                    seconds += busy.elapsed().as_secs_f64();
+                                }
+                                if let Some(tx) = &bout {
+                                    let busy = Instant::now();
+                                    let d = stage.read_in_dres();
+                                    seconds += busy.elapsed().as_secs_f64();
+                                    tx.send(d).unwrap_or_else(|_| panic!("stage {s}: upstream stage terminated mid-backward (cascade: see the first stage panic for the root cause)"));
+                                }
+                                report.backward_seconds += seconds;
+                                report.busy_seconds += seconds;
+                                report.backwards += 1;
+                            }
                         }
-                        let loss = stage.run_forward_stage();
-                        match &fout {
-                            Some(tx) => tx.send(stage.read_out_res()).unwrap_or_else(|_| panic!("stage {s}: downstream stage terminated mid-forward (cascade — see the first stage panic for the root cause)")),
-                            None => total += loss.expect("head stage returns a loss"),
-                        }
+                        previous = Some(op);
                     }
-                    // Backward phase (reverse order): recompute forward, then backward.
-                    for mb in (0..m).rev() {
-                        stage.set_batch(clone_batch(&mbs[mb]));
-                        set_denominator(stage, denominator);
-                        if let Some(inp) = &stash[mb] {
-                            stage.write_in_res(inp);
-                        }
-                        stage.run_forward_stage(); // re-materialise activations
-                        if let Some(rx) = &bin {
-                            let d = rx.recv().unwrap_or_else(|_| panic!("stage {s}: downstream stage terminated mid-backward (cascade — see the first stage panic for the root cause)"));
-                            stage.write_out_dres(&d);
-                        }
-                        stage.run_backward_stage();
-                        if let Some(tx) = &bout {
-                            tx.send(stage.read_in_dres()).unwrap_or_else(|_| panic!("stage {s}: upstream stage terminated mid-backward (cascade — see the first stage panic for the root cause)"));
-                        }
+                    if bout.is_none() {
+                        // The first stage hands nothing on after its backwards: wait for them here, inside its busy time.
+                        let busy = Instant::now();
+                        stage.poll_wait();
+                        report.busy_seconds += busy.elapsed().as_secs_f64();
                     }
-                    total
+                    (total, report)
                 }));
             }
             // resume_unwind the FIRST failed stage's own payload (stage order)
@@ -1094,14 +1195,24 @@ impl<M: Shardable> Pipeline<M> {
             // mark every secondary failure as such.
             let results: Vec<_> = handles.into_iter().map(|h| h.join()).collect();
             let mut total = 0.0f32;
+            let mut reports = Vec::with_capacity(p);
             for r in results {
                 match r {
-                    Ok(v) => total += v,
+                    Ok((v, report)) => {
+                        total += v;
+                        reports.push(report);
+                    }
                     Err(p) => std::panic::resume_unwind(p),
                 }
             }
-            total
-        })
+            (total, reports)
+        });
+        let wall_seconds = clock.elapsed().as_secs_f64();
+        for stage in &mut stages {
+            stage.idle_seconds = (wall_seconds - stage.busy_seconds).max(0.0);
+        }
+        self.last_step = Some(PipelineStepReport { schedule, microbatches: m, wall_seconds, stages });
+        total
     }
 
     /// A full micro-batched training step: [`Self::pipelined_fwd_bwd`] then the
@@ -1262,6 +1373,16 @@ impl<M: Shardable> PipelineModel<M> {
     }
     pub fn pipeline_mut(&mut self) -> &mut Pipeline<M> {
         self.pipe.get_mut()
+    }
+
+    /// Run the overlapped micro-batches of an accumulation step in `schedule`'s order ([`Pipeline::set_schedule`]).
+    pub fn set_schedule(&mut self, schedule: PipelineSchedule) {
+        self.pipe.get_mut().set_schedule(schedule);
+    }
+
+    /// What the latest overlapped accumulation step measured ([`Pipeline::last_step`]).
+    pub fn last_step(&self) -> Option<PipelineStepReport> {
+        self.pipe.borrow().last_step().cloned()
     }
 }
 
