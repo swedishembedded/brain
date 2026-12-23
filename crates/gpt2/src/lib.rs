@@ -10,6 +10,7 @@ pub mod caps;
 pub mod eval;
 pub mod init;
 pub mod model;
+pub mod nestor;
 pub mod sample;
 pub mod shard;
 pub mod train;

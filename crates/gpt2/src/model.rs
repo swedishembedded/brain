@@ -431,6 +431,30 @@ pub struct Gpt {
     dec: RefCell<Option<Decode>>,
     // Absolute position the next `step` will decode (cache fill level).
     dec_pos: Cell<u32>,
+    /// Nestor's host attention in place of the dense one ([`Gpt::enable_nestor`]); `None` runs the dense kernels.
+    nestor: Option<HostNestor>,
+}
+
+/// The state of Nestor's host attention: the routing, each layer's selections from the latest forward (sequence
+/// major, then head) for its backward, and the cost the latest forward and backward executed.
+struct HostNestor {
+    routing: crate::nestor::NestorRouting,
+    selections: RefCell<Vec<Vec<model::nestor::Selection>>>,
+    cost: Cell<NestorCost>,
+}
+
+/// The dot products Nestor's attention executed over every layer, sequence and head of the latest forward and
+/// backward, beside what dense causal attention computes for the same passes ([`Gpt::nestor_cost`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NestorCost {
+    /// Query-summary routing scores (forward only: the backward holds the selection).
+    pub routing: u64,
+    /// Query-key scores of the forward attention (each also a weighted value read).
+    pub forward_attention: u64,
+    /// Query-key pairs the backward differentiated.
+    pub backward_attention: u64,
+    /// Query-key scores dense causal attention computes in one pass over the same layers, sequences and heads.
+    pub dense: u64,
 }
 
 /// Per-layer / shared GPU scratch for the incremental single-token decode path,
@@ -640,6 +664,7 @@ impl Gpt {
             ce_grad_uni,
             dec: RefCell::new(None),
             dec_pos: Cell::new(0),
+            nestor: None,
             gpu,
         };
         m.fwd_steps = m.forward_steps(m.b, m.t);
@@ -706,18 +731,14 @@ impl Gpt {
 
     /// The batched forward, one segment per layer (a layer-streamed build loads each layer before its segment).
     fn forward_steps(&self, b_use: u32, t_use: u32) -> SegmentedPass {
-        let c = &self.cfg;
         let n = b_use * t_use;
-        let d = c.d_model;
-        let v = c.vocab;
         let mut pass = SegmentedPass::default();
         let mut s: Vec<Step> = Vec::new();
 
         // Token+positional embedding: only the embed stage; other stages receive
         // res[start] from the previous stage.
         if self.shard.embed {
-            s.extend(self.embed_tiled(&self.tokens, &self.res[0], n));
-            s.push(self.gpu.step(POS_ADD, &[&self.res[0], self.w("pos.weight")], &[n * d, d, t_use], n * d));
+            self.embed_steps(&mut s, n, t_use);
         }
 
         self.res.round_trip(&self.gpu, &mut s, self.shard.start);
@@ -732,33 +753,69 @@ impl Gpt {
         if !self.shard.head {
             return pass;
         }
-        let last = c.n_layers as usize;
-        self.ops.layernorm(&mut s, ln_rows(d, n), &self.res[last], (self.w("ln.weight"), self.w("ln.bias")), &self.xn_final);
-        self.linear(&mut s, &self.xn_final, self.w("tok.weight"), &self.logits, (n, d, v));
-        if let Some(scale) = &self.logit_scale {
-            scale.hook(&self.gpu, &mut s, GRAD_SCALE_BUF, &self.logits, n * v);
-        }
-        s.push(self.gpu.step(CE_VALUE, &[&self.logits, &self.targets, &self.ce_buf], &[n, v, IGNORE], n));
+        self.head_steps(&mut s, n);
         pass.segment(&mut s, None);
         pass
     }
 
+    /// The token and positional embeddings into `res[0]`.
+    fn embed_steps(&self, s: &mut Vec<Step>, n: u32, t_use: u32) {
+        let d = self.cfg.d_model;
+        s.extend(self.embed_tiled(&self.tokens, &self.res[0], n));
+        s.push(self.gpu.step(POS_ADD, &[&self.res[0], self.w("pos.weight")], &[n * d, d, t_use], n * d));
+    }
+
+    /// The head epilogue: final norm, tied head, the per-position cross-entropy.
+    fn head_steps(&self, s: &mut Vec<Step>, n: u32) {
+        let c = &self.cfg;
+        let (d, v) = (c.d_model, c.vocab);
+        let last = c.n_layers as usize;
+        self.ops.layernorm(s, ln_rows(d, n), &self.res[last], (self.w("ln.weight"), self.w("ln.bias")), &self.xn_final);
+        self.linear(s, &self.xn_final, self.w("tok.weight"), &self.logits, (n, d, v));
+        if let Some(scale) = &self.logit_scale {
+            scale.hook(&self.gpu, s, GRAD_SCALE_BUF, &self.logits, n * v);
+        }
+        s.push(self.gpu.step(CE_VALUE, &[&self.logits, &self.targets, &self.ce_buf], &[n, v, IGNORE], n));
+    }
+
     /// Layer `l`'s forward over `b_use` sequences of `t_use` tokens, from `res[l]` into `res[l + 1]`.
     fn layer_forward(&self, l: usize, b_use: u32, t_use: u32, s: &mut Vec<Step>) {
+        self.layer_attn_in(l, b_use, t_use, s);
+        self.layer_attn_core(l, b_use, t_use, s);
+        self.layer_attn_out(l, b_use, t_use, s);
+    }
+
+    /// Layer `l`'s attention input: the first norm and the packed q|k|v projection into `qkv`.
+    fn layer_attn_in(&self, l: usize, b_use: u32, t_use: u32, s: &mut Vec<Step>) {
+        let d = self.cfg.d_model;
+        let n = b_use * t_use;
+        let lb = &self.layers[l];
+        let p = |name: &str| format!("blocks.{l}.{name}");
+        self.ops.layernorm(s, ln_rows(d, n), &self.res[l], (self.w(&p("ln1.weight")), self.w(&p("ln1.bias"))), &lb.ln1_out);
+        self.linear(s, &lb.ln1_out, self.w(&p("attn.qkv.weight")), &lb.qkv, (n, d, 3 * d));
+        s.push(self.gpu.step(BIAS_ADD, &[&lb.qkv, self.w(&p("attn.qkv.bias"))], &[n, 3 * d], n * 3 * d));
+    }
+
+    /// Layer `l`'s dense causal attention from `qkv` into `attn_ctx` (Nestor's host attention replaces it,
+    /// [`Gpt::enable_nestor`]).
+    fn layer_attn_core(&self, l: usize, b_use: u32, t_use: u32, s: &mut Vec<Step>) {
+        let c = &self.cfg;
+        let d = c.d_model;
+        let hd = c.head_dim();
+        let lb = &self.layers[l];
+        s.push(self.gpu.step(ATTN_SCORES, &[&lb.qkv, &lb.scores], &[b_use, c.n_heads, t_use, hd, 3 * d, 0, d], b_use * c.n_heads * t_use * t_use));
+        s.push(self.gpu.step(ATTN_SOFTMAX, &[&lb.scores, &lb.probs], &[b_use, c.n_heads, t_use], b_use * c.n_heads * t_use));
+        s.push(self.gpu.step(ATTN_APPLY, &[&lb.probs, &lb.qkv, &lb.attn_ctx], &[b_use, c.n_heads, t_use, hd, 3 * d, 2 * d, d], b_use * c.n_heads * t_use * hd));
+    }
+
+    /// Layer `l` after its attention: the output projection, the residual, the MLP and the second residual.
+    fn layer_attn_out(&self, l: usize, b_use: u32, t_use: u32, s: &mut Vec<Step>) {
         let c = &self.cfg;
         let n = b_use * t_use;
         let d = c.d_model;
         let ff = c.d_ff;
-        let hd = c.head_dim();
         let lb = &self.layers[l];
         let p = |name: &str| format!("blocks.{l}.{name}");
-        // attention
-        self.ops.layernorm(s, ln_rows(d, n), &self.res[l], (self.w(&p("ln1.weight")), self.w(&p("ln1.bias"))), &lb.ln1_out);
-        self.linear(s, &lb.ln1_out, self.w(&p("attn.qkv.weight")), &lb.qkv, (n, d, 3 * d));
-        s.push(self.gpu.step(BIAS_ADD, &[&lb.qkv, self.w(&p("attn.qkv.bias"))], &[n, 3 * d], n * 3 * d));
-        s.push(self.gpu.step(ATTN_SCORES, &[&lb.qkv, &lb.scores], &[b_use, c.n_heads, t_use, hd, 3 * d, 0, d], b_use * c.n_heads * t_use * t_use));
-        s.push(self.gpu.step(ATTN_SOFTMAX, &[&lb.scores, &lb.probs], &[b_use, c.n_heads, t_use], b_use * c.n_heads * t_use));
-        s.push(self.gpu.step(ATTN_APPLY, &[&lb.probs, &lb.qkv, &lb.attn_ctx], &[b_use, c.n_heads, t_use, hd, 3 * d, 2 * d, d], b_use * c.n_heads * t_use * hd));
         self.linear(s, &lb.attn_ctx, self.w(&p("attn.out.weight")), &self.proj, (n, d, d));
         s.push(self.gpu.step(BIAS_ADD, &[&self.proj, self.w(&p("attn.out.bias"))], &[n, d], n * d));
         s.push(self.gpu.step(ADD2, &[&self.res[l], &self.proj, &lb.xmid], &[n * d], n * d));
@@ -773,7 +830,89 @@ impl Gpt {
     }
 
     pub fn forward_submit(&self) {
-        self.submit_forward(&self.fwd_steps);
+        match &self.nestor {
+            Some(nh) => self.nestor_forward(nh),
+            None => self.submit_forward(&self.fwd_steps),
+        }
+    }
+
+    /// Run each layer's attention through Nestor's nested routing on the host ([`model::nestor`], gpt2's
+    /// [`crate::nestor`]) instead of the dense kernels, in the training forward and backward. Host math ignores the
+    /// device, so this is offered on the CPU device only and refused on any other by name; refused as well for a
+    /// build that recomputes or streams its layers (the backward reads each layer's own kept activations) and for a
+    /// pipeline stage. The cached decode and [`Self::logits_all`] attend densely, so they refuse a Nestor build.
+    pub fn enable_nestor(&mut self, routing: crate::nestor::NestorRouting) -> Result<(), String> {
+        if self.gpu.kind() != "cpu" {
+            return Err(format!("gpt2 nestor attention: a host path that runs on the CPU device only; this build runs on {}", self.gpu.kind()));
+        }
+        if self.saved.recomputes() || self.streamed.is_some() {
+            return Err("gpt2 nestor attention: needs every layer's activations kept (no recompute, no streamed layers)".into());
+        }
+        if !self.shard.is_whole(self.cfg.n_layers as usize) {
+            return Err("gpt2 nestor attention: needs the whole model, not a pipeline stage".into());
+        }
+        if routing.fine == 0 || routing.coarse == 0 {
+            return Err(format!("gpt2 nestor attention: fine {} and coarse {} must be positive", routing.fine, routing.coarse));
+        }
+        self.nestor = Some(HostNestor { routing, selections: RefCell::new(vec![Vec::new(); self.cfg.n_layers as usize]), cost: Cell::new(NestorCost::default()) });
+        Ok(())
+    }
+
+    /// What Nestor's attention executed over the latest forward and backward; `None` without Nestor.
+    pub fn nestor_cost(&self) -> Option<NestorCost> {
+        self.nestor.as_ref().map(|nh| nh.cost.get())
+    }
+
+    fn nestor_heads(&self) -> crate::nestor::Heads {
+        crate::nestor::Heads { b: self.b as usize, t: self.t as usize, heads: self.cfg.n_heads as usize, hd: self.cfg.head_dim() as usize }
+    }
+
+    /// The forward with every layer's attention on the host: the device steps up to each layer's q|k|v, the host
+    /// attention into its context, the device steps after it.
+    fn nestor_forward(&self, nh: &HostNestor) {
+        let (n, d) = ((self.b * self.t) as usize, self.cfg.d_model as usize);
+        let mut s = Vec::new();
+        self.embed_steps(&mut s, self.b * self.t, self.t);
+        let mut cost = NestorCost::default();
+        for l in 0..self.cfg.n_layers as usize {
+            self.layer_attn_in(l, self.b, self.t, &mut s);
+            self.gpu.submit(&[], &std::mem::take(&mut s));
+            let lb = &self.layers[l];
+            let qkv = self.gpu.read(&lb.qkv, n * 3 * d);
+            let (ctx, sels, c) = crate::nestor::forward(&qkv, self.nestor_heads(), nh.routing).unwrap_or_else(|e| panic!("gpt2 layer {l}: {e}"));
+            self.gpu.write_f32(&lb.attn_ctx, &ctx);
+            nh.selections.borrow_mut()[l] = sels;
+            cost.routing += c.routing;
+            cost.forward_attention += c.attention;
+            cost.dense += c.dense;
+            self.layer_attn_out(l, self.b, self.t, &mut s);
+        }
+        self.head_steps(&mut s, self.b * self.t);
+        self.gpu.submit(&[], &s);
+        nh.cost.set(cost);
+    }
+
+    /// The backward with every layer's attention differentiated on the host under the forward's selections.
+    fn nestor_backward(&self, nh: &HostNestor) {
+        let (n, d) = ((self.b * self.t) as usize, self.cfg.d_model as usize);
+        let mut s = Vec::new();
+        self.head_backward_steps(&mut s);
+        let mut cost = nh.cost.get();
+        cost.backward_attention = 0;
+        for l in (0..self.cfg.n_layers as usize).rev() {
+            self.layer_backward_to_ctx(l, &mut s);
+            self.gpu.submit(&[], &std::mem::take(&mut s));
+            let lb = &self.layers[l];
+            let (qkv, d_ctx) = (self.gpu.read(&lb.qkv, n * 3 * d), self.gpu.read(&self.d_attn_ctx, n * d));
+            let sels = nh.selections.borrow();
+            let d_qkv = crate::nestor::backward(&qkv, &d_ctx, &sels[l], self.nestor_heads(), nh.routing).unwrap_or_else(|e| panic!("gpt2 layer {l}: {e}"));
+            cost.backward_attention += sels[l].iter().map(|sel| sel.keys.iter().map(|k| k.len() as u64).sum::<u64>()).sum::<u64>();
+            self.gpu.write_f32(&self.d_qkv, &d_qkv);
+            self.layer_backward_from_qkv(l, &mut s);
+        }
+        self.embed_backward_steps(&mut s);
+        self.gpu.submit(&[], &s);
+        nh.cost.set(cost);
     }
 
     /// Submit a recorded forward; a layer-streamed build loads each layer into its window slot as it is reached.
@@ -824,7 +963,10 @@ impl Gpt {
             assert!(!self.backward_pending.replace(true), "gpt2 layer-streamed full fine-tune: a second backward before the update (gradient accumulation) is not supported; every micro-batch is its own step");
             return;
         }
-        self.bwd_steps.submit(&self.gpu);
+        match &self.nestor {
+            Some(nh) => self.nestor_backward(nh),
+            None => self.bwd_steps.submit(&self.gpu),
+        }
     }
 
     // ---- pipeline-parallel cross-stage seam (see `crate::shard`) ----
@@ -850,42 +992,13 @@ impl Gpt {
 
     /// The batched backward: the head, one segment per layer from the last down, then the embeddings.
     fn build_backward_steps(&self) -> SegmentedPass {
-        let c = &self.cfg;
-        let n = self.b * self.t;
-        let d = c.d_model;
-        let ff = c.d_ff;
-        let v = c.vocab;
-        let hd = c.head_dim();
-        let g = |name: &str| self.ps.g(name);
-        let p = |l: usize, name: &str| format!("blocks.{l}.{name}");
         let mut pass = SegmentedPass::default();
         let mut s: Vec<Step> = Vec::new();
-
         // head (no bias) + final layernorm — head stage only; other stages receive
         // dres[end] from the next stage and start straight at the layer loop.
         if self.shard.head {
-            // Two-pass CE gradient (see qwen): O(rows*vocab) not O(rows*vocab^2).
-            s.push(self.gpu.step(CE_STATS, &[&self.logits, &self.targets, &self.ce_stats], &[n, v, IGNORE], n));
-            s.push(self.gpu.step_buf(CE_GRAD_STATS, &self.ce_grad_uni, &[&self.logits, &self.targets, &self.ce_stats, &self.d_logits], n * v));
-            // `enable_weighted_loss()`-opt-in only: `WeightedCe::hook` scales the
-            // freshly-computed per-position CE gradient into its own scratch
-            // buffer, and everywhere downstream reads THAT instead of the raw
-            // `d_logits`. An instance that never called `enable_weighted_loss`
-            // never pushes this step and pays no extra dispatch.
-            let d_logits_bw: &gpu_core::DeviceBuffer = match &self.weighted_ce {
-                Some(w) => w.hook(&self.gpu, &mut s, SCALE_ROW, &self.d_logits),
-                None => &self.d_logits,
-            };
-            let (bk, bt) = dw_kernel(v as usize, d as usize);
-            s.push(self.gpu.dispatch(bk, &[d_logits_bw, &self.xn_final, g("tok.weight")], &[n, d, v], bt));
-            let (bk, bt) = dx_kernel(n as usize, d as usize);
-            s.push(self.gpu.dispatch(bk, &[d_logits_bw, self.w("tok.weight"), &self.d_xn], &[n, d, v, 0], bt));
-            let last = c.n_layers as usize;
-            self.res.restore(&self.gpu, &mut s, last);
-            let grad = LayerNormGrad { x: &self.res[last], gamma: self.w("ln.weight"), dy: &self.d_xn, dx: &self.dres[last], mean: &self.ln_mean, inv: &self.ln_inv, dgamma: g("ln.weight"), dbeta: g("ln.bias") };
-            self.ops.layernorm_bwd(&mut s, ln_rows(d, n), &grad);
+            self.head_backward_steps(&mut s);
         }
-
         pass.segment(&mut s, None);
         for l in (self.shard.start..self.shard.end).rev() {
             if self.saved.recomputes() {
@@ -893,52 +1006,118 @@ impl Gpt {
                 self.res.restore(&self.gpu, &mut s, l);
                 self.layer_forward(l, self.b, self.t, &mut s);
             }
-            let lb = &self.layers[l];
-            // MLP backward (input grad = dres[l+1])
-            s.push(self.gpu.step(BIAS_GRAD, &[&self.dres[l + 1], g(&p(l, "mlp.proj.bias"))], &[n, d], d));
-            let (bk, bt) = dw_kernel(d as usize, ff as usize);
-            s.push(self.gpu.dispatch(bk, &[&self.dres[l + 1], &lb.gelu, g(&p(l, "mlp.proj.weight"))], &[n, ff, d], bt));
-            let (bk, bt) = dx_kernel(n as usize, ff as usize);
-            s.push(self.gpu.dispatch(bk, &[&self.dres[l + 1], self.w(&p(l, "mlp.proj.weight")), &self.d_gelu], &[n, ff, d, 0], bt));
-            s.push(self.gpu.step(GELU_BWD, &[&lb.fc, &self.d_gelu, &self.d_fc], &[n * ff], n * ff));
-            s.push(self.gpu.step(BIAS_GRAD, &[&self.d_fc, g(&p(l, "mlp.fc.bias"))], &[n, ff], ff));
-            let (bk, bt) = dw_kernel(ff as usize, d as usize);
-            s.push(self.gpu.dispatch(bk, &[&self.d_fc, &lb.ln2_out, g(&p(l, "mlp.fc.weight"))], &[n, d, ff], bt));
-            let (bk, bt) = dx_kernel(n as usize, d as usize);
-            s.push(self.gpu.dispatch(bk, &[&self.d_fc, self.w(&p(l, "mlp.fc.weight")), &self.d_branch], &[n, d, ff, 0], bt));
-            let grad = LayerNormGrad { x: &lb.xmid, gamma: self.w(&p(l, "ln2.weight")), dy: &self.d_branch, dx: &self.d_tmp, mean: &self.ln_mean, inv: &self.ln_inv, dgamma: g(&p(l, "ln2.weight")), dbeta: g(&p(l, "ln2.bias")) };
-            self.ops.layernorm_bwd(&mut s, ln_rows(d, n), &grad);
-            s.push(self.gpu.step(ADD2, &[&self.dres[l + 1], &self.d_tmp, &self.dxmid], &[n * d], n * d));
-
-            // attention backward (input grad = dxmid)
-            s.push(self.gpu.step(BIAS_GRAD, &[&self.dxmid, g(&p(l, "attn.out.bias"))], &[n, d], d));
-            let (bk, bt) = dw_kernel(d as usize, d as usize);
-            s.push(self.gpu.dispatch(bk, &[&self.dxmid, &lb.attn_ctx, g(&p(l, "attn.out.weight"))], &[n, d, d], bt));
-            let (bk, bt) = dx_kernel(n as usize, d as usize);
-            s.push(self.gpu.dispatch(bk, &[&self.dxmid, self.w(&p(l, "attn.out.weight")), &self.d_attn_ctx], &[n, d, d, 0], bt));
-            let (dk, dt) = dscores_kernel(&self.gpu, self.b * c.n_heads * self.t);
-            s.push(self.gpu.dispatch(dk, &[&self.d_attn_ctx, &lb.qkv, &lb.probs, &self.d_scores], &[self.b, c.n_heads, self.t, hd, 3 * d, 2 * d, d], dt));
-            s.push(self.gpu.step(ATTN_DV, &[&lb.probs, &self.d_attn_ctx, &self.d_qkv], &[self.b, c.n_heads, self.t, hd, 3 * d, 2 * d, d], self.b * c.n_heads * self.t * hd));
-            s.push(self.gpu.step(ATTN_DQ, &[&self.d_scores, &lb.qkv, &self.d_qkv], &[self.b, c.n_heads, self.t, hd, 3 * d, 0, d], self.b * c.n_heads * self.t * hd));
-            s.push(self.gpu.step(ATTN_DK, &[&self.d_scores, &lb.qkv, &self.d_qkv], &[self.b, c.n_heads, self.t, hd, 3 * d, 0, d], self.b * c.n_heads * self.t * hd));
-            s.push(self.gpu.step(BIAS_GRAD, &[&self.d_qkv, g(&p(l, "attn.qkv.bias"))], &[n, 3 * d], 3 * d));
-            let (bk, bt) = dw_kernel((3 * d) as usize, d as usize);
-            s.push(self.gpu.dispatch(bk, &[&self.d_qkv, &lb.ln1_out, g(&p(l, "attn.qkv.weight"))], &[n, d, 3 * d], bt));
-            let (bk, bt) = dx_kernel(n as usize, d as usize);
-            s.push(self.gpu.dispatch(bk, &[&self.d_qkv, self.w(&p(l, "attn.qkv.weight")), &self.d_branch], &[n, d, 3 * d, 0], bt));
-            let grad = LayerNormGrad { x: &self.res[l], gamma: self.w(&p(l, "ln1.weight")), dy: &self.d_branch, dx: &self.d_tmp, mean: &self.ln_mean, inv: &self.ln_inv, dgamma: g(&p(l, "ln1.weight")), dbeta: g(&p(l, "ln1.bias")) };
-            self.ops.layernorm_bwd(&mut s, ln_rows(d, n), &grad);
-            s.push(self.gpu.step(ADD2, &[&self.dxmid, &self.d_tmp, &self.dres[l]], &[n * d], n * d));
+            self.layer_backward_to_ctx(l, &mut s);
+            self.layer_attn_core_backward(l, &mut s);
+            self.layer_backward_from_qkv(l, &mut s);
             pass.segment(&mut s, Some(l));
         }
-
         // embeddings backward — only the embed stage (owns tok/pos and dres[0]).
         if self.shard.embed {
-            s.push(self.gpu.step(POS_BWD, &[&self.dres[0], g("pos.weight")], &[self.b, self.t, d], self.t * d));
-            s.push(self.gpu.step(EMB_BWD, &[&self.tokens, &self.dres[0], g("tok.weight")], &[n, d, c.vocab], c.vocab * d));
+            self.embed_backward_steps(&mut s);
         }
         pass.segment(&mut s, None);
         pass
+    }
+
+    /// The head's backward: the two-pass CE gradient, the tied head's weight and input gradients, the final norm into
+    /// `dres[last]`.
+    fn head_backward_steps(&self, s: &mut Vec<Step>) {
+        let c = &self.cfg;
+        let n = self.b * self.t;
+        let (d, v) = (c.d_model, c.vocab);
+        let g = |name: &str| self.ps.g(name);
+        // Two-pass CE gradient (see qwen): O(rows*vocab) not O(rows*vocab^2).
+        s.push(self.gpu.step(CE_STATS, &[&self.logits, &self.targets, &self.ce_stats], &[n, v, IGNORE], n));
+        s.push(self.gpu.step_buf(CE_GRAD_STATS, &self.ce_grad_uni, &[&self.logits, &self.targets, &self.ce_stats, &self.d_logits], n * v));
+        // `enable_weighted_loss()`-opt-in only: `WeightedCe::hook` scales the
+        // freshly-computed per-position CE gradient into its own scratch
+        // buffer, and everywhere downstream reads THAT instead of the raw
+        // `d_logits`. An instance that never called `enable_weighted_loss`
+        // never pushes this step and pays no extra dispatch.
+        let d_logits_bw: &gpu_core::DeviceBuffer = match &self.weighted_ce {
+            Some(w) => w.hook(&self.gpu, s, SCALE_ROW, &self.d_logits),
+            None => &self.d_logits,
+        };
+        let (bk, bt) = dw_kernel(v as usize, d as usize);
+        s.push(self.gpu.dispatch(bk, &[d_logits_bw, &self.xn_final, g("tok.weight")], &[n, d, v], bt));
+        let (bk, bt) = dx_kernel(n as usize, d as usize);
+        s.push(self.gpu.dispatch(bk, &[d_logits_bw, self.w("tok.weight"), &self.d_xn], &[n, d, v, 0], bt));
+        let last = c.n_layers as usize;
+        self.res.restore(&self.gpu, s, last);
+        let grad = LayerNormGrad { x: &self.res[last], gamma: self.w("ln.weight"), dy: &self.d_xn, dx: &self.dres[last], mean: &self.ln_mean, inv: &self.ln_inv, dgamma: g("ln.weight"), dbeta: g("ln.bias") };
+        self.ops.layernorm_bwd(s, ln_rows(d, n), &grad);
+    }
+
+    /// Layer `l`'s backward from `dres[l + 1]` through the MLP, the second norm and the attention's output projection,
+    /// into `d_attn_ctx` (and `dxmid`, the residual's share).
+    fn layer_backward_to_ctx(&self, l: usize, s: &mut Vec<Step>) {
+        let c = &self.cfg;
+        let n = self.b * self.t;
+        let (d, ff) = (c.d_model, c.d_ff);
+        let g = |name: &str| self.ps.g(name);
+        let p = |name: &str| format!("blocks.{l}.{name}");
+        let lb = &self.layers[l];
+        // MLP backward (input grad = dres[l+1])
+        s.push(self.gpu.step(BIAS_GRAD, &[&self.dres[l + 1], g(&p("mlp.proj.bias"))], &[n, d], d));
+        let (bk, bt) = dw_kernel(d as usize, ff as usize);
+        s.push(self.gpu.dispatch(bk, &[&self.dres[l + 1], &lb.gelu, g(&p("mlp.proj.weight"))], &[n, ff, d], bt));
+        let (bk, bt) = dx_kernel(n as usize, ff as usize);
+        s.push(self.gpu.dispatch(bk, &[&self.dres[l + 1], self.w(&p("mlp.proj.weight")), &self.d_gelu], &[n, ff, d, 0], bt));
+        s.push(self.gpu.step(GELU_BWD, &[&lb.fc, &self.d_gelu, &self.d_fc], &[n * ff], n * ff));
+        s.push(self.gpu.step(BIAS_GRAD, &[&self.d_fc, g(&p("mlp.fc.bias"))], &[n, ff], ff));
+        let (bk, bt) = dw_kernel(ff as usize, d as usize);
+        s.push(self.gpu.dispatch(bk, &[&self.d_fc, &lb.ln2_out, g(&p("mlp.fc.weight"))], &[n, d, ff], bt));
+        let (bk, bt) = dx_kernel(n as usize, d as usize);
+        s.push(self.gpu.dispatch(bk, &[&self.d_fc, self.w(&p("mlp.fc.weight")), &self.d_branch], &[n, d, ff, 0], bt));
+        let grad = LayerNormGrad { x: &lb.xmid, gamma: self.w(&p("ln2.weight")), dy: &self.d_branch, dx: &self.d_tmp, mean: &self.ln_mean, inv: &self.ln_inv, dgamma: g(&p("ln2.weight")), dbeta: g(&p("ln2.bias")) };
+        self.ops.layernorm_bwd(s, ln_rows(d, n), &grad);
+        s.push(self.gpu.step(ADD2, &[&self.dres[l + 1], &self.d_tmp, &self.dxmid], &[n * d], n * d));
+
+        // attention backward (input grad = dxmid)
+        s.push(self.gpu.step(BIAS_GRAD, &[&self.dxmid, g(&p("attn.out.bias"))], &[n, d], d));
+        let (bk, bt) = dw_kernel(d as usize, d as usize);
+        s.push(self.gpu.dispatch(bk, &[&self.dxmid, &lb.attn_ctx, g(&p("attn.out.weight"))], &[n, d, d], bt));
+        let (bk, bt) = dx_kernel(n as usize, d as usize);
+        s.push(self.gpu.dispatch(bk, &[&self.dxmid, self.w(&p("attn.out.weight")), &self.d_attn_ctx], &[n, d, d, 0], bt));
+    }
+
+    /// The dense causal attention's backward from `d_attn_ctx` into the packed `d_qkv`.
+    fn layer_attn_core_backward(&self, l: usize, s: &mut Vec<Step>) {
+        let c = &self.cfg;
+        let (d, hd) = (c.d_model, c.head_dim());
+        let lb = &self.layers[l];
+        let (dk, dt) = dscores_kernel(&self.gpu, self.b * c.n_heads * self.t);
+        s.push(self.gpu.dispatch(dk, &[&self.d_attn_ctx, &lb.qkv, &lb.probs, &self.d_scores], &[self.b, c.n_heads, self.t, hd, 3 * d, 2 * d, d], dt));
+        s.push(self.gpu.step(ATTN_DV, &[&lb.probs, &self.d_attn_ctx, &self.d_qkv], &[self.b, c.n_heads, self.t, hd, 3 * d, 2 * d, d], self.b * c.n_heads * self.t * hd));
+        s.push(self.gpu.step(ATTN_DQ, &[&self.d_scores, &lb.qkv, &self.d_qkv], &[self.b, c.n_heads, self.t, hd, 3 * d, 0, d], self.b * c.n_heads * self.t * hd));
+        s.push(self.gpu.step(ATTN_DK, &[&self.d_scores, &lb.qkv, &self.d_qkv], &[self.b, c.n_heads, self.t, hd, 3 * d, 0, d], self.b * c.n_heads * self.t * hd));
+    }
+
+    /// Layer `l`'s backward from the packed `d_qkv` through the projection's bias and weight and the first norm, into
+    /// `dres[l]`.
+    fn layer_backward_from_qkv(&self, l: usize, s: &mut Vec<Step>) {
+        let c = &self.cfg;
+        let n = self.b * self.t;
+        let d = c.d_model;
+        let g = |name: &str| self.ps.g(name);
+        let p = |name: &str| format!("blocks.{l}.{name}");
+        let lb = &self.layers[l];
+        s.push(self.gpu.step(BIAS_GRAD, &[&self.d_qkv, g(&p("attn.qkv.bias"))], &[n, 3 * d], 3 * d));
+        let (bk, bt) = dw_kernel((3 * d) as usize, d as usize);
+        s.push(self.gpu.dispatch(bk, &[&self.d_qkv, &lb.ln1_out, g(&p("attn.qkv.weight"))], &[n, d, 3 * d], bt));
+        let (bk, bt) = dx_kernel(n as usize, d as usize);
+        s.push(self.gpu.dispatch(bk, &[&self.d_qkv, self.w(&p("attn.qkv.weight")), &self.d_branch], &[n, d, 3 * d, 0], bt));
+        let grad = LayerNormGrad { x: &self.res[l], gamma: self.w(&p("ln1.weight")), dy: &self.d_branch, dx: &self.d_tmp, mean: &self.ln_mean, inv: &self.ln_inv, dgamma: g(&p("ln1.weight")), dbeta: g(&p("ln1.bias")) };
+        self.ops.layernorm_bwd(s, ln_rows(d, n), &grad);
+        s.push(self.gpu.step(ADD2, &[&self.dxmid, &self.d_tmp, &self.dres[l]], &[n * d], n * d));
+    }
+
+    /// The token and positional embeddings' backward from `dres[0]`.
+    fn embed_backward_steps(&self, s: &mut Vec<Step>) {
+        let c = &self.cfg;
+        let (n, d) = (self.b * self.t, c.d_model);
+        s.push(self.gpu.step(POS_BWD, &[&self.dres[0], self.ps.g("pos.weight")], &[self.b, self.t, d], self.t * d));
+        s.push(self.gpu.step(EMB_BWD, &[&self.tokens, &self.dres[0], self.ps.g("tok.weight")], &[n, d, c.vocab], c.vocab * d));
     }
 
     pub fn zero_grads(&self) {
@@ -995,6 +1174,9 @@ impl Gpt {
     pub fn set_saved_policy(&mut self, policy: SavedPolicy) -> Result<(), String> {
         if !self.saved.narrows_to(policy) {
             return Err(format!("gpt2: a build keeping {:?} cannot go back to {policy:?}", self.saved));
+        }
+        if self.nestor.is_some() && policy != self.saved {
+            return Err("gpt2: nestor attention's backward reads every layer's kept activations; it does not recompute".into());
         }
         if policy == self.saved {
             return Ok(());
@@ -1094,6 +1276,9 @@ impl Gpt {
         if self.streamed.is_some() {
             return Err("gpt2: the layers already stream".into());
         }
+        if self.nestor.is_some() {
+            return Err("gpt2: nestor attention runs over a build holding every layer".into());
+        }
         let shard = self.shard.clone();
         let layer_of = |name: &str| model::streamed::blocks_layer(name).filter(|&l| shard.owns(l as usize));
         let stream = StreamedStore::convert(&self.gpu, &mut self.ps, cfg.clone(), &layer_of).map_err(|e| format!("gpt2: {e}"))?;
@@ -1110,6 +1295,7 @@ impl Gpt {
     pub fn logits_all(&self, tokens: &[u32]) -> Vec<f32> {
         let t_use = tokens.len() as u32;
         assert!(t_use <= self.t && self.b == 1, "decoder sized too small");
+        assert!(self.nestor.is_none(), "gpt2: logits_all attends densely, which a nestor attention build does not; read the training forward's logits");
         let ignore = vec![IGNORE; t_use as usize];
         self.set_batch(tokens, &ignore);
         self.submit_forward(&self.forward_steps(1, t_use));
@@ -1137,6 +1323,7 @@ impl Gpt {
             return;
         }
         assert!(self.streamed.is_none(), "gpt2: a layer-streamed build holds a window of its layers; save it and load the checkpoint to decode");
+        assert!(self.nestor.is_none(), "gpt2: the cached decode attends densely, which a nestor attention build does not");
         assert!(self.shard.is_whole(self.cfg.n_layers as usize), "step() requires a whole-model shard");
         let c = &self.cfg;
         let d = c.d_model as u64;

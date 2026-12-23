@@ -78,6 +78,21 @@ baseline's `generate` returns its text in one piece.
   (greedy argmax when `--temp <= 0`).
 - `--device cpu|gpu|gpuN` (or `BRAIN_DEVICE`) - backend selection, global.
 
+## Nestor attention (library)
+
+`Gpt::enable_nestor(NestorRouting { fine, coarse, keep_coarse, keep_fine })`
+replaces each layer's dense causal attention in the training forward and
+backward with nested conditional attention (`model::nestor`): every query
+keeps its own coarse group of `coarse` blocks of `fine` tokens, the
+`keep_coarse` earlier groups whose mean key scores highest and, inside each,
+the `keep_fine` best blocks. It runs on the host, so it is offered on the CPU
+device only and refused on any other by name, and needs a build that keeps
+every layer's activations (no `--activations recompute`, no streamed layers,
+no pipeline stage). `Gpt::nestor_cost()` reports the routing and attention
+dot products the latest forward and backward executed beside dense causal
+attention's count. The cached decode (`generate`) and `logits_all` attend
+densely and refuse a Nestor build.
+
 ## Hardware and limits
 
 Runs on the cpu and gpu backends. The output head is tied to the token

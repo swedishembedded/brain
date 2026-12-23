@@ -17,6 +17,7 @@ mod forward_pins;
 mod kv_decode;
 mod layer_streamed;
 mod logit_bound;
+mod nestor_attention;
 mod optimizer_state;
 mod recompute;
 mod shard_parity;

@@ -354,6 +354,20 @@ Done (WP-01, WP-10, run control):
   `sdk it from_scratch::a_pretraining_run_is_steered_through_its_control_handle`. Open: no served control action
   (an orchestrator steers an SDK run today; a served `pretrain` would need a control endpoint keyed by its run).
 
+PT-B26 Nestor in a family (done 2026-12-23): gpt2's trainer takes `Gpt::enable_nestor(gpt2::nestor::NestorRouting)`:
+each layer's forward submits the device steps up to its packed q|k|v, runs every `(sequence, head)` through
+`model::nestor::forward` on the host (`gpt2::nestor`), writes the context back and continues; the backward submits down
+to the context gradient, runs `model::nestor::backward` under the forward's selections, writes the packed `d_qkv` and
+continues (the layer graph was cut into `layer_attn_{in,core,out}` and `layer_backward_{to_ctx,from_qkv}` parts the
+dense path still runs in its one recorded pass, unchanged). `Gpt::nestor_cost` reports the routing, forward and
+backward attention dot products executed beside dense causal attention's count. Refused by name: any device but the
+CPU (host math), recompute and streamed builds, pipeline stages, and the dense cached decode and `logits_all` of a
+Nestor build. Tests: `gpt2` `it::nestor_attention` (a routing keeping every block trains three AdamW steps as the
+dense device kernels within the binary32 bound of the step's longest reduction; a sparse routing executes fewer dot
+products than dense, routing included, differentiates exactly what it attended and trains; refusals). Open: a WGSL
+kernel (so a GPU runs it and it can be tuned), the selection's index tensors on the device, Nestor in qwen3/ouro, and a
+CLI/served switch.
+
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
 
@@ -496,7 +510,7 @@ WP-10 accounting (B-037..B-041)
   schedule (`stages` runs GPipe through `PipelineModel` today; 1F1B is `PipelineModel::set_schedule`) and
   reporting `PipelineStepReport` per step; PipeTempo driven from the fit loop (its segments are a driver of
   their own) and with the run's optimizer rules instead of AdamW; stages on separate cards or processes.
-- PT-B26 (rest) Nestor in a family's attention (a device path and a model opting in).
+- PT-B26 (rest) Nestor's device path (a WGSL kernel) and the larger families opting in; gpt2 runs it on the host.
 - PT-B27 Milestone checkpoints (`checkpoint_at`) and the `tokenize_corpus` action of the served contract,
   each kept checkpoint resumable as a fork (a new run identity) distinct from an exact resume.
 
