@@ -58,6 +58,8 @@ pub fn spec() -> ActionSpec {
         .param(checkpoint_every_param())
         .param(allow_cpu_param())
         .param(exit_entropy_param(&brain::from_scratch::PRETRAIN_EXIT_ENTROPY.to_string()))
+        .param(ParamSpec::new("objectives", ParamType::Str, "JSON array of auxiliary objective terms trained beside the next-token loss, each {\"term\": T, \"weight\": w, \"from\"?: first update, \"until\"?: first update past it} with T one of \"z_loss\", \"label_smoothing\", {\"multi_token\": {\"offset\": k}}, {\"intermediate_head\": {\"layer\": l}}, {\"distill\": {\"temperature\"?, \"top_k\"?, \"tail\"?: \"bucket\" | \"renormalize\"}}, {\"hidden_align\": {\"layer\": l, \"teacher_layer\": m, \"loss\"?: \"mse\" | \"cosine\"}}; a term the architecture's trainer cannot run is refused by name"))
+        .param(ParamSpec::new("teacher", ParamType::Str, "the teacher a distill or hidden_align term reads, `<vendor>/<repo>` in the server's model store, of the base's architecture (required exactly when such a term is given)"))
         .input(BlobSpec::new("dataset", Media::Bytes, "the training corpus (JSONL)"))
         .input(BlobSpec::new("held_out", Media::Bytes, "the held-out corpus (JSONL)"))
         .output(BlobSpec::new("report", Media::Text, "the report (JSON) when the server has no artifact store to publish a checkpoint to"))
@@ -89,6 +91,8 @@ pub struct Params {
     pub checkpoint_every: Option<u32>,
     pub allow_cpu: bool,
     pub exit_entropy: Option<f32>,
+    pub objectives: Option<String>,
+    pub teacher: Option<String>,
 }
 
 /// A request that passed the spec and every check that needs no file and no device.
@@ -96,6 +100,7 @@ pub struct Params {
 pub struct Request {
     pub params: Params,
     pub data: DataRefs,
+    pub objectives: brain::ObjectiveSpec,
 }
 
 impl Request {
@@ -135,11 +140,20 @@ impl Request {
         }
         check_resume(ACTION, params.resume_key.as_deref(), params.checkpoint_every)?;
         check_attached(&data, inv)?;
-        Ok(Request { params, data })
+        let objectives = match &params.objectives {
+            Some(json) => brain::ObjectiveSpec::parse(json).map_err(|e| format!("{ACTION}: {e}"))?,
+            None => brain::ObjectiveSpec::default(),
+        };
+        match (objectives.needs_teacher(), params.teacher.is_some()) {
+            (true, false) => return Err(format!("{ACTION}: a distill or hidden_align objective term needs a teacher")),
+            (false, true) => return Err(format!("{ACTION}: a teacher was given but no objective term reads it")),
+            _ => {}
+        }
+        Ok(Request { params, data, objectives })
     }
 
     /// The SDK run over the staged corpora, every setting applied.
-    pub fn pretrain(&self, base_dir: &std::path::Path, staged: &job::Staged, out_dir: &std::path::Path) -> Result<brain::Pretrain, String> {
+    pub fn pretrain(&self, base_dir: &std::path::Path, teacher_dir: Option<&std::path::Path>, staged: &job::Staged, out_dir: &std::path::Path) -> Result<brain::Pretrain, String> {
         let p = &self.params;
         let mut run = brain::Pretrain::from_pretrained(utf8(base_dir)?)
             .placed(true)
@@ -151,7 +165,11 @@ impl Request {
             .grad_accum(p.grad_accum)
             .eval_every(p.eval_every)
             .eval_batches(p.eval_batches)
-            .strict_updates(p.strict_updates);
+            .strict_updates(p.strict_updates)
+            .objectives(self.objectives.clone());
+        if let Some(dir) = teacher_dir {
+            run = run.teacher(utf8(dir)?);
+        }
         if let Some(path) = &staged.held_out {
             run = run.held_out(path);
         }
@@ -213,12 +231,13 @@ pub fn run(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -
         None => None,
     };
     let base_dir = job::resolve_base(env.models_dir.as_deref(), &p.base)?;
+    let teacher_dir = p.teacher.as_deref().map(|t| job::resolve_base(env.models_dir.as_deref(), t)).transpose()?;
     let work = Workdir::create(env)?;
     progress(Progress::event(0, p.steps, json!({"type": "stage", "stage": "staging the corpora", "phase": crate::observe::STAGING})));
     let staged = job::stage(&request.data, &inv.blobs, env.store.as_ref(), &work)?;
     inv.cancel.check()?;
     let out_dir = work.path().join("run");
-    let mut run = request.pretrain(&base_dir, &staged, &out_dir)?;
+    let mut run = request.pretrain(&base_dir, teacher_dir.as_deref(), &staged, &out_dir)?;
     if let Some(r) = &resumable {
         run = run.seed(r.seed()).resume_state(r.state_path()).checkpoint_every(p.checkpoint_every.unwrap_or(crate::runs::DEFAULT_CHECKPOINT_EVERY));
     }
@@ -263,6 +282,8 @@ pub(crate) fn report(o: &brain::PretrainOutcome) -> serde_json::Value {
         "block": o.block,
         "lr": o.lr,
         "exit_entropy": o.exit_entropy,
+        "objectives": o.objectives,
+        "terms": o.terms,
         "corpus_revision": o.corpus_revision,
         "exposure": o.exposure.as_ref().map(|ledger| exposure(&ledger.totals)),
     })

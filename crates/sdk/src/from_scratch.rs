@@ -436,6 +436,8 @@ pub struct Pretrain {
     eval_batches: u32,
     strict_updates: bool,
     exit_entropy: Option<f32>,
+    objectives: crate::ObjectiveSpec,
+    teacher: Option<String>,
     seed: Option<u64>,
     out_dir: Option<PathBuf>,
     device: Device,
@@ -479,6 +481,10 @@ pub struct PretrainOutcome {
     /// What the run showed the model, per domain and per document ([`model::exposure`]); `None` for a run that took
     /// no step.
     pub exposure: Option<model::exposure::ExposureLedger>,
+    /// The auxiliary objective terms the run trained with, as given ([`Pretrain::objectives`]).
+    pub objectives: crate::ObjectiveSpec,
+    /// Each term's report for the last step this call took; empty without terms or steps.
+    pub terms: Vec<crate::TermReport>,
 }
 
 impl Pretrain {
@@ -504,6 +510,8 @@ impl Pretrain {
             eval_batches: 8,
             strict_updates: false,
             exit_entropy: None,
+            objectives: crate::ObjectiveSpec::default(),
+            teacher: None,
             seed: None,
             out_dir: None,
             device: Device::default(),
@@ -609,6 +617,21 @@ impl Pretrain {
         self.strict_updates = strict;
         self
     }
+    /// Auxiliary objective terms trained beside the next-token loss (`model::objectives`: z-loss, label smoothing,
+    /// multi-token prediction, an intermediate-layer head, full or top-K distillation, hidden-state alignment), each
+    /// weighted and active over an interval of updates; a term the architecture's trainer cannot run is refused by
+    /// name before training. The step loss and held-out loss stay the next-token loss; each term reports its own
+    /// loss, weight and contribution on every step ([`crate::FineTuneProgress::terms`]). Default: none.
+    pub fn objectives(mut self, spec: crate::ObjectiveSpec) -> Self {
+        self.objectives = spec;
+        self
+    }
+    /// The teacher a `distill` or `hidden_align` term reads: a checkpoint of the base's architecture (a file,
+    /// directory or `vendor/repo` in the model store; for `distill`, with the base's vocabulary).
+    pub fn teacher(mut self, base: impl Into<String>) -> Self {
+        self.teacher = Some(base.into());
+        self
+    }
     /// The seed of the window draws (default a random draw, or the one a resumed state was saved with).
     pub fn seed(mut self, seed: u64) -> Self {
         self.seed = Some(seed);
@@ -699,6 +722,17 @@ impl Pretrain {
         };
         plan_before_load(&open, self.block, &set)?;
         let seed = resolve_seed(self.seed, self.resume_state.as_deref())?;
+        let teacher = match (&self.teacher, self.objectives.needs_teacher()) {
+            (Some(named), true) => {
+                let (weights, dir, _) = loader::model_dir::resolve_base(named, store_root.as_deref()).map_err(Error::ModelNotFound)?;
+                let path = (chat.checkpoint_path)(&weights, &dir);
+                let digest = base_digest(&path)?;
+                Some((path, digest))
+            }
+            (None, true) => return Err(Error::InvalidRequest("Pretrain: a distill or hidden_align objective term needs a teacher; call .teacher(base)".to_string())),
+            (Some(_), false) => return Err(Error::InvalidRequest("Pretrain: a teacher was given but no objective term reads it".to_string())),
+            (None, false) => None,
+        };
         let exit_entropy = crate::full_finetune::exit_entropy_for(&chat, self.exit_entropy, PRETRAIN_EXIT_ENTROPY)?;
         let requested = model::FitOpts {
             batch_size: self.batch,
@@ -714,6 +748,8 @@ impl Pretrain {
             // The initial loss is the first step's: a pretraining step is long, and five probe forwards cost a
             // third of one.
             initial_probe_batches: 0,
+            objectives: self.objectives.clone(),
+            teacher: teacher.as_ref().map(|(path, _)| path.clone()),
             ..fit_opts(self.steps, self.block, self.lr, seed)
         };
         let opts = model::training_plan::ValidatedTrainingPlan::build(requested, &[]).map_err(|e| Error::InvalidRequest(format!("Pretrain: {e}")))?.into_opts();
@@ -732,9 +768,21 @@ impl Pretrain {
         if exit_entropy > 0.0 {
             identity["exit_entropy"] = serde_json::json!(exit_entropy);
         }
+        // The same for the auxiliary terms and the teacher they read: absent without terms.
+        if !self.objectives.terms.is_empty() {
+            identity["objectives"] = serde_json::json!(self.objectives);
+        }
+        if let Some((_, digest)) = &teacher {
+            identity["teacher"] = serde_json::json!(digest);
+        }
         let precision = model::TrainPrecision::default();
         let run = FullRun { chat: &chat, open: &open, tokenizer_dir: &model_dir, prepared_dir: &prepared, out_dir, opts: &opts, set: &set, precision: &precision, resume_state: self.resume_state.as_deref(), checkpoint_every: self.checkpoint_every, identity, parallel: None, policy_gradient: None, stream: None };
-        let trained = run.train_and_export(cancel, &mut on_progress, None)?;
+        let mut terms = Vec::new();
+        let mut on_step = |p: &FineTuneProgress| {
+            terms.clone_from(&p.terms);
+            on_progress(p);
+        };
+        let trained = run.train_and_export(cancel, &mut on_step, None)?;
         Ok(PretrainOutcome {
             status: trained.status,
             checkpoint: trained.checkpoint,
@@ -759,6 +807,8 @@ impl Pretrain {
             block: self.block,
             lr: self.lr,
             exit_entropy,
+            objectives: self.objectives.clone(),
+            terms,
         })
     }
 }

@@ -1735,12 +1735,15 @@ pub struct FineTuneProgress {
     /// Where the training loop's wall time has gone so far (optimizer steps, evaluation, checkpoints, waiting for
     /// records), cumulative from the loop's start.
     pub time: crate::LoopTime,
+    /// Each auxiliary objective term's loss, weight, contribution, valid tokens and interval for this step
+    /// ([`crate::Pretrain::objectives`]); empty without terms.
+    pub terms: Vec<crate::TermReport>,
 }
 
 impl FineTuneProgress {
     /// The progress of the optimiser step `s` just completed.
     pub(crate) fn of(s: &model::StepReport) -> FineTuneProgress {
-        FineTuneProgress { step: s.step, steps: s.steps, loss: s.loss, lr: s.lr, grad_norm: s.grad_norm, eval_loss: s.eval_loss, metrics: s.metrics.iter().map(|(name, value)| (name.to_string(), *value)).collect(), work: s.work, time: s.time }
+        FineTuneProgress { step: s.step, steps: s.steps, loss: s.loss, lr: s.lr, grad_norm: s.grad_norm, eval_loss: s.eval_loss, metrics: s.metrics.iter().map(|(name, value)| (name.to_string(), *value)).collect(), work: s.work, time: s.time, terms: s.terms.clone() }
     }
 }
 

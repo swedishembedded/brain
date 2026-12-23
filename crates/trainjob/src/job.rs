@@ -700,6 +700,9 @@ pub fn step_frame(progress: &brain::FineTuneProgress, seconds: f64) -> Value {
     if !pg.is_empty() {
         frame["pg"] = Value::Object(pg);
     }
+    if !progress.terms.is_empty() {
+        frame["terms"] = json!(progress.terms);
+    }
     frame
 }
 

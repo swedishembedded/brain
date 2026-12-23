@@ -253,3 +253,48 @@ fn the_exit_entropy_weight_defaults_to_the_recipe_where_there_are_exit_gates() {
         assert_eq!(tuned.exit_entropy, if gated { brain::FINE_TUNE_EXIT_ENTROPY } else { 0.0 }, "{arch}");
     }
 }
+
+/// Pretraining takes auxiliary objective terms (PT-B14): on qwen3 every term reports its weight, unweighted loss,
+/// contribution, valid tokens and interval on every step and in the outcome, a term past its interval reports
+/// inactive, distillation reads a teacher of the same architecture; a family whose trainer runs no terms (ouro) is
+/// refused through the capability interface, naming the capability, and a teacher term without a teacher is refused
+/// before anything loads.
+#[brain_testutil::test]
+fn pretraining_trains_auxiliary_objective_terms_and_reports_each() {
+    let dir = TempDir::new("objectives");
+    write_corpus(&dir.join("corpus.jsonl"), 200, 0);
+    let student = init("qwen3", &dir.join("corpus.jsonl"), &dir.join("student"), 7).unwrap();
+    let teacher = init("qwen3", &dir.join("corpus.jsonl"), &dir.join("teacher"), 8).unwrap();
+    let spec = brain::ObjectiveSpec::parse(
+        r#"[{"term": "z_loss", "weight": 1e-3}, {"term": {"multi_token": {"offset": 2}}, "weight": 0.3, "until": 3},
+            {"term": {"intermediate_head": {"layer": 1}}, "weight": 0.2}, {"term": {"distill": {"temperature": 2.0, "top_k": 8}}, "weight": 0.5}]"#,
+    )
+    .unwrap();
+    let run = |base: &Path, out: &str| Pretrain::from_pretrained(base.to_str().unwrap()).corpus(dir.join("corpus.jsonl")).steps(3).batch(2).block(32).seed(3).device(crate::chat_fixture::cpu()).out_dir(dir.join(out));
+    let mut frames = Vec::new();
+    let done = run(&student.checkpoint, "with-terms").objectives(spec.clone()).teacher(teacher.checkpoint.to_str().unwrap()).run_with(&Default::default(), |p| frames.push(p.terms.clone())).unwrap();
+    assert_eq!(done.status, FineTuneStatus::Completed);
+    assert_eq!(frames.len(), 3);
+    let names: Vec<&str> = done.terms.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["z_loss", "multi_token@2", "intermediate_head@1", "distill"]);
+    for (step, terms) in frames.iter().enumerate() {
+        for t in terms {
+            let active = !(t.name == "multi_token@2" && step + 1 >= 3);
+            assert_eq!(t.active, active, "step {}: {t:?}", step + 1);
+            if active {
+                assert!(t.tokens > 0 && t.loss.is_finite() && t.loss > 0.0 && (t.contribution - t.weight * t.loss).abs() < 1e-9, "step {}: {t:?}", step + 1);
+            } else {
+                assert_eq!((t.tokens, t.contribution), (0, 0.0), "step {}: {t:?}", step + 1);
+            }
+        }
+    }
+    assert_eq!(done.objectives, spec);
+
+    let distill = brain::ObjectiveSpec::parse(r#"[{"term": {"distill": {}}, "weight": 1}]"#).unwrap();
+    let e = run(&student.checkpoint, "no-teacher").objectives(distill).run().unwrap_err().to_string();
+    assert!(e.contains("needs a teacher"), "{e}");
+    let ouro = init("ouro", &dir.join("corpus.jsonl"), &dir.join("ouro"), 7).unwrap();
+    let z = brain::ObjectiveSpec::parse(r#"[{"term": "z_loss", "weight": 1e-3}]"#).unwrap();
+    let e = run(&ouro.checkpoint, "ouro").objectives(z).run().unwrap_err().to_string();
+    assert!(e.contains("does not provide auxiliary objective terms"), "{e}");
+}

@@ -171,14 +171,41 @@ SRC, "held_out"?: SRC}` (the blobs are `dataset` and `held_out`); params `steps`
 default 8), `block` (tokens per row, default 256, at most the model's positions), `grad_accum`, `lr` (default
 1e-3), `min_lr` (default a tenth of `lr`), `warmup` (default a twentieth of the run), `weight_decay` (default 0.1),
 `grad_clip` (default 1), `eval_every` (needs `held_out`), `eval_batches` (default 8), `separator` (default
-`<|endoftext|>`), `strict_updates`, `seed`, `arch`, `install_as`, `resume_key`, `checkpoint_every`, `exit_entropy`.
-For an architecture whose depth is chosen by exit gates (Ouro), `exit_entropy` is the weight `beta` of the
+`<|endoftext|>`), `strict_updates`, `seed`, `arch`, `install_as`, `resume_key`, `checkpoint_every`, `exit_entropy`,
+`objectives`, `teacher`. For an architecture whose depth is chosen by exit gates (Ouro), `exit_entropy` is the weight `beta` of the
 entropy-regularised objective of arXiv:2510.25741: the exit-weighted loss minus `beta` times the entropy of each
 supervised position's exit distribution, which keeps training from collapsing the exit mass onto one pass. It
 defaults to that recipe's weights, 0.1 for `pretrain` and 0.05 for `full_train`; 0 turns it off; any other weight
-is refused for an architecture without exit gates. The report carries the weight used. The step frame of
-an evaluating step carries `eval_loss`; the report adds `evaluations` (`[{step, train_loss, eval_loss}]`),
-`documents`, `tokens`, `held_out_documents`, `held_out_tokens`, `separator` and `separator_id`.
+is refused for an architecture without exit gates. The report carries the weight used.
+
+`objectives` adds auxiliary terms to the next-token loss: a JSON array of `{"term": T, "weight": w, "from"?: u,
+"until"?: u}`, each active from optimizer update `from` (default 1) up to but not including `until` (default: the
+whole run). The terms:
+
+| `term` | loss at each valid position |
+|---|---|
+| `"z_loss"` | `lse(z)^2` of the final logits `z` |
+| `"label_smoothing"` | the uniform-target cross-entropy less the label's: weight `e` turns the loss into the `e`-smoothed cross-entropy (`e` below 1) |
+| `{"multi_token": {"offset": k}}` | cross-entropy of the token `k` positions ahead (`k` at least 2) from an auxiliary `d x d` head before the LM head |
+| `{"intermediate_head": {"layer": l}}` | cross-entropy of the next token from the residual stream entering layer `l`, RMS-normalized, through an auxiliary head and the LM head |
+| `{"distill": {"temperature"?: t, "top_k"?: k, "tail"?: "bucket" \| "renormalize"}}` | `t^2 KL(teacher || student)` over the full distribution, or over the teacher's top `k` tokens with the rest one more category (`bucket`, the default) or dropped and both renormalized (`renormalize`) |
+| `{"hidden_align": {"layer": l, "teacher_layer": m, "loss"?: "mse" \| "cosine"}}` | MSE or `1 - cos` between a learned projection of the residual stream entering layer `l` and the teacher's entering its layer `m` |
+
+A valid position is a supervised one (for `multi_token`, one whose token `k` ahead is in the row). Each term
+averages over its valid positions. The auxiliary heads train with the run's optimizer settings (their gradient
+clipped on its own norm), are dropped when their term's interval ends and are never written to the checkpoint, so a run with one cannot resume yet (refused).
+`distill` and `hidden_align` read `teacher`, a `<vendor>/<repo>` of the base's architecture (with the base's
+vocabulary for `distill`), required exactly when such a term is given. A term the architecture's trainer cannot run
+(today the qwen3 family runs them all), a weight that is not positive, an empty interval or a layer, offset,
+temperature or top-K out of range is refused by name before training. `loss` and `eval_loss` stay the next-token
+loss; each step frame adds `terms`, one `{name, weight, loss, contribution, tokens, active, from, until}` per term
+(`loss` unweighted, `contribution` its weighted part of the objective), and the report adds `objectives` (as given)
+and `terms` (the last step's). The terms run on the host over the logits they form there, which costs
+`rows x vocab x width` per step and term that reads logits: a reference for small models, not yet a large-vocabulary
+path.
+
+The step frame of an evaluating step carries `eval_loss`; the report adds `evaluations` (`[{step, train_loss,
+eval_loss}]`), `documents`, `tokens`, `held_out_documents`, `held_out_tokens`, `separator` and `separator_id`.
 
 ## Speech fine-tuning
 

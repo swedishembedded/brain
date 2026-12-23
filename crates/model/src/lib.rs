@@ -94,6 +94,7 @@ pub mod lsa;
 pub mod kl;
 pub mod lossw;
 pub mod lowprec;
+pub mod objectives;
 pub mod lut4;
 pub mod gated_residual;
 pub mod glu;
@@ -188,7 +189,12 @@ impl DeviceGrads {
 
 pub use trainprec::{apply_train_precision, OptimizerParts, OptimizerState, ResidentRequest, StateSupport, TrainPrecision, TrainPrecisionSupport};
 pub use score::{example_rows, score_base, score_dataset, score_tuned, supervised_positions, ScoredSet};
-pub use train::{cosine_lr, generate, FitOpts, LrSchedule, NativeSparse, IGNORE};
+pub use train::{cosine_lr, generate, FitOpts, LrSchedule, NativeSparse};
+
+/// Cross-entropy ignore index (masked target positions). The data loader emits
+/// `-1` as `i32`; reinterpreted as `u32` that is exactly this value. Mirrors
+/// `gpt2::model::IGNORE` so the masked-CE path is identical across models.
+pub const IGNORE: u32 = 0xFFFF_FFFF;
 pub use train::{build_or_warm_start, StartKind, causal_lm, causal_lm_examples, causal_lm_mixture, causal_lm_packed, fit, fit_controlled, fit_controlled_sharded, fit_controlled_sync, fit_distributed, fit_from, fit_with, load_dataset, load_dataset_with_images, load_dataset_with_itos, load_rollout_dataset, Publication, Published, AdapterSnapshots, CheckpointIdentity, FitControl, FitReport, GradSync, LoopTime, StepReport, StepWork};
 
 /// What a batch looks like for a given model. Decoder-LM and seq2seq differ in
@@ -571,6 +577,27 @@ pub trait Model {
     /// update draws afresh and a resumed run draws what the uninterrupted one did. Called by the fit loop before each
     /// step's micro-steps; the default has nothing keyed on the update.
     fn begin_update(&mut self, _t: u32) {}
+
+    /// Which auxiliary objective terms ([`objectives`]) this model's trainer runs. The default runs none, and the fit
+    /// loop refuses a run that asks for one with [`training::Capability::ObjectiveTerms`].
+    fn objective_support(&self) -> objectives::ObjectiveSupport {
+        objectives::ObjectiveSupport::default()
+    }
+
+    /// Train `spec`'s auxiliary terms beside the next-token loss, from the first step on (`teacher`: the checkpoint,
+    /// of this model's family, a `distill` or `hidden_align` term reads). The model checks the spec against its shape
+    /// and its [`Model::objective_support`] ([`objectives::ObjectiveSpec::check`]), refusing by name. Called by the
+    /// fit loop before the first step. [`Model::forward`] keeps returning the next-token loss, so a run's training and
+    /// held-out losses stay comparable; its backward differentiates that loss plus every active term's weighted loss,
+    /// each reported on its own ([`Model::objective_reports`]).
+    fn set_objectives(&mut self, _spec: &objectives::ObjectiveSpec, _teacher: Option<&std::path::Path>) -> Result<(), String> {
+        Err("this model's trainer runs no auxiliary objective terms".into())
+    }
+
+    /// The auxiliary terms' reports for the latest optimizer step ([`objectives::TermReport`]); empty without terms.
+    fn objective_reports(&self) -> Vec<objectives::TermReport> {
+        Vec::new()
+    }
 
     /// Keep what `policy` names of the forward for the backward ([`saved::SavedPolicy`]): every layer's intermediates,
     /// or the residual between layers with each layer replayed before its backward. Called before the first forward

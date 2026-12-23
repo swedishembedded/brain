@@ -50,6 +50,8 @@ pub enum Capability {
     /// A trainer whose LM head takes extra targets per position beside the label in one backward
     /// ([`TokenObjectives::enable_sparse_targets`], [`crate::head_ce::SparseTargets`]).
     SparseTargets,
+    /// Auxiliary objective terms beside the next-token loss ([`crate::objectives`], [`crate::Model::set_objectives`]).
+    ObjectiveTerms,
     /// A frozen copy of the policy a run started from, to measure a reference under while the weights the run trains
     /// move: an adapter provides it by switching itself off, a run that trains the base's own weights has none.
     FrozenReference,
@@ -67,6 +69,7 @@ impl Capability {
             Capability::RoutingReplay => "routing replay in its MoE routers",
             Capability::SparseTargets => "extra targets per position in its LM-head loss",
             Capability::FrozenReference => "a frozen reference policy beside weights trained in full",
+            Capability::ObjectiveTerms => "auxiliary objective terms (z-loss, label smoothing, multi-token, intermediate heads, distillation, hidden-state alignment)",
         }
     }
 }

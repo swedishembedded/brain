@@ -87,6 +87,7 @@ brain-model	looped	1
 brain-model	lossw	1
 brain-model	lowprec	2
 brain-model	lut4	1
+brain-model	objectives	1
 brain-model	mhc	1
 brain-model	moe_i8	1
 brain-model	moe_kq	1

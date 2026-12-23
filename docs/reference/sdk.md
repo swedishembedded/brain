@@ -518,6 +518,17 @@ let outcome = brain::ChatFullFineTune::from_pretrained("/models/qwen3-0.6b")
     .run()?;
 ```
 
+### Pretraining objectives
+
+`brain::Pretrain` (the `study` feature) takes auxiliary objective terms beside the next-token loss:
+`.objectives(brain::ObjectiveSpec::parse(json)?)` with the JSON array the served `pretrain` action's `objectives`
+takes (z-loss, label smoothing, multi-token prediction, an intermediate-layer head, full or top-K distillation and
+hidden-state alignment, each with a weight and an interval of updates; see
+[served training](../guides/training/served-training.md)), and `.teacher(base)` for the distillation and alignment
+terms. A term the architecture's trainer cannot run is refused by name before training (today qwen3 runs them all).
+The step loss stays the next-token loss; `FineTuneProgress::terms` and `PretrainOutcome::terms` carry each term's
+`TermReport` (`name`, `weight`, unweighted `loss`, `contribution`, valid `tokens`, `active`, `from`, `until`).
+
 ### Exporting a checkpoint as a quantized GGUF
 
 `brain::GgufExport` (the `study` feature) writes a checkpoint (a directory of

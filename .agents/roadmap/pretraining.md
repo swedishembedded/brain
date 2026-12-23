@@ -62,6 +62,28 @@ sequences, a partial last chunk and gate/state boundaries (`model/tests/it/gdn_c
 centred contractions, scalar-gate Gram elimination and `beta * dbeta = <P, R>`; the fused tensor-core backward
 implements the reference algebra only, and `gdn_mixer` still calls the reference.
 
+PT-B14 composable objectives (done 2026-12-22): `model::objectives` (spec, checks, scheduling, reports, the
+auxiliary heads and their AdamW) over `model::hostmath::objective` (per-position f64 loss and gradient of every term:
+z-loss, label smoothing as `U - CE`, full KL at temperature, top-K KL with the tail as a bucket or renormalized,
+gainless RMS norm, MSE/cosine alignment). Terms are weighted, active over `[from, until)` updates (`Model::
+begin_update`), each reporting unweighted loss, weight, contribution, valid tokens and interval (`StepReport::terms`,
+`FineTuneProgress::terms`, `PretrainOutcome::terms`, the served frames and report). Multi-token, intermediate-head
+and alignment terms own `[d, d]` (or `[d_t, d_s]`) heads, identity-initialised, stepped with the run's AdamW after
+the model's (clipped on their own norm), dropped at `until`, never checkpointed; a resume of a run with heads is
+refused. A trainer opts in through `Model::{objective_support, set_objectives, objective_reports}` (capability
+`ObjectiveTerms`; a family without is refused by name before training): qwen3 reads its final hidden states, LM head
+and residual stream and adds the terms' gradients through `enable_hidden_grad`/`enable_residual_grad` and its head's
+gradient after the backward; a distill/hidden_align teacher is a forward-only qwen3 on the same device.
+`Model::forward` keeps returning the next-token loss. Exposed as `Pretrain::{objectives, teacher}` and the served
+`pretrain` params `objectives`/`teacher`. Tests: `gradcheck/tests/it/objectives_fd.rs` (the TOTAL objective, every
+term at once, on an f64 two-layer causal oracle against f64 central differences to 1e-6 relative, for each
+distillation form, plus the tiny-qwen3 directional check through the seams at the whole-objective tolerance),
+`model::objectives`/`hostmath::objective` unit tests (spec refusals, intervals, each term's gradient by FD),
+`sdk/tests/it/from_scratch.rs::pretraining_trains_auxiliary_objective_terms_and_reports_each` (qwen3 trains every
+term and reports it, ouro refused through the capability). Open: the terms run on the host over logits formed there
+(`rows x vocab x d` per logit term per step): a device path for real vocabularies; heads in the resume state; ouro
+and other families opting in; a cached top-K teacher instead of a live teacher forward.
+
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
 
@@ -152,9 +174,6 @@ WP-05 optimizers and schedules (B-007..B-011, B-010)
   update/weight ratio, finite counts, orthogonalization residual, effective rank; their cost in `work`.
 
 WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
-- PT-B14 Composable objectives: weighted terms each reporting unweighted loss, weight, contribution and
-  token count; z-loss, label smoothing, multi-token prediction, intermediate-layer prediction,
-  full-distribution and top-K distillation, hidden-state alignment; gradcheck of the total.
 - PT-B15 Per-document loss and gradient utility: per-example loss from `batch_token_logprobs`; gradient
   inner products against a target gradient through a bounded sketch (no model-sized gradient per
   document), checked against exact per-example gradients on a tiny model.

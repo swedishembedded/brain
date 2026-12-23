@@ -203,6 +203,8 @@ pub use model::NativeSparse;
 /// What one optimizer step of a run measured: its phases' seconds and its
 /// token accounting (see [`ChatFineTuneOutcome::step_work`] and [`FineTuneProgress::work`]).
 pub use model::StepWork;
+/// Auxiliary objective terms of a training run ([`Pretrain::objectives`]) and what each reported.
+pub use model::objectives::{ObjectiveSpec, TermReport};
 #[cfg(feature = "study")]
 /// Where a training loop's wall time has gone so far: optimizer steps, evaluation, checkpoints, waiting for records
 /// ([`FineTuneProgress::time`]).

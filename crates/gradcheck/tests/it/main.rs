@@ -35,6 +35,7 @@ mod mix_fd;
 mod modernbert_adamw;
 mod modernbert_fd;
 mod mse_fd;
+mod objectives_fd;
 mod ouro_fd;
 mod prelu_kernels;
 mod projected_grad_fd;

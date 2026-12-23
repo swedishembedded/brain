@@ -24,10 +24,7 @@ use crate::exposure::ExposureTracker;
 /// The order `examples` are trained in during `epoch` ([`data::batch_source::epoch_order`]).
 pub use data::batch_source::epoch_order;
 
-/// Cross-entropy ignore index (masked target positions). The data loader emits
-/// `-1` as `i32`; reinterpreted as `u32` that is exactly this value. Mirrors
-/// `gpt2::model::IGNORE` so the masked-CE path is identical across models.
-pub const IGNORE: u32 = 0xFFFF_FFFF;
+pub use crate::IGNORE;
 
 /// Native sparse attention training (N-LSA) for a run: each query of a global-attention layer reads only its selection
 /// of `cfg` (window, sinks and the clusters the index finds), exactly as dense attention restricted to those keys.
@@ -144,6 +141,13 @@ pub struct FitOpts {
     /// ([`crate::Model::set_exit_entropy`]); `0` (the default) is the plain objective, and any other weight is refused
     /// by a model without gates. Part of a run's arithmetic.
     pub exit_entropy: f32,
+    /// Auxiliary objective terms beside the next-token loss ([`crate::objectives`], [`crate::Model::set_objectives`]):
+    /// empty (the default) trains the plain objective, a model whose trainer cannot run a term refuses it by name.
+    /// Part of a run's arithmetic.
+    pub objectives: crate::objectives::ObjectiveSpec,
+    /// The checkpoint a `distill` or `hidden_align` term reads its teacher from (of the model's family); `None`
+    /// without such a term. Part of a run's identity through the caller's digest of it.
+    pub teacher: Option<std::path::PathBuf>,
     /// The weight `beta` of the KL-to-champion term on the dataset's rehearsal tokens (`<split>.champion.bin`,
     /// [`crate::kl`]); [`crate::kl::DEFAULT_CHAMPION_BETA`] by default. A value that is not a finite number of at least
     /// 0 is refused when the dataset is loaded. Part of a run's arithmetic when the dataset rehearses; inert otherwise.
@@ -255,6 +259,8 @@ impl Default for FitOpts {
             parameter_group: None,
             initial_probe_batches: 5,
             exit_entropy: 0.0,
+            objectives: crate::objectives::ObjectiveSpec::default(),
+            teacher: None,
             champion_beta: crate::kl::DEFAULT_CHAMPION_BETA,
         }
     }
@@ -1882,6 +1888,9 @@ pub struct StepReport {
     /// What the run has shown the model so far, cumulated over its steps ([`crate::exposure`]); `None` for an
     /// objective that keeps no ledger ([`Objective::exposure`]).
     pub exposure: Option<crate::exposure::Exposure>,
+    /// Each auxiliary objective term's loss, weight, contribution, valid tokens and interval for this step
+    /// ([`FitOpts::objectives`]); empty without terms.
+    pub terms: Vec<crate::objectives::TermReport>,
 }
 
 /// What a caller controls about a [`fit_controlled`] run beyond [`FitOpts`].
@@ -2080,6 +2089,10 @@ fn schedule_fingerprint(opts: &FitOpts) -> serde_json::Value {
     // either direction is refused.
     if opts.adam != crate::Adam::default() {
         fingerprint["adam_bits"] = serde_json::json!([opts.adam.beta1.to_bits(), opts.adam.beta2.to_bits(), opts.adam.eps.to_bits()]);
+    }
+    // Auxiliary objective terms change the gradient: absent when there are none, so a plain run's state is unchanged.
+    if !opts.objectives.terms.is_empty() {
+        fingerprint["objectives"] = serde_json::json!(opts.objectives);
     }
     if opts.gemm_precision != gpu_core::provider::library::GemmPrecision::default() {
         fingerprint["gemm_precision"] = serde_json::Value::String(format!("{:?}", opts.gemm_precision));
@@ -2568,6 +2581,12 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
     let precision = if zero.is_some() { crate::TrainPrecision { host_moments: false, ..opts.precision.clone() } } else { opts.precision.clone() };
     crate::trainprec::apply_train_precision(&mut model, &precision, std::any::type_name::<M>()).map_err(std::io::Error::other)?;
     model.set_exit_entropy(opts.exit_entropy).map_err(|why| std::io::Error::other(format!("{}: {why}", std::any::type_name::<M>())))?;
+    if !opts.objectives.terms.is_empty() {
+        if model.objective_support() == crate::objectives::ObjectiveSupport::default() {
+            return Err(crate::training::Unsupported::of::<M>(crate::training::Capability::ObjectiveTerms).into());
+        }
+        model.set_objectives(&opts.objectives, opts.teacher.as_deref()).map_err(|why| std::io::Error::other(format!("{}: {why}", std::any::type_name::<M>())))?;
+    }
     if let Some(sparse) = opts.native_sparse {
         model.enable_native_sparse_attention(sparse).map_err(|why| std::io::Error::other(format!("{}: {why}", std::any::type_name::<M>())))?;
     }
@@ -2612,6 +2631,10 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         let sharded = zero.as_mut().zip(grad_sync.as_ref().map(|sync| sync.collective));
         let saved = load_train_state(&model, state, opts, &identity, sharded)?;
         let step = saved.step;
+        // An auxiliary term's head lives outside the model and its saved state: resuming would restart it.
+        if step > 0 && opts.objectives.has_heads() {
+            return Err(std::io::Error::other(format!("{}: a run with auxiliary objective heads (multi_token, intermediate_head, hidden_align) cannot resume yet: their weights are not part of the saved state", state.display())));
+        }
         eprintln!("resuming at step {step} from {}", state.display());
         // The objective's stream position comes back before `begin`, which positions the loop's own shuffle.
         match (saved.cursor.as_ref(), obj.cursor().is_some()) {
@@ -2979,7 +3002,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         let keep_going = match control.on_step.as_mut() {
             Some(on_step) => {
                 time.elapsed_secs = loop_clock.elapsed().as_secs_f64();
-                on_step(&StepReport { step: completed, steps: opts.steps, loss, lr, grad_norm, eval_loss: step_eval, work, metrics: obj.metrics(), time, exposure: obj.exposure() })
+                on_step(&StepReport { step: completed, steps: opts.steps, loss, lr, grad_norm, eval_loss: step_eval, work, metrics: obj.metrics(), time, exposure: obj.exposure(), terms: model.objective_reports() })
             }
             None => true,
         };

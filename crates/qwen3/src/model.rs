@@ -869,6 +869,8 @@ pub struct Qwen {
     residual_grads: Vec<(usize, DeviceBuffer)>,
     /// The per-layer linears' emulated low-precision GEMM numerics (`Qwen::set_emulated_gemm`); `None` runs f32.
     emulated: Option<EmulatedGemm>,
+    /// Auxiliary objective terms beside the next-token loss (`Qwen::set_objectives_with`); `None` trains that loss.
+    objectives: Option<std::cell::RefCell<objectives::ObjectiveRun>>,
     /// `[1]`: `1/count` for the current batch, the CE gradient's scale.
     inv_count: DeviceBuffer,
     /// Rows of logits the head holds at once (`model::head_ce::rows_for_budget`).
@@ -966,6 +968,7 @@ struct Tape {
 }
 
 mod edit_seams;
+mod objectives;
 
 /// The rows copied over the residual stream at one boundary: another model's hidden states after the embedding
 /// ([`Qwen::enable_row_injection`]), or an edit's candidate representations at any boundary
@@ -1913,6 +1916,7 @@ impl Qwen {
             hidden_grad: None,
             residual_grads: Vec::new(),
             emulated: None,
+            objectives: None,
             inv_count: bwd(1),
             head_rows: head_rows as u32,
             flash,
@@ -5366,6 +5370,7 @@ impl model::Model for Qwen {
         match batch {
             model::Batch::Lm { tokens, targets } => {
                 Qwen::set_batch(self, tokens, targets);
+                self.objective_batch(tokens, targets);
                 // An `enable_weighted_loss()`-enabled instance always routes
                 // `backward` through `scale_row` (see that method's doc
                 // comment) - an ordinary `Batch::Lm` on such an instance must
@@ -5379,6 +5384,7 @@ impl model::Model for Qwen {
             model::Batch::LmWeighted { tokens, targets, weights } => {
                 assert!(self.weighted_ce.is_some(), "qwen3::Qwen: Batch::LmWeighted requires enable_weighted_loss() to have been called first");
                 Qwen::set_batch(self, tokens, targets);
+                self.objective_batch(tokens, targets);
                 self.write_weights(weights);
             }
             _ => panic!("qwen3::Qwen only supports Batch::Lm / Batch::LmWeighted"),
@@ -5397,19 +5403,33 @@ impl model::Model for Qwen {
         Some(self)
     }
     fn forward(&self) -> f32 {
-        Qwen::forward(self)
+        let loss = Qwen::forward(self);
+        self.objective_forward();
+        loss
     }
     fn computed_tokens(&self) -> Option<u64> {
         Some(u64::from(self.batch_run()) * u64::from(self.run_len()))
     }
     fn backward(&self) {
-        Qwen::backward(self)
+        Qwen::backward(self);
+        self.objective_backward();
     }
     fn zero_grads(&self) {
-        Qwen::zero_grads(self)
+        Qwen::zero_grads(self);
+        self.objective_zero_grads();
     }
     fn adamw_step(&self, t: u32, lr: f32, wd: f32, adam: model::Adam, clip: Option<f32>, extra_scale: f32) {
-        Qwen::adamw_step(self, t, lr, wd, adam, clip, extra_scale)
+        Qwen::adamw_step(self, t, lr, wd, adam, clip, extra_scale);
+        self.objective_adamw_step(t, lr, wd, adam, clip, extra_scale);
+    }
+    fn objective_support(&self) -> model::objectives::ObjectiveSupport {
+        self.objective_support_of()
+    }
+    fn set_objectives(&mut self, spec: &model::objectives::ObjectiveSpec, teacher: Option<&std::path::Path>) -> Result<(), String> {
+        self.set_objectives_from(spec, teacher)
+    }
+    fn objective_reports(&self) -> Vec<model::objectives::TermReport> {
+        self.objective_reports_of()
     }
     fn poll_wait(&self) {
         Qwen::poll_wait(self)
@@ -5445,6 +5465,7 @@ impl model::Model for Qwen {
         self.emulated.as_ref().map(|e| e.report.clone())
     }
     fn begin_update(&mut self, t: u32) {
+        self.objective_begin_update(t);
         let Some(e) = self.emulated.as_mut().filter(|e| e.seeded) else { return };
         // The recorded passes carry their seeds; a new update (or a run seed pinned since) records them again.
         let key = (t, e.run_seed.get());
