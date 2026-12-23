@@ -167,7 +167,8 @@ pub use sealedwire::JobSecret;
 pub use grid::{Axis, Coord, Grid, LocalGroups};
 pub use parallel::DataParallel;
 pub use plan::{plan_tp, Hardware, ModelShape, TpPlan};
-pub use shard::{plan_balanced, plan_stage_layout, Pipeline, PipelineModel, PipelineStepReport, Shard, ShardCost, Shardable, StageStepReport, StreamPlan};
+pub use pipesched::{PipelineSchedule, PipelineStepReport, StageStepReport};
+pub use shard::{plan_balanced, plan_stage_layout, Pipeline, PipelineModel, Shard, ShardCost, Shardable, StreamPlan};
 
 pub use objective::{Objective, StepVerdict, Supply};
 /// A model's gradients on the device ([`Model::device_grads`]): the card and, per optimised parameter in
@@ -426,6 +427,21 @@ pub trait Model {
     /// the caller runs them one after another with [`Model::set_batch`],
     /// [`Model::forward`] and [`Model::backward`].
     fn accumulate_overlapped(&self, _batches: &[Batch], _loss_denominator: Option<f32>) -> Option<f32> {
+        None
+    }
+
+    /// Run [`Self::accumulate_overlapped`]'s micro-batches in `schedule`'s order. A model that is not a pipeline of
+    /// stages (the default) takes the default schedule, which changes nothing, and refuses any other by name.
+    fn set_pipeline_schedule(&mut self, schedule: pipesched::PipelineSchedule) -> Result<(), String> {
+        match schedule {
+            pipesched::PipelineSchedule::GPipe => Ok(()),
+            other => Err(format!("pipeline schedule {} asked for, and this model runs as one stage, not a pipeline of stages", other.name())),
+        }
+    }
+
+    /// What the latest overlapped accumulation step measured across the stages, taken (a later call returns `None`
+    /// until another such step); `None` (the default) for a model that is not a pipeline.
+    fn take_pipeline_step(&self) -> Option<PipelineStepReport> {
         None
     }
 

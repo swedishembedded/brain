@@ -187,7 +187,9 @@ card, each training its own share of the drawn windows, with the same rules, ref
 `budget` (`{"max_tokens"?: N, "max_seconds"?: S}`: the run stops, completed and exported, after the step at which
 the tokens its forward passes computed, over every rank, or the seconds in its training loop, by rank 0's clock,
 reach the limit; counted over the whole run, a resumed run's earlier steps included; the report's `budget.stopped`
-is `{limit, step, max, used, overshoot}`, null when no limit was reached), and
+is `{limit, step, max, used, overshoot}`, null when no limit was reached), `pipeline_schedule` (`gpipe`, the
+default, or `1f1b`: the order a pipelined model's stages run each step's micro-batches in, the same gradients either
+way; an architecture whose trainer cuts no pipeline stages refuses `1f1b`), and
 `validate_only`, which answers with what the run would train with (`arch`, `separator`, `exit_entropy`,
 `train_precision`, `cards`, `sharding`, `device_bytes`) without training. A precision or stage count the
 architecture's trainer does not run is refused at submission. The report adds `parallel`, as `full_train`'s does.
@@ -303,7 +305,9 @@ Every step frame (of every training action) carries `work` (that step's phase se
 `computed_tokens`, `supervised_positions`, `device_peak_bytes`, null when the backend does not account for its
 memory, and `flops`: a `pretrain` step's priced work, the forward and backward of its rows, a recomputed forward and
 its optimizer update, summing over the steps to the report's; null for an architecture without a training pricer and
-for the other actions) and `updates` (`{attempted, applied, skipped_nonfinite}` so far).
+for the other actions) and `updates` (`{attempted, applied, skipped_nonfinite}` so far). A step whose micro-batches ran
+through a pipeline's stages together adds `pipeline`: `{schedule, microbatches, wall_s, bubble_fraction, stages}`,
+each stage's `layers`, `busy_s`, `idle_s` and its `forwards`, `recomputes` and `backwards`.
 
 `optimizer` (a JSON document) selects the update rule instead of the default AdamW: `{"rule": NAME, ...constants,
 "groups"?: [...], "diagnostics_every"?: N}`. The element-wise rules are `adamw` (`beta1` 0.9, `beta2` 0.999, `eps`

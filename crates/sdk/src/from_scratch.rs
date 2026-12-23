@@ -526,6 +526,7 @@ pub struct Pretrain {
     /// This run as one rank of a data-parallel group.
     parallel: Option<crate::DataParallel>,
     stages: u32,
+    pipeline_schedule: crate::PipelineSchedule,
     budget: model::Budget,
     clock: Option<std::sync::Arc<dyn model::RunClock>>,
     control: Option<model::RunControl>,
@@ -843,6 +844,7 @@ impl Pretrain {
             precision: model::TrainPrecision::default(),
             parallel: None,
             stages: 0,
+            pipeline_schedule: crate::PipelineSchedule::GPipe,
             budget: model::Budget::default(),
             clock: None,
             control: None,
@@ -940,6 +942,16 @@ impl Pretrain {
     /// architecture whose trainer lays itself out refuses a count by name.
     pub fn stages(mut self, stages: u32) -> Self {
         self.stages = stages;
+        self
+    }
+
+    /// The order a pipelined model's stages run each step's micro-batches in: GPipe (the default; every forward, then
+    /// every backward) or 1F1B (warm-up forwards, then a forward and a backward in turn), which compute the same
+    /// gradients. Each step's progress carries what its stages measured ([`crate::FineTuneProgress::pipeline`]). An
+    /// architecture whose trainer cuts no stages refuses a schedule other than GPipe by name, and so does a run whose
+    /// model ends up as one stage.
+    pub fn pipeline_schedule(mut self, schedule: crate::PipelineSchedule) -> Self {
+        self.pipeline_schedule = schedule;
         self
     }
 
@@ -1184,7 +1196,7 @@ impl Pretrain {
     }
 
     fn layout(&self) -> FullLayout<'_> {
-        FullLayout { precision: &self.precision, parallel: self.parallel.as_ref(), stages: self.stages }
+        FullLayout { precision: &self.precision, parallel: self.parallel.as_ref(), stages: self.stages, schedule: self.pipeline_schedule }
     }
 
     /// The separator token documents are followed by: the one named, else the vocabulary's document separator.
@@ -1268,6 +1280,7 @@ impl Pretrain {
             "sharding": opts.sharding,
             "world_size": self.parallel.as_ref().map_or(1, crate::DataParallel::world),
             "stages": opts.stages,
+            "pipeline_schedule": opts.pipeline_schedule.name(),
             "strict_updates": opts.strict_updates,
             "checkpoint_every": self.checkpoint_every,
             "budget": {"max_tokens": opts.budget.max_tokens, "max_seconds": opts.budget.max_seconds},

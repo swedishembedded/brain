@@ -70,6 +70,7 @@ pub fn spec() -> ActionSpec {
         .param(ParamSpec::new("mixture", ParamType::Str, "JSON object of domain weights, {\"<domain>\": w, ...}: the training documents are drawn from the corpus's domains at these shares instead of shuffled epochs (a domain left out is not trained, every named one must be a domain of the corpus: a token corpus's declared domains, a JSONL corpus's records' `domain`s, `text` for a record without one); the report's exposure states each domain's requested and delivered share. Part of the run's identity"))
         .param(ParamSpec::new("mixture_exhaustion", ParamType::Str, "what a mixture domain that has delivered every document once does: `repeat` (a fresh shuffled epoch of it, counted in its epochs), `renormalize` (dropped, its weight shared among the others) or `error` (the run stops naming it)").default(json!("repeat")))
         .param(ParamSpec::new("checkpoint_at", ParamType::Str, "JSON document of the milestones whose weights the run keeps, {\"steps\"?: [N], \"tokens\"?: [N], \"score\"?: bool}: after the step reaching each (a token milestone counts the tokens forwarded over every rank) the weights are exported and published like the final checkpoint, listed in the report's checkpoints as {step, tokens, flops, digest, weights_sha256, installed_as?, scored?}; with install_as each is installed as `local/<install_as>-step-<step>`, a base a new run forks from; with score (needs held_out) each scores the held-out texts, its totals per domain in scored and the per-text values in a published file (scored.digest). At most 64 milestones, each within the run"))
+        .param(ParamSpec::new("pipeline_schedule", ParamType::Str, "the order a pipelined model's stages run each step's micro-batches in: `gpipe` (the default; every forward, then every backward) or `1f1b` (warm-up forwards, then a forward and a backward in turn), which train the same gradients; each step frame of a pipelined step carries its stages' measurement under `pipeline`. An architecture whose trainer cuts no pipeline stages refuses `1f1b` by name"))
         .param(ParamSpec::new("validate_only", ParamType::Bool, "check the request against the base and its architecture's trainer (train_precision, stages of the plan, lr, warmup, block against the model's positions, the separator, exit_entropy, arch, cards and sharding, the memory each card needs) and answer with what the run would train with, without training: host work that takes no card. A setting the run would refuse is refused the same way, at submission").default(json!(false)))
         .input(BlobSpec::new("dataset", Media::Bytes, "the training corpus (JSONL)"))
         .input(BlobSpec::new("held_out", Media::Bytes, "the held-out corpus (JSONL)"))
@@ -114,6 +115,7 @@ pub struct Params {
     pub checkpoint_at: Option<String>,
     pub mixture: Option<String>,
     pub mixture_exhaustion: String,
+    pub pipeline_schedule: Option<String>,
     pub validate_only: bool,
 }
 
@@ -308,6 +310,9 @@ impl Request {
         }
         if let Some(arch) = &p.arch {
             run = run.arch(arch.as_str());
+        }
+        if let Some(schedule) = &p.pipeline_schedule {
+            run = run.pipeline_schedule(brain::PipelineSchedule::parse(schedule).map_err(|e| format!("{ACTION}: pipeline_schedule: {e}"))?);
         }
         if let Some(v) = p.lr {
             run = run.lr(v);

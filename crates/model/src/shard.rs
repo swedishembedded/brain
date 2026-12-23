@@ -66,7 +66,7 @@ use gpu_core::select::Dtype;
 
 use backend_cpu::par;
 
-use crate::pipesched::PipelineSchedule;
+use crate::pipesched::{PipelineSchedule, PipelineStepReport, StageStepReport};
 use crate::training::TokenObjectives;
 use crate::{Model, OffDeviceState};
 
@@ -731,57 +731,6 @@ pub struct Pipeline<M: Shardable> {
     schedule: PipelineSchedule,
     /// What the latest [`Self::pipelined_fwd_bwd_over`] measured.
     last_step: Option<PipelineStepReport>,
-}
-
-/// One stage's share of a pipelined step ([`PipelineStepReport`]).
-#[derive(Clone, Debug, PartialEq)]
-pub struct StageStepReport {
-    /// The stage's layers, `[start, end)`.
-    pub layers: (usize, usize),
-    /// Seconds the stage spent running its ops (uploading a micro-batch, its forward, its recomputed forward and its
-    /// backward, and the read that hands the result on), measured on the host around each op.
-    pub busy_seconds: f64,
-    /// The step's wall time less the busy time: waiting for a neighbour, or for the step to end.
-    pub idle_seconds: f64,
-    pub forwards: u32,
-    /// Forwards run again before a backward (activations are rematerialised, not kept).
-    pub recomputes: u32,
-    pub backwards: u32,
-    /// Seconds of the forwards, and of each backward with its recomputed forward: the per-op costs the modelled
-    /// timeline ([`PipelineStepReport::modelled`]) takes.
-    pub forward_seconds: f64,
-    pub backward_seconds: f64,
-}
-
-/// What one pipelined step of micro-batches measured: its schedule, its wall time and each stage's busy and idle
-/// time.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PipelineStepReport {
-    pub schedule: PipelineSchedule,
-    pub microbatches: usize,
-    pub wall_seconds: f64,
-    pub stages: Vec<StageStepReport>,
-}
-
-impl PipelineStepReport {
-    /// The measured idle share of the step's stage-time.
-    pub fn bubble_fraction(&self) -> f64 {
-        let total = self.wall_seconds * self.stages.len() as f64;
-        if total <= 0.0 {
-            0.0
-        } else {
-            self.stages.iter().map(|s| s.idle_seconds).sum::<f64>() / total
-        }
-    }
-
-    /// The schedule's timeline under the step's measured mean op costs ([`crate::pipesched::simulate`]): the idle time
-    /// the schedule itself causes, without the host's own scheduling noise.
-    pub fn modelled(&self) -> Result<crate::pipesched::Timeline, String> {
-        let mean = |seconds: f64, n: u32| if n == 0 { 0.0 } else { seconds / f64::from(n) };
-        let forward: Vec<f64> = self.stages.iter().map(|s| mean(s.forward_seconds, s.forwards)).collect();
-        let backward: Vec<f64> = self.stages.iter().map(|s| mean(s.backward_seconds, s.backwards)).collect();
-        crate::pipesched::simulate(&crate::pipesched::stage_ops(self.schedule, self.stages.len(), self.microbatches), &forward, &backward)
-    }
 }
 
 impl<M: Shardable> Pipeline<M> {
@@ -1472,6 +1421,13 @@ impl<M: Shardable> Model for PipelineModel<M> {
         }
         self.overlapped.set(self.overlapped.get() + 1);
         Some(pipe.pipelined_fwd_bwd_over(batches, loss_denominator))
+    }
+    fn set_pipeline_schedule(&mut self, schedule: PipelineSchedule) -> Result<(), String> {
+        self.set_schedule(schedule);
+        Ok(())
+    }
+    fn take_pipeline_step(&self) -> Option<PipelineStepReport> {
+        self.pipe.borrow_mut().last_step.take()
     }
     fn token_objectives(&self) -> Option<&dyn TokenObjectives> {
         self.pipe.borrow().head_stage().token_objectives().is_some().then_some(self)

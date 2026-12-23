@@ -203,6 +203,10 @@ pub use model::NativeSparse;
 /// What one optimizer step of a run measured: its phases' seconds and its
 /// token accounting (see [`ChatFineTuneOutcome::step_work`] and [`FineTuneProgress::work`]).
 pub use model::StepWork;
+#[cfg(feature = "study")]
+/// The order a pipelined model's stages run a step's micro-batches in ([`Pretrain::pipeline_schedule`]), what one
+/// pipelined step measured ([`FineTuneProgress::pipeline`]) and each stage's share of it.
+pub use model::{PipelineSchedule, PipelineStepReport, StageStepReport};
 /// Auxiliary objective terms of a training run ([`Pretrain::objectives`]) and what each reported.
 pub use model::objectives::{ObjectiveSpec, TermReport};
 pub use model::{Budget, BudgetStop, ControlUpdate, LedgerScope, RunClock, RunControl, RunLedger, Spent};

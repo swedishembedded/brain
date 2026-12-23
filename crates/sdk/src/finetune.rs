@@ -1735,6 +1735,10 @@ pub struct FineTuneProgress {
     /// The step's floating-point work as its architecture's training pricer prices it (forward and backward of its
     /// rows, a recomputed forward, its optimizer update), set by [`crate::Pretrain`]; `None` where nothing prices it.
     pub flops: Option<u64>,
+    /// What a pipelined model's stages measured in this step (its schedule, wall time, each stage's busy and idle
+    /// seconds and op counts); `None` for a model that is not a pipeline, or a step whose micro-batches did not run
+    /// through the stages together.
+    pub pipeline: Option<crate::PipelineStepReport>,
     /// Where the training loop's wall time has gone so far (optimizer steps, evaluation, checkpoints, waiting for
     /// records), cumulative from the loop's start.
     pub time: crate::LoopTime,
@@ -1749,7 +1753,7 @@ pub struct FineTuneProgress {
 impl FineTuneProgress {
     /// The progress of the optimiser step `s` just completed.
     pub(crate) fn of(s: &model::StepReport) -> FineTuneProgress {
-        FineTuneProgress { step: s.step, steps: s.steps, loss: s.loss, lr: s.lr, grad_norm: s.grad_norm, eval_loss: s.eval_loss, metrics: s.metrics.iter().map(|(name, value)| (name.to_string(), *value)).collect(), work: s.work, flops: None, time: s.time, terms: s.terms.clone(), ledger: s.ledger.clone() }
+        FineTuneProgress { step: s.step, steps: s.steps, loss: s.loss, lr: s.lr, grad_norm: s.grad_norm, eval_loss: s.eval_loss, metrics: s.metrics.iter().map(|(name, value)| (name.to_string(), *value)).collect(), work: s.work, flops: None, pipeline: s.pipeline.clone(), time: s.time, terms: s.terms.clone(), ledger: s.ledger.clone() }
     }
 }
 

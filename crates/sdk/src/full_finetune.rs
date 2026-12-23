@@ -500,7 +500,7 @@ impl ChatFullFineTune {
         if self.native_sparse.is_some() && !chat.native_sparse {
             return Err(Error::InvalidRequest("ChatFullFineTune: native sparse attention training is not available for this architecture".to_string()));
         }
-        FullLayout { precision: &self.precision, parallel: self.parallel.as_ref(), stages: self.stages }.check_stages("ChatFullFineTune", chat)
+        FullLayout { precision: &self.precision, parallel: self.parallel.as_ref(), stages: self.stages, schedule: crate::PipelineSchedule::GPipe }.check_stages("ChatFullFineTune", chat)
     }
 
     fn arch_of<'a>(&'a self, model_dir: &Path) -> &'a str {
@@ -602,7 +602,7 @@ impl ChatFullFineTune {
     /// advance: a short warmup, and an open-ended stream keeps its peak rate.
     fn plan(&self, chat: &crate::chat_trainer::ChatEntry, block: u32, seed: u64, policy_gradient: Option<&PolicyGradientConfig>, fit_rows: u32) -> Result<(model::FitOpts, f32)> {
         let precision = self.run_precision()?;
-        let placement = FullLayout { precision: &precision, parallel: self.parallel.as_ref(), stages: self.stages };
+        let placement = FullLayout { precision: &precision, parallel: self.parallel.as_ref(), stages: self.stages, schedule: crate::PipelineSchedule::GPipe };
         placement.check("ChatFullFineTune", chat)?;
         let exit_entropy = exit_entropy_for(chat, self.exit_entropy, FINE_TUNE_EXIT_ENTROPY)?;
         let layout = self.layout(fit_rows)?;
@@ -1205,6 +1205,8 @@ pub(crate) struct FullLayout<'a> {
     pub precision: &'a model::TrainPrecision,
     pub parallel: Option<&'a crate::DataParallel>,
     pub stages: u32,
+    /// The micro-batch schedule a pipelined model's stages run ([`model::FitOpts::pipeline_schedule`]).
+    pub schedule: crate::PipelineSchedule,
 }
 
 impl FullLayout<'_> {
@@ -1220,6 +1222,9 @@ impl FullLayout<'_> {
         if self.stages > 0 && !chat.pipelined {
             return Err(Error::Backend(format!("{trainer}: {} stages asked for, and this architecture's trainer lays itself out over the cards and takes no stage count", self.stages)));
         }
+        if self.schedule != crate::PipelineSchedule::GPipe && !chat.pipelined {
+            return Err(Error::Backend(format!("{trainer}: pipeline schedule {} asked for, and this architecture's trainer cuts its model into no pipeline stages", self.schedule.name())));
+        }
         Ok(())
     }
 
@@ -1228,11 +1233,11 @@ impl FullLayout<'_> {
         self.parallel.map_or(Sharding::Replicated, crate::DataParallel::sharding)
     }
 
-    /// `opts` with this layout's precision, sharding, parameter group and stages.
+    /// `opts` with this layout's precision, sharding, parameter group, stages and pipeline schedule.
     pub(crate) fn apply(&self, opts: model::FitOpts) -> model::FitOpts {
         // A parameter-sharded run builds its resident state over the group.
         let parameter_group = self.parallel.filter(|p| p.sharding() == Sharding::Parameters).map(crate::DataParallel::shard_group);
-        model::FitOpts { sharding: self.sharding(), parameter_group, precision: self.precision.clone(), stages: self.stages, ..opts }
+        model::FitOpts { sharding: self.sharding(), parameter_group, precision: self.precision.clone(), stages: self.stages, pipeline_schedule: self.schedule, ..opts }
     }
 }
 

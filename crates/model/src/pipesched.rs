@@ -272,6 +272,72 @@ impl TempoStage {
     }
 }
 
+/// One stage's share of a pipelined step ([`PipelineStepReport`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StageStepReport {
+    /// The stage's layers, `[start, end)`.
+    pub layers: (usize, usize),
+    /// Seconds the stage spent running its ops (uploading a micro-batch, its forward, its recomputed forward and its
+    /// backward, and the read that hands the result on), measured on the host around each op.
+    pub busy_seconds: f64,
+    /// The step's wall time less the busy time: waiting for a neighbour, or for the step to end.
+    pub idle_seconds: f64,
+    pub forwards: u32,
+    /// Forwards run again before a backward (activations are rematerialised, not kept).
+    pub recomputes: u32,
+    pub backwards: u32,
+    /// Seconds of the forwards, and of each backward with its recomputed forward: the per-op costs the modelled
+    /// timeline ([`PipelineStepReport::modelled`]) takes.
+    pub forward_seconds: f64,
+    pub backward_seconds: f64,
+}
+
+/// What one pipelined step of micro-batches measured: its schedule, its wall time and each stage's busy and idle
+/// time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PipelineStepReport {
+    pub schedule: PipelineSchedule,
+    pub microbatches: usize,
+    pub wall_seconds: f64,
+    pub stages: Vec<StageStepReport>,
+}
+
+impl PipelineStepReport {
+    /// The measured idle share of the step's stage-time.
+    pub fn bubble_fraction(&self) -> f64 {
+        let total = self.wall_seconds * self.stages.len() as f64;
+        if total <= 0.0 {
+            0.0
+        } else {
+            self.stages.iter().map(|s| s.idle_seconds).sum::<f64>() / total
+        }
+    }
+
+    /// The report as a step's frame states it: the schedule, the micro-batches, the wall time, the measured bubble and
+    /// each stage's layers, busy and idle seconds and op counts.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "schedule": self.schedule.name(),
+            "microbatches": self.microbatches,
+            "wall_s": self.wall_seconds,
+            "bubble_fraction": self.bubble_fraction(),
+            "stages": self.stages.iter().map(|s| serde_json::json!({
+                "layers": [s.layers.0, s.layers.1], "busy_s": s.busy_seconds, "idle_s": s.idle_seconds,
+                "forwards": s.forwards, "recomputes": s.recomputes, "backwards": s.backwards,
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    /// The schedule's timeline under the step's measured mean op costs ([`simulate`]): the idle time
+    /// the schedule itself causes, without the host's own scheduling noise.
+    pub fn modelled(&self) -> Result<Timeline, String> {
+        let mean = |seconds: f64, n: u32| if n == 0 { 0.0 } else { seconds / f64::from(n) };
+        let forward: Vec<f64> = self.stages.iter().map(|s| mean(s.forward_seconds, s.forwards)).collect();
+        let backward: Vec<f64> = self.stages.iter().map(|s| mean(s.backward_seconds, s.backwards)).collect();
+        simulate(&stage_ops(self.schedule, self.stages.len(), self.microbatches), &forward, &backward)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

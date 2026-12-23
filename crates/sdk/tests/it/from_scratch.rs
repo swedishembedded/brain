@@ -456,7 +456,7 @@ fn a_pretraining_run_with_every_default_reports_each_effective_setting_and_its_c
         "schedule": {"kind": "warmup_cosine", "unit": "steps", "warmup": 1, "decay_steps": 2, "peak_lr": 1e-3f32, "min_lr": 1e-3f32 / 10.0},
         "lr": 1e-3f32, "min_lr": 1e-3f32 / 10.0, "warmup": 1, "weight_decay": 0.1f32, "grad_clip": 1.0, "objectives": [],
         "eval_every": 0, "eval_batches": 8, "separator": "<|endoftext|>", "seed": outcome.seed, "exit_entropy": 0.0,
-        "train_precision": "fp32", "sharding": "replicated", "world_size": 1, "stages": 0, "strict_updates": false, "checkpoint_every": 0,
+        "train_precision": "fp32", "sharding": "replicated", "world_size": 1, "stages": 0, "pipeline_schedule": "gpipe", "strict_updates": false, "checkpoint_every": 0,
         "budget": {"max_tokens": null, "max_seconds": null}, "mixture": null,
         "checkpoint_at": {"steps": [], "tokens": [], "score": false},
     });
@@ -560,6 +560,49 @@ fn a_pretraining_report_prices_every_operation_and_names_the_hardware() {
     }
     assert_eq!(flops["six_nd"]["ratio"], serde_json::Value::Null);
     assert_eq!(steps, vec![None, None], "an unpriced step's work is unknown, not 0");
+}
+
+/// A pipelined model's stages run each step's micro-batches in the schedule the run selects: 1F1B trains what GPipe
+/// does (the same gradients, so the same losses), and every step's progress carries what its stages measured under
+/// that schedule. An architecture whose trainer cuts no stages refuses a schedule by name before anything is read.
+#[brain_testutil::test]
+fn a_pretraining_run_selects_its_pipeline_schedule_and_reports_every_step_of_it() {
+    let dir = TempDir::new("pretrain-pipeline");
+    write_corpus(&dir.join("corpus.jsonl"), 200, 0);
+    let ripple = crate::chat_finetune_ricursive::ripple_model_dir("pretrain-pipeline-ripple");
+    let run = |schedule: brain::PipelineSchedule, out: &str| {
+        let mut reports = Vec::new();
+        let outcome = Pretrain::from_pretrained(ripple.join("model.safetensors").to_str().unwrap())
+            .arch("ricursive")
+            .corpus(dir.join("corpus.jsonl"))
+            .steps(2)
+            .batch(1)
+            .grad_accum(4)
+            .block(32)
+            .stages(2)
+            .pipeline_schedule(schedule)
+            .seed(3)
+            .device(crate::chat_fixture::cpu())
+            .out_dir(dir.join(out))
+            .run_with(&brain::CancelToken::default(), |p| reports.push(p.pipeline.clone()))
+            .unwrap();
+        (outcome, reports)
+    };
+    let (gpipe, _) = run(brain::PipelineSchedule::GPipe, "gpipe");
+    let (one_f_one_b, reports) = run(brain::PipelineSchedule::OneFOneB, "1f1b");
+    assert_eq!(one_f_one_b.report()["resolved"]["pipeline_schedule"], "1f1b");
+    let (a, b) = (gpipe.final_loss.unwrap(), one_f_one_b.final_loss.unwrap());
+    assert!((a - b).abs() <= 1e-4 * a.abs().max(1e-3), "GPipe {a} and 1F1B {b} train the same gradients");
+    assert_eq!(reports.len(), 2);
+    for report in &reports {
+        let report = report.as_ref().expect("every step ran its micro-batches through the stages");
+        assert_eq!((report.schedule, report.microbatches, report.stages.len()), (brain::PipelineSchedule::OneFOneB, 4, 2), "{report:?}");
+        assert!(report.stages.iter().all(|s| s.forwards == 4 && s.backwards == 4 && s.busy_seconds > 0.0), "{report:?}");
+    }
+
+    let made = init("qwen3", &dir.join("corpus.jsonl"), &dir.join("qwen3"), 7).unwrap();
+    let refused = Pretrain::from_pretrained(made.checkpoint.to_str().unwrap()).corpus(dir.join("absent.jsonl")).pipeline_schedule(brain::PipelineSchedule::OneFOneB).device(crate::chat_fixture::cpu()).out_dir(dir.join("refused")).run().unwrap_err().to_string();
+    assert!(refused.contains("pipeline schedule 1f1b") && refused.contains("no pipeline stages"), "{refused}");
 }
 
 /// A pretraining run under a control handle takes a learning-rate scale and a stop sent while it trains at the next

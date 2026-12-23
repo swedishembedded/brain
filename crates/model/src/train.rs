@@ -117,6 +117,10 @@ pub struct FitOpts {
     /// model refuses a request above one by name. Not part of a run's identity: a cut changes where the work runs,
     /// not what it computes.
     pub stages: u32,
+    /// The order a pipelined model's stages run each step's micro-batches in ([`Model::set_pipeline_schedule`]):
+    /// GPipe (the default) or 1F1B, which compute the same gradients. A model that is not a pipeline of stages refuses
+    /// any schedule but the default by name. Not part of a run's identity, for the same reason as [`Self::stages`].
+    pub pipeline_schedule: crate::pipesched::PipelineSchedule,
     /// Train the global-attention layers with native sparse attention ([`NativeSparse`]); `None`: dense attention.
     pub native_sparse: Option<NativeSparse>,
     /// Abort on the first non-finite loss or gradient instead of skipping the step and aborting after
@@ -301,6 +305,7 @@ impl Default for FitOpts {
             best_hold_floats: BEST_IN_MEMORY_FLOATS,
             precision: crate::TrainPrecision::default(),
             stages: 0,
+            pipeline_schedule: crate::pipesched::PipelineSchedule::GPipe,
             native_sparse: None,
             strict_updates: false,
             sharding: crate::zero::Sharding::Replicated,
@@ -1978,6 +1983,9 @@ pub struct StepReport {
     pub optimizer: Option<crate::optimizer::OptimizerDiagnostics>,
     /// What the run has done in total as of this step: steps attempted, applied and skipped, tokens forwarded.
     pub ledger: crate::runctl::RunLedger,
+    /// What a pipelined model's stages measured in this step ([`Model::take_pipeline_step`]); `None` for a model that
+    /// is not a pipeline, or a step whose micro-batches did not run through the stages together.
+    pub pipeline: Option<crate::PipelineStepReport>,
 }
 
 /// What a caller controls about a [`fit_controlled`] run beyond [`FitOpts`].
@@ -2809,6 +2817,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
     }
     obj.prepare(&mut model)?;
     obj.check_data(&model)?;
+    model.set_pipeline_schedule(opts.pipeline_schedule).map_err(|why| std::io::Error::new(std::io::ErrorKind::Unsupported, format!("{}: {why}", std::any::type_name::<M>())))?;
     // A sharded run's optimizer takes the parameters over first: it refuses a parameter precision of its own accord.
     let mut zero = sharded_optimizer(&mut model, opts, grad_sync.as_ref())?;
     let mut host = host_optimizer(&model, opts, zero.is_some() || parameter_sharded)?;
@@ -3347,7 +3356,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         let keep_going = match control.on_step.as_mut() {
             Some(on_step) => {
                 time.elapsed_secs = loop_clock.elapsed().as_secs_f64();
-                on_step(&StepReport { step: completed, steps: opts.steps, loss, lr, grad_norm, eval_loss: step_eval, work, metrics: obj.metrics(), time, exposure: obj.exposure(), terms: model.objective_reports(), optimizer: diagnostics, ledger: ledger.clone() })
+                on_step(&StepReport { step: completed, steps: opts.steps, loss, lr, grad_norm, eval_loss: step_eval, work, metrics: obj.metrics(), time, exposure: obj.exposure(), terms: model.objective_reports(), optimizer: diagnostics, ledger: ledger.clone(), pipeline: model.take_pipeline_step() })
             }
             None => true,
         };
