@@ -196,6 +196,14 @@ goldens belong); LLAL: the temporary intermediate LM head is PT-B14's `intermedi
 removal), so no second head was written here: LLAL on an MoE layer is qwen35moe opting into `Model::set_objectives`
 (capability `ObjectiveTerms`).
 
+PT-B26 Nestor (done 2026-12-23, component): `model::nestor`: per query its own coarse group, the `keep_coarse`
+earlier groups whose mean key scores highest and inside each the `keep_fine` best fine blocks (hard routing, ties to
+the earlier block); attention over the kept tokens, the sparse backward touching only them; `dense_reference` (dense
+causal attention under the selection's mask) and `Cost` (routing and attention dot products executed against the
+dense causal count). Tests: `model` `nestor::tests` (sparse equals the dense masked reference to 1e-12 and keeping
+everything is dense causal attention; under 0.6 of the dense dot products on 48 tokens; every gradient entry against f64
+central differences with the routing held).
+
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
 
@@ -306,8 +314,7 @@ WP-10 accounting (B-037..B-041)
 - PT-B25 Pipeline schedules on local ranks: synchronous microbatch pipeline pretraining, then PipeTempo
   stage-local accumulation intervals with versioned stage weights, bounded staleness and staleness
   accounting, as a separately selected optimisation experiment (B-031, B-032).
-- PT-B26 Nested conditional computation (Nestor): conditional attention routing over substructures with
-  a dense reference on tiny inputs, sparse backward and executed-cost measurement (B-020).
+- PT-B26 (rest) Nestor in a family's attention (a device path and a model opting in).
 - PT-B27 Milestone checkpoints (`checkpoint_at`) and the `tokenize_corpus` action of the served contract,
   each kept checkpoint resumable as a fork (a new run identity) distinct from an exact resume.
 

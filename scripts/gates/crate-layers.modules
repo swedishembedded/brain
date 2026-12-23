@@ -90,6 +90,7 @@ brain-model	logitscale	1
 brain-model	hires	1
 brain-model	init_spec	1
 brain-model	looped	1
+brain-model	nestor	1
 brain-model	lossw	1
 brain-model	lowprec	2
 brain-model	lut4	1

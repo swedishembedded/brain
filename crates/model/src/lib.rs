@@ -109,6 +109,7 @@ pub mod moe;
 pub mod moe_diagnostics;
 pub mod moe_i8;
 pub mod moe_kq;
+pub mod nestor;
 pub mod objective;
 pub mod exposure;
 pub mod score;
