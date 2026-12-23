@@ -15,8 +15,14 @@ use crate::{Batch, Split};
 use std::collections::HashMap;
 use std::path::Path;
 use data::binio::{self, Meta};
+use data::batch_source::{Exhaustion, Mixture, MixtureDomain, RankPartitioned, RecordSource, SourceError, SourceState};
 use data::loader::{BatchConfig, TokenDataset};
 use data::packing::RowPacker;
+
+use crate::exposure::ExposureTracker;
+
+/// The order `examples` are trained in during `epoch` ([`data::batch_source::epoch_order`]).
+pub use data::batch_source::epoch_order;
 
 /// Cross-entropy ignore index (masked target positions). The data loader emits
 /// `-1` as `i32`; reinterpreted as `u32` that is exactly this value. Mirrors
@@ -689,10 +695,20 @@ struct CausalLm {
     val: TokenDataset,
     batch_cfg: BatchConfig,
     itos: Option<Vec<char>>,
-    /// The order the training examples are drawn in, once the run has
-    /// begun: epochs of every example once. `None` before [`Objective::begin`]
-    /// and for a plain token stream, which is sampled in windows.
-    order: Option<EpochOrder>,
+    /// The order the training examples are drawn in, once the run has begun, partitioned to this rank (the whole
+    /// stream on one rank): epochs of every example once ([`RecordSource::shuffled_epoch`]), or the run's domain
+    /// mixture. `None` before [`Objective::begin`] and for a plain token stream, which is sampled in windows.
+    order: Option<RankPartitioned>,
+    /// The domain mixture the run draws from instead of shuffled epochs ([`causal_lm_mixture`]).
+    mixture: Option<Mixture>,
+    /// A mixture's saved position, restored from the cursor and applied in [`Objective::begin`].
+    saved_source: Option<SourceState>,
+    /// The order could not give a record under its exhaustion policy: the step drew padding and is aborted.
+    exhausted: Option<SourceError>,
+    /// What the run has shown the model ([`crate::exposure`]).
+    exposure: ExposureTracker,
+    /// The ledger came back from the resumed state's cursor.
+    ledger_restored: bool,
     /// This rank's part of the deterministic training stream, `(rank, world)`:
     /// record `n` belongs to rank `n % world` and the rank drops the rest.
     /// `None` trains on the whole stream.
@@ -737,6 +753,8 @@ struct Drawn {
     champion: Option<Vec<f32>>,
     /// Each token's document id when the rows are packed ([`Batch::LmPacked`]).
     segments: Option<Vec<u32>>,
+    /// The training examples the batch holds, for the exposure ledger (empty for a plain token stream).
+    examples: Vec<usize>,
 }
 
 /// An example's length in tokens, of a dataset a packed run already checked holds examples.
@@ -747,7 +765,8 @@ fn example_len(ds: &TokenDataset, example: usize) -> usize {
 /// The packed batch of `rows` (examples the packer laid out, so they fit).
 fn packed_drawn(ds: &TokenDataset, cfg: &BatchConfig, rows: &[Vec<usize>]) -> Drawn {
     let batch = ds.packed_batch(cfg, rows).unwrap_or_else(|e| panic!("the packer laid out rows the dataset refuses: {e}"));
-    Drawn { x: batch.tokens, y: batch.targets, useful_tokens: batch.useful_tokens, picks: vec![None; rows.len()], weights: None, champion: None, segments: Some(batch.segments) }
+    let examples = rows.iter().flatten().copied().collect();
+    Drawn { x: batch.tokens, y: batch.targets, useful_tokens: batch.useful_tokens, picks: vec![None; rows.len()], weights: None, champion: None, segments: Some(batch.segments), examples }
 }
 
 /// The positions of `targets` that carry a target: what a batch's cross-entropy is divided by (at least 1).
@@ -758,57 +777,6 @@ fn supervised_count(targets: &[u32]) -> f32 {
 /// The token half of a micro-step's [`StepWork`]: what the drawn batch holds.
 fn work_of(drawn: &Drawn, targets: &[u32]) -> StepWork {
     StepWork { useful_tokens: drawn.useful_tokens, supervised_positions: targets.iter().filter(|&&t| t != IGNORE).count() as u64, ..StepWork::default() }
-}
-
-/// Which example each draw takes: the examples shuffled once per epoch, every
-/// one drawn once before any is drawn again, so a pass over the data is a
-/// pass and not a sample of it with some examples missed and others repeated.
-/// The order of an epoch is a function of the seed and the epoch alone, and a
-/// draw's place in it of the count of draws before it, so a run resumed at
-/// draw `n` continues the order a straight run follows.
-struct EpochOrder {
-    seed: u64,
-    examples: usize,
-    drawn: u64,
-    /// The epoch `permutation` is the order of.
-    epoch: u64,
-    permutation: Vec<usize>,
-}
-
-/// The order `examples` are trained in during `epoch`: a fresh shuffle per
-/// epoch, seeded by the run's seed and the epoch number, so a resumed run
-/// continues the order a straight run would have followed.
-pub fn epoch_order(seed: u64, examples: usize, epoch: u64) -> Vec<usize> {
-    EpochOrder::shuffled(seed, examples, epoch)
-}
-
-impl EpochOrder {
-    fn new(seed: u64, examples: usize, drawn: u64) -> Self {
-        assert!(examples > 0, "an order over no examples");
-        let epoch = drawn / examples as u64;
-        EpochOrder { seed, examples, drawn, epoch, permutation: Self::shuffled(seed, examples, epoch) }
-    }
-
-    /// unbiased in-place over the examples, seeded by the run's seed and the epoch.
-    fn shuffled(seed: u64, examples: usize, epoch: u64) -> Vec<usize> {
-        let mut rng = Rng::new(seed ^ epoch.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let mut order: Vec<usize> = (0..examples).collect();
-        for i in (1..examples).rev() {
-            order.swap(i, rng.gen_range_inclusive(0, i as i64) as usize);
-        }
-        order
-    }
-
-    fn next(&mut self) -> usize {
-        let epoch = self.drawn / self.examples as u64;
-        if epoch != self.epoch {
-            self.epoch = epoch;
-            self.permutation = Self::shuffled(self.seed, self.examples, epoch);
-        }
-        let pick = self.permutation[(self.drawn % self.examples as u64) as usize];
-        self.drawn += 1;
-        pick
-    }
 }
 
 /// Build the ordinary causal-LM [`Objective`] any [`Model`] can plug into
@@ -856,6 +824,45 @@ pub fn causal_lm_packed<M: Model>(train: TokenDataset, val: TokenDataset, batch_
     Ok(CausalLm { packer: Some(RowPacker::new()), ..CausalLm::new(train, val, batch_cfg, itos) })
 }
 
+/// [`causal_lm`] over a token corpus ([`TokenDataset::from_corpus`]) drawing its records from a domain mixture
+/// instead of shuffled epochs: `weights` names corpus domains and their requested shares (a domain left out is not
+/// trained), and `exhaustion` says what happens when a domain has delivered every record once
+/// ([`data::batch_source::Mixture`]). Refused: a dataset that is not a corpus, a domain the corpus does not declare, a
+/// weight that is not finite or below 0, all weights 0, and a weighted domain with nothing to train.
+pub fn causal_lm_mixture<M: Model>(train: TokenDataset, val: TokenDataset, batch_cfg: BatchConfig, itos: Option<Vec<char>>, weights: &[(String, f64)], exhaustion: Exhaustion) -> std::io::Result<impl Objective<M>> {
+    CausalLm::mixture(train, val, batch_cfg, itos, weights, exhaustion)
+}
+
+impl CausalLm {
+    /// [`causal_lm_mixture`]'s objective.
+    fn mixture(train: TokenDataset, val: TokenDataset, batch_cfg: BatchConfig, itos: Option<Vec<char>>, weights: &[(String, f64)], exhaustion: Exhaustion) -> std::io::Result<CausalLm> {
+        let refuse = |why: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("mixture: {why}"));
+        let corpus = train.corpus().ok_or_else(|| refuse("the training split is not a token corpus, so it has no domains to mix".to_string()))?;
+        let names = corpus.manifest().domains.clone();
+        let mut records: Vec<Vec<usize>> = vec![Vec::new(); names.len()];
+        for e in 0..train.example_count().unwrap_or(0) {
+            let doc = train.example_document(e).expect("an example of the dataset");
+            records[corpus.documents()[doc].domain as usize].push(e);
+        }
+        let mut domains = Vec::with_capacity(weights.len());
+        for (name, weight) in weights {
+            let at = names.iter().position(|n| n == name).ok_or_else(|| refuse(format!("domain {name:?} is not one of the corpus's {names:?}")))?;
+            if *weight > 0.0 && records[at].is_empty() {
+                return Err(refuse(format!("domain {name:?} has weight {weight} and no document long enough to train")));
+            }
+            domains.push(MixtureDomain { name: name.clone(), records: std::mem::take(&mut records[at]), weight: *weight });
+        }
+        let mixture = Mixture { domains, exhaustion };
+        // Checked here, before a step: the run's seed only reorders what this accepts.
+        RecordSource::weighted(0, mixture.clone()).map_err(refuse)?;
+        let total: f64 = mixture.domains.iter().map(|d| d.weight).sum();
+        let mut obj = CausalLm::new(train, val, batch_cfg, itos);
+        obj.exposure.set_requested(names.iter().map(|n| mixture.domains.iter().find(|d| &d.name == n).map_or(0.0, |d| d.weight / total)).collect());
+        obj.mixture = Some(mixture);
+        Ok(obj)
+    }
+}
+
 impl<M: Model> Objective<M> for CausalLm {
     fn regime(&self) -> &'static str {
         "causal_lm"
@@ -882,22 +889,71 @@ impl<M: Model> Objective<M> for CausalLm {
         if self.drawn_records == 0 && self.packer.is_none() {
             self.drawn_records = draws_done * world;
         }
-        self.order = self.train.example_count().filter(|&n| n > 0).map(|n| EpochOrder::new(seed, n, self.drawn_records));
+        if draws_done > 0 && !self.ledger_restored {
+            self.exposure.mark_incomplete();
+        }
+        let (rank, world) = self.shard.unwrap_or((0, 1));
+        let source = match &self.mixture {
+            Some(mixture) => {
+                let mut source = RecordSource::weighted(seed, mixture.clone()).expect("the mixture was checked when the objective was built");
+                if let Some(saved) = self.saved_source.take() {
+                    // A position that does not fit this mixture was refused by `restore_cursor`.
+                    source.restore(&saved).expect("a mixture position checked on restore");
+                }
+                Some(source)
+            }
+            None => self.train.example_count().filter(|&n| n > 0).map(|n| RecordSource::shuffled_epoch(seed, n).positioned(self.drawn_records).expect("a shuffled epoch is positioned by its draw count")),
+        };
+        self.order = source.map(|source| RankPartitioned::new(source, rank, world).expect("the shard was checked by `shard`"));
     }
 
     /// A sharded stream's position, the records consumed: a token stream draws a batch for every record, kept or
     /// not, so only the exact count resumes it on the uninterrupted run's batches. An unsharded stream is positioned
     /// by the loop's step count and keeps none.
     /// A packed stream's position is the examples drawn from the epoch order and the example the packer holds.
+    /// A run over a token corpus or a mixture keeps its position and its exposure ledger in the cursor too, so a
+    /// resumed run continues both.
     fn cursor(&self) -> Option<serde_json::Value> {
-        if let Some(packer) = &self.packer {
-            return Some(serde_json::json!({ "drawn_records": self.drawn_records, "pending": packer.pending() }));
+        let ledger = self.train.corpus().is_some() || self.mixture.is_some();
+        if self.packer.is_none() && self.shard.is_none() && !ledger {
+            return None;
         }
-        self.shard.map(|_| serde_json::json!({ "drawn_records": self.drawn_records }))
+        let mut cursor = serde_json::json!({ "drawn_records": self.drawn_records });
+        if let Some(packer) = &self.packer {
+            cursor["pending"] = serde_json::json!(packer.pending());
+        }
+        if ledger {
+            cursor["exposure"] = self.exposure.save();
+        }
+        if let Some((_, world)) = self.shard {
+            cursor["world"] = serde_json::json!(world);
+        }
+        if let (Some(_), Some(order)) = (&self.mixture, &self.order) {
+            cursor["source"] = serde_json::to_value(order.source().state()).expect("a source state serializes");
+        }
+        Some(cursor)
     }
 
     fn restore_cursor(&mut self, cursor: &serde_json::Value) -> std::io::Result<()> {
         let records = cursor.get("drawn_records").and_then(serde_json::Value::as_u64).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "the stream position names no drawn_records"))?;
+        let world = self.shard.map_or(1, |(_, world)| world as u64);
+        if let Some(saved) = cursor.get("world").and_then(serde_json::Value::as_u64).filter(|&saved| saved != world) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("the stream position was saved by a world of {saved} ranks; this run has {world}")));
+        }
+        if let Some(saved) = cursor.get("exposure") {
+            self.exposure.restore(saved)?;
+            self.ledger_restored = true;
+        }
+        match (&self.mixture, cursor.get("source")) {
+            (Some(mixture), Some(saved)) => {
+                let saved: SourceState = serde_json::from_value(saved.clone()).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("the mixture's saved position: {e}")))?;
+                RecordSource::weighted(0, mixture.clone()).map_err(std::io::Error::other)?.restore(&saved).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("the mixture's saved position: {e}")))?;
+                self.saved_source = Some(saved);
+            }
+            (Some(_), None) => return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "a mixture run's stream position names no mixture position")),
+            (None, Some(_)) => return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "a mixture run's stream position cannot resume a run without a mixture")),
+            (None, None) => {}
+        }
         if let Some(packer) = self.packer.as_mut() {
             let pending = match cursor.get("pending") {
                 Some(serde_json::Value::Null) => None,
@@ -908,7 +964,7 @@ impl<M: Model> Objective<M> for CausalLm {
             self.drawn_records = records;
             return Ok(());
         }
-        if self.shard.is_none() {
+        if self.shard.is_none() && !self.ledger_restored && self.saved_source.is_none() {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "a sharded run's stream position cannot resume an unsharded run"));
         }
         self.drawn_records = records;
@@ -957,6 +1013,7 @@ impl<M: Model> Objective<M> for CausalLm {
         let pass = std::time::Instant::now();
         model.backward();
         work.backward_secs = pass.elapsed().as_secs_f64();
+        self.exposure.record(&self.train, &self.batch_cfg, work.computed_tokens, work.supervised_positions, &drawn.examples);
         self.work = Some(work);
         loss
     }
@@ -996,6 +1053,8 @@ impl<M: Model> Objective<M> for CausalLm {
                 work.prepare_secs = drew;
                 work.backward_secs = pass.elapsed().as_secs_f64();
                 work.computed_tokens = drawn.iter().map(|d| d.x.len() as u64).sum();
+                let examples: Vec<usize> = drawn.iter().flat_map(|d| d.examples.iter().copied()).collect();
+                self.exposure.record(&self.train, &self.batch_cfg, work.computed_tokens, work.supervised_positions, &examples);
                 self.work = Some(work);
                 return total;
             }
@@ -1017,8 +1076,31 @@ impl<M: Model> Objective<M> for CausalLm {
             model.backward();
             work.backward_secs += pass.elapsed().as_secs_f64();
         }
+        let examples: Vec<usize> = drawn.iter().flat_map(|d| d.examples.iter().copied()).collect();
+        self.exposure.record(&self.train, &self.batch_cfg, work.computed_tokens, work.supervised_positions, &examples);
         self.work = Some(work);
         total
+    }
+
+    /// A step whose order ran out under its exhaustion policy drew padding; it is not applied, and the run stops
+    /// naming the domain.
+    fn step_verdict(&mut self) -> StepVerdict {
+        match self.exhausted.take() {
+            Some(why) => StepVerdict::Abort(std::io::Error::other(why.to_string())),
+            None => StepVerdict::Apply,
+        }
+    }
+
+    fn updates_applied(&mut self, applied: u32) {
+        self.exposure.updates_applied(applied);
+    }
+
+    fn exposure(&self) -> Option<crate::exposure::Exposure> {
+        Some(self.exposure.totals())
+    }
+
+    fn exposure_ledger(&self) -> Option<crate::exposure::ExposureLedger> {
+        Some(self.exposure.ledger())
     }
 
     fn step_work(&mut self) -> Option<StepWork> {
@@ -1075,7 +1157,28 @@ impl CausalLm {
         let rehearsal = train.champion_beta().or(val.champion_beta());
         // Rehearsal tokens leave the cross-entropy through the batch's weights, so a rehearsing run is a weighted one.
         let weighted = train.has_weights() || val.has_weights() || rehearsal.is_some();
-        CausalLm { train, val, batch_cfg, itos, order: None, shard: None, drawn_records: 0, work: None, tag_examples: false, weighted, packer: None, rehearsal, champion_kl: (0.0, 0), step_champion_kl: None }
+        let exposure = ExposureTracker::new(&train, &batch_cfg);
+        CausalLm {
+            train,
+            val,
+            batch_cfg,
+            itos,
+            order: None,
+            mixture: None,
+            saved_source: None,
+            exhausted: None,
+            exposure,
+            ledger_restored: false,
+            shard: None,
+            drawn_records: 0,
+            work: None,
+            tag_examples: false,
+            weighted,
+            packer: None,
+            rehearsal,
+            champion_kl: (0.0, 0),
+            step_champion_kl: None,
+        }
     }
 
     /// After the forward of `drawn` (uploaded by [`Self::upload`]): the KL-to-champion term of its rehearsal tokens
@@ -1120,22 +1223,11 @@ impl CausalLm {
         let Some((rank, world)) = self.shard else {
             return self.draw_next(rng);
         };
-        if let Some(order) = self.order.as_mut() {
-            // Record granularity: collect `batch_size` records whose stream
-            // index belongs to this rank. Every rank consumes the same
-            // `batch_size * world` records, so their orders advance together.
-            // A draw ends on a whole round of `world` records, so every rank stands at the same stream position
-            // between steps, the position a resumed run starts from.
-            let mut picks: Vec<Option<usize>> = Vec::with_capacity(self.batch_cfg.batch_size);
-            while picks.len() < self.batch_cfg.batch_size || !self.drawn_records.is_multiple_of(world as u64) {
-                let index = self.drawn_records;
-                self.drawn_records += 1;
-                let pick = order.next();
-                if index % world as u64 == rank as u64 && picks.len() < self.batch_cfg.batch_size {
-                    picks.push(Some(pick));
-                }
-            }
-            return self.draw_examples(&picks).expect("a stream with an epoch order has example rows");
+        if self.order.is_some() {
+            // Record granularity: `batch_size` records whose stream index belongs to this rank
+            // ([`RankPartitioned::take`]). Every rank consumes the same records and ends on a whole round of `world`,
+            // so every rank stands at the same stream position between steps, the position a resumed run starts from.
+            return self.draw_ordered();
         }
         // A plain token stream has no record boundaries: its drawn batch is the
         // record, so the rank keeps one batch out of every `world`, and draws
@@ -1190,7 +1282,7 @@ impl CausalLm {
         let (x, y, picks, weights) = ds.get_batch_examples_weighted(&self.batch_cfg, rng);
         let weights = self.run_weights(weights, x.len());
         let champion = self.run_champion(ds, &picks);
-        Drawn { useful_tokens: x.len() as u64, x, y, picks, weights, champion, segments: None }
+        Drawn { useful_tokens: x.len() as u64, x, y, picks, weights, champion, segments: None, examples: Vec::new() }
     }
 
     /// The next packed batch of the epoch order (a random one before the run has begun).
@@ -1200,30 +1292,53 @@ impl CausalLm {
         };
         let train = &self.train;
         let mut drawn = 0u64;
-        let rows = packer.fill(self.batch_cfg.batch_size, self.batch_cfg.block_size, |e| example_len(train, e), || {
-            drawn += 1;
-            Some(order.next())
+        let mut exhausted = None;
+        let rows = packer.fill(self.batch_cfg.batch_size, self.batch_cfg.block_size, |e| example_len(train, e), || match order.source_mut().next_record() {
+            Ok(pick) => {
+                drawn += 1;
+                Some(pick)
+            }
+            Err(why) => {
+                exhausted.get_or_insert(why);
+                None
+            }
         });
         self.drawn_records += drawn;
+        if let Some(why) = exhausted {
+            self.exhausted.get_or_insert(why);
+        }
         packed_drawn(train, &self.batch_cfg, &rows)
+    }
+
+    /// This rank's next `batch_size` records of the order, laid out one a row. An order that runs out under its
+    /// exhaustion policy gives a batch of padding (no target, so no gradient) and the step is aborted
+    /// ([`Objective::step_verdict`]): nothing is drawn in its place.
+    fn draw_ordered(&mut self) -> Drawn {
+        let order = self.order.as_mut().expect("drawn in order only once the order is built");
+        let picks: Vec<Option<usize>> = match order.take(self.batch_cfg.batch_size) {
+            Ok(records) => records.into_iter().map(Some).collect(),
+            Err(why) => {
+                self.exhausted.get_or_insert(why);
+                vec![None; self.batch_cfg.batch_size]
+            }
+        };
+        self.drawn_records = order.source().drawn();
+        self.draw_examples(&picks).expect("a stream with an order has example rows")
     }
 
     /// The next batch of the whole (unsharded) stream: the next examples of
     /// the epoch order, else (before the run has begun, or for a stream of
     /// tokens) a random draw.
     fn draw_next(&mut self, rng: &mut Rng) -> Drawn {
-        if let Some(order) = self.order.as_mut() {
-            let picks: Vec<Option<usize>> = (0..self.batch_cfg.batch_size).map(|_| Some(order.next())).collect();
-            if let Some(drawn) = self.draw_examples(&picks) {
-                return drawn;
-            }
+        if self.order.is_some() {
+            return self.draw_ordered();
         }
         let (x, y, picks, weights) = self.train.get_batch_examples_weighted(&self.batch_cfg, rng);
         let weights = self.run_weights(weights, x.len());
         let champion = self.run_champion(&self.train, &picks);
         // A window drawn from a token stream is all real tokens: the stream has
         // no record boundary to pad at.
-        Drawn { useful_tokens: x.len() as u64, x, y, picks, weights, champion, segments: None }
+        Drawn { useful_tokens: x.len() as u64, x, y, picks, weights, champion, segments: None, examples: Vec::new() }
     }
 
     /// The step's examples laid out again in micro-batches of similar length ([`data::packing::group_by_length`]): a
@@ -1257,7 +1372,8 @@ impl CausalLm {
         let useful_tokens = self.train.example_lengths(picks)?.iter().sum::<usize>() as u64;
         let weights = self.run_weights(self.train.example_weights(&self.batch_cfg, picks), x.len());
         let champion = self.run_champion(&self.train, picks);
-        Some(Drawn { x, y, useful_tokens, picks: picks.to_vec(), weights, champion, segments: None })
+        let examples = picks.iter().flatten().copied().collect();
+        Some(Drawn { x, y, useful_tokens, picks: picks.to_vec(), weights, champion, segments: None, examples })
     }
 
     /// The mean per-position loss over every supervised position of the
@@ -1296,7 +1412,7 @@ impl CausalLm {
                 let picks: Vec<Option<usize>> = (first..first + rows).map(Some).collect();
                 let weights = self.run_weights(self.val.example_weights(&self.batch_cfg, &picks), x.len());
                 let champion = self.run_champion(&self.val, &picks);
-                let drawn = Drawn { useful_tokens: 0, x, y, picks, weights, champion, segments: None };
+                let drawn = Drawn { useful_tokens: 0, x, y, picks, weights, champion, segments: None, examples: Vec::new() };
                 self.upload(model, Split::Val, &drawn, &targets);
                 sum += f64::from(model.forward() + self.held_out_champion_term(model, &drawn, supervised as f32)) * supervised as f64;
                 positions += supervised;
@@ -1721,6 +1837,9 @@ pub struct StepReport {
     pub metrics: Vec<(&'static str, f32)>,
     /// Where the loop's wall time has gone so far, this step and its evaluation included.
     pub time: LoopTime,
+    /// What the run has shown the model so far, cumulated over its steps ([`crate::exposure`]); `None` for an
+    /// objective that keeps no ledger ([`Objective::exposure`]).
+    pub exposure: Option<crate::exposure::Exposure>,
 }
 
 /// What a caller controls about a [`fit_controlled`] run beyond [`FitOpts`].
@@ -1875,6 +1994,9 @@ pub struct FitReport {
     /// objective skipped (nothing to learn from, non-finite values) is a completed step but not
     /// an applied one: it changed no weights and no moments.
     pub applied_steps: u32,
+    /// The run's exposure ledger at its end, per document included ([`Objective::exposure_ledger`]); `None` for an
+    /// objective that keeps none.
+    pub exposure: Option<crate::exposure::ExposureLedger>,
 }
 
 /// The format tag of an exact-resume state file.
@@ -2814,7 +2936,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         let keep_going = match control.on_step.as_mut() {
             Some(on_step) => {
                 time.elapsed_secs = loop_clock.elapsed().as_secs_f64();
-                on_step(&StepReport { step: completed, steps: opts.steps, loss, lr, grad_norm, eval_loss: step_eval, work, metrics: obj.metrics(), time })
+                on_step(&StepReport { step: completed, steps: opts.steps, loss, lr, grad_norm, eval_loss: step_eval, work, metrics: obj.metrics(), time, exposure: obj.exposure() })
             }
             None => true,
         };
@@ -2908,7 +3030,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
     let kept_best = kept_best.then(|| selection.best_step.map(|step| KeptBest { step, eval_loss: selection.watch.best() })).flatten();
     // A run that took no step (resumed at its end) has no first step to take the estimate from: one probe.
     let initial = initial.unwrap_or_else(|| obj.loss_probe(&model, &mut rng.clone()));
-    let report = FitReport { initial_loss: initial, final_loss: last_train, steps_completed: completed, resumed_at, interrupted, evaluations: selection.evaluations, kept_best, stopped_early, applied_steps: applied };
+    let report = FitReport { initial_loss: initial, final_loss: last_train, steps_completed: completed, resumed_at, interrupted, evaluations: selection.evaluations, kept_best, stopped_early, applied_steps: applied, exposure: obj.exposure_ledger() };
     Ok((report, model))
 }
 
@@ -4872,5 +4994,126 @@ mod tests {
         let err = fit_controlled_sharded(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), Verdicts(Default::default()), &opts, None, control, Some(sync), None).err().expect("a contradictory world size");
         assert!(err.to_string().contains("world size"), "{err}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A token corpus of `docs` (each `(length, domain)`), document `d`'s token `t` being `1000 * (d + 1) + t`, as a
+    /// training dataset of document windows; the scratch directory holds the corpus for the dataset's life.
+    fn corpus_dataset(name: &str, docs: &[(usize, &str)], cfg: &BatchConfig) -> (brain_testutil::Scratch, TokenDataset) {
+        const TOKENIZER: &str = "sha256:3333333333333333333333333333333333333333333333333333333333333333";
+        let root = brain_testutil::Scratch::dir(&format!("brain-model-corpus-{name}"));
+        let spec = data::token_shard::CorpusSpec { tokenizer: TOKENIZER.to_string(), vocab_size: 70_000, domains: vec!["web".to_string(), "code".to_string()], shard_tokens: 16 };
+        let mut w = data::token_shard::CorpusWriter::create(&root.join("c"), spec).unwrap();
+        for (d, &(len, domain)) in docs.iter().enumerate() {
+            let tokens: Vec<u32> = (0..len).map(|t| (1000 * (d + 1) + t) as u32).collect();
+            w.push_document(data::token_shard::source_digest(&d.to_le_bytes()), domain, &tokens).unwrap();
+        }
+        w.finish().unwrap();
+        let corpus = data::token_shard::TokenCorpus::open(&root.join("c"), TOKENIZER).unwrap();
+        let ds = TokenDataset::from_corpus(std::sync::Arc::new(corpus), 0, cfg);
+        (root, ds)
+    }
+
+    const MIXED_DOCS: [(usize, &str); 9] = [(9, "web"), (9, "code"), (9, "web"), (9, "web"), (9, "code"), (9, "web"), (9, "web"), (9, "code"), (9, "web")];
+
+    fn mixture_objective(name: &str, web: f64, exhaustion: Exhaustion) -> (brain_testutil::Scratch, CausalLm) {
+        let cfg = BatchConfig { batch_size: 1, block_size: 4, ..Default::default() };
+        let (root, train) = corpus_dataset(name, &MIXED_DOCS, &cfg);
+        let (_, val) = corpus_dataset(&format!("{name}-val"), &MIXED_DOCS[..2], &cfg);
+        let obj = CausalLm::mixture(train, val, cfg, None, &[("web".to_string(), web), ("code".to_string(), 1.0)], exhaustion).expect("a valid mixture");
+        (root, obj)
+    }
+
+    /// A mixture run below the objective replays exactly from its saved cursor: the resumed run draws the windows the
+    /// uninterrupted run draws, and the ledger reports the requested share beside the delivered one.
+    #[test]
+    fn a_mixture_run_resumed_from_its_cursor_draws_what_the_uninterrupted_run_draws() {
+        let seed = data::rng::random_seed();
+        let draws = |stop: Option<u32>| -> (Vec<u32>, CausalLm) {
+            let (_root, mut obj) = mixture_objective("replay", 3.0, Exhaustion::Repeat);
+            let model = Recorder::new(RecorderCfg, 1, 4, &HashMap::new());
+            Objective::<Recorder>::begin(&mut obj, seed, 0);
+            let mut rng = Rng::random();
+            let Some(stop) = stop else {
+                Objective::<Recorder>::micro_steps(&mut obj, &model, &mut rng, 24);
+                let seen = model.drawn.borrow().clone();
+                return (seen, obj);
+            };
+            Objective::<Recorder>::micro_steps(&mut obj, &model, &mut rng, stop);
+            let cursor = Objective::<Recorder>::cursor(&obj).expect("a mixture run keeps its position");
+            let (_root2, mut resumed) = mixture_objective("replay-resumed", 3.0, Exhaustion::Repeat);
+            Objective::<Recorder>::restore_cursor(&mut resumed, &cursor).expect("restores");
+            Objective::<Recorder>::begin(&mut resumed, seed, u64::from(stop));
+            Objective::<Recorder>::micro_steps(&mut resumed, &model, &mut rng, 24 - stop);
+            let seen = model.drawn.borrow().clone();
+            (seen, resumed)
+        };
+        let (straight, obj) = draws(None);
+        for stop in [1, 7, 13] {
+            let (resumed, again) = draws(Some(stop));
+            assert_eq!(resumed, straight, "resumed after {stop} batches");
+            assert_eq!(Objective::<Recorder>::exposure(&again), Objective::<Recorder>::exposure(&obj), "the ledger resumes with the stream");
+        }
+        let exposure = Objective::<Recorder>::exposure(&obj).expect("a ledger");
+        let web = &exposure.domains[0];
+        assert_eq!((web.name.as_str(), web.requested_share), ("web", Some(0.75)));
+        assert!((web.delivered_share - 0.75).abs() <= 4.0 / exposure.loss_tokens as f64 + 1e-12, "web delivered {} of the loss tokens for a request of 0.75", web.delivered_share);
+        // Every window is one document's: its first target is a token of a single document, never a mix.
+        assert!(straight.iter().all(|&t| (1000..10_000).contains(&t) && t % 1000 < 9));
+    }
+
+    /// A mixture whose domain runs out under the `error` policy stops the run naming the domain; the step that found
+    /// it out drew padding and is not applied.
+    #[test]
+    fn a_mixture_that_runs_out_under_the_error_policy_aborts_naming_the_domain() {
+        // Equal weights: the three code documents' six windows run out before the web documents' twelve.
+        let (_root, mut obj) = mixture_objective("exhaust", 1.0, Exhaustion::Error);
+        let model = Recorder::new(RecorderCfg, 1, 4, &HashMap::new());
+        Objective::<Recorder>::begin(&mut obj, data::rng::random_seed(), 0);
+        let mut rng = Rng::random();
+        for step in 0..40 {
+            Objective::<Recorder>::micro_step(&mut obj, &model, &mut rng);
+            match Objective::<Recorder>::step_verdict(&mut obj) {
+                StepVerdict::Apply => continue,
+                StepVerdict::Abort(e) => {
+                    assert!(e.to_string().contains("\"code\""), "the refusal names the domain: {e}");
+                    assert_eq!(step, 13, "aborted at the seventh code draw (draws alternate web, code), every code window drawn once before");
+                    return;
+                }
+                StepVerdict::Skip(why) => panic!("an exhausted mixture is not skipped silently: {why}"),
+            }
+        }
+        panic!("the code domain never ran out");
+    }
+
+    /// The ledger accounts for every supervised token: forwarded, trained, applied or discarded, unique, per domain and
+    /// per document, and the totals agree with each other.
+    #[test]
+    fn the_exposure_ledger_accounts_for_every_trained_token() {
+        let cfg = BatchConfig { batch_size: 2, block_size: 4, ..Default::default() };
+        let docs = [(9usize, "web"), (3, "code"), (1, "web"), (6, "web")];
+        let (_root, train) = corpus_dataset("ledger", &docs, &cfg);
+        let (_root2, val) = corpus_dataset("ledger-val", &docs[..1], &cfg);
+        let mut obj = CausalLm::new(train, val, cfg.clone(), None);
+        let model = Recorder::new(RecorderCfg, 2, 4, &HashMap::new());
+        Objective::<Recorder>::updates_applied(&mut obj, 0);
+        Objective::<Recorder>::begin(&mut obj, data::rng::random_seed(), 0);
+        let mut rng = Rng::random();
+        // Documents of 9, 3, 1 and 6 tokens hold 8, 2, 0 and 5 targets in 2, 1, 0 and 2 windows: 13 web, 2 code.
+        for applied in [1, 1, 2] {
+            Objective::<Recorder>::micro_steps(&mut obj, &model, &mut rng, 2);
+            Objective::<Recorder>::updates_applied(&mut obj, applied);
+        }
+        let ledger = Objective::<Recorder>::exposure_ledger(&obj).expect("a ledger");
+        let t = &ledger.totals;
+        assert!(t.complete);
+        assert_eq!(t.forwarded_tokens, 3 * 2 * 2 * 4, "three steps of two micro-batches of two rows of four");
+        assert_eq!(t.update_tokens + t.discarded_tokens, t.loss_tokens);
+        assert!(t.discarded_tokens > 0 && t.update_tokens > 0, "the second step was not applied: {t:?}");
+        assert_eq!(ledger.documents.iter().sum::<u64>(), t.loss_tokens, "the documents' tokens are the loss tokens");
+        assert_eq!(ledger.documents[2], 0, "a one-token document trains nothing");
+        assert_eq!(t.unique_tokens, Some(15), "twelve windows over five cover every trainable target");
+        assert_eq!((t.domains[0].trainable_tokens, t.domains[1].trainable_tokens), (13, 2));
+        assert_eq!(t.domains.iter().map(|d| d.loss_tokens).sum::<u64>(), t.loss_tokens);
+        assert!((t.domains[0].epochs - t.domains[0].loss_tokens as f64 / 13.0).abs() < 1e-12);
     }
 }

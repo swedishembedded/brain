@@ -162,6 +162,18 @@ pub trait Objective<M: Model> {
     /// and not from its own verdicts. Default: not interested.
     fn updates_applied(&mut self, _applied: u32) {}
 
+    /// What the run has shown the model so far, cumulated over its steps ([`crate::exposure`]): asked after every
+    /// step for [`crate::StepReport::exposure`]. Default: `None`, an objective that keeps no ledger.
+    fn exposure(&self) -> Option<crate::exposure::Exposure> {
+        None
+    }
+
+    /// The whole ledger at the end of the run, per document included, for [`crate::FitReport::exposure`]. Default:
+    /// `None`.
+    fn exposure_ledger(&self) -> Option<crate::exposure::ExposureLedger> {
+        None
+    }
+
     /// Where this objective is in a data stream it walks on its own - the position of a cycling
     /// dataset, the index of the next record a source is asked for - and any history it reports for
     /// the whole run (per-step statistics), as a value [`Self::restore_cursor`] puts back. The shared
@@ -281,6 +293,12 @@ impl<M: Model, O: Objective<M> + ?Sized> Objective<M> for Box<O> {
     fn updates_applied(&mut self, applied: u32) {
         (**self).updates_applied(applied)
     }
+    fn exposure(&self) -> Option<crate::exposure::Exposure> {
+        (**self).exposure()
+    }
+    fn exposure_ledger(&self) -> Option<crate::exposure::ExposureLedger> {
+        (**self).exposure_ledger()
+    }
     fn supply(&mut self) -> Supply {
         (**self).supply()
     }
@@ -342,6 +360,12 @@ impl<M: Model, O: Objective<M> + ?Sized> Objective<M> for &mut O {
     }
     fn updates_applied(&mut self, applied: u32) {
         (**self).updates_applied(applied)
+    }
+    fn exposure(&self) -> Option<crate::exposure::Exposure> {
+        (**self).exposure()
+    }
+    fn exposure_ledger(&self) -> Option<crate::exposure::ExposureLedger> {
+        (**self).exposure_ledger()
     }
     fn supply(&mut self) -> Supply {
         (**self).supply()

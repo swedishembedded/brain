@@ -109,7 +109,7 @@ pub(crate) struct Build;
 
 impl ModelFit for Build {
     fn fit<M: Model>(&mut self, model: M) -> std::io::Result<(FitReport, M)> {
-        Ok((FitReport { initial_loss: 0.0, final_loss: None, steps_completed: 0, resumed_at: None, interrupted: false, evaluations: Vec::new(), kept_best: None, stopped_early: false, applied_steps: 0 }, model))
+        Ok((FitReport { initial_loss: 0.0, final_loss: None, steps_completed: 0, resumed_at: None, interrupted: false, evaluations: Vec::new(), kept_best: None, stopped_early: false, applied_steps: 0, exposure: None }, model))
     }
 }
 

@@ -673,7 +673,7 @@ mod tests {
     /// a held-out loss when one was measured, and the objective's own metrics by name.
     #[test]
     fn a_step_frame_carries_the_reports_fields() {
-        let step = model::train::StepReport { step: 3, steps: 9, loss: 1.5, lr: 1e-4, grad_norm: Some(0.5), work: Default::default(), eval_loss: Some(2.0), metrics: vec![("talker_ce", 1.25), ("code_predictor_ce", 0.75), ("eos_accuracy", 0.5), ("held_out_talker_ce", 2.25)], time: Default::default() };
+        let step = model::train::StepReport { step: 3, steps: 9, loss: 1.5, lr: 1e-4, grad_norm: Some(0.5), work: Default::default(), eval_loss: Some(2.0), metrics: vec![("talker_ce", 1.25), ("code_predictor_ce", 0.75), ("eos_accuracy", 0.5), ("held_out_talker_ce", 2.25)], time: Default::default(), exposure: None };
         let frame = step_frame(&step, 7.0);
         assert_eq!(frame, json!({"type": "step", "step": 3, "steps": 9, "loss": 1.5, "lr": 1e-4_f32, "grad_norm": 0.5, "frames_per_s": 0.0, "seconds": 7.0, "eval_loss": 2.0, "talker_ce": 1.25, "code_predictor_ce": 0.75, "eos_accuracy": 0.5, "held_out_talker_ce": 2.25}));
     }

@@ -101,6 +101,7 @@ pub mod moe;
 pub mod moe_i8;
 pub mod moe_kq;
 pub mod objective;
+pub mod exposure;
 pub mod score;
 pub mod ops;
 pub mod devcollective;
@@ -188,7 +189,7 @@ impl DeviceGrads {
 pub use trainprec::{apply_train_precision, OptimizerParts, OptimizerState, ResidentRequest, StateSupport, TrainPrecision, TrainPrecisionSupport};
 pub use score::{example_rows, score_base, score_dataset, score_tuned, supervised_positions, ScoredSet};
 pub use train::{cosine_lr, generate, FitOpts, LrSchedule, NativeSparse, IGNORE};
-pub use train::{build_or_warm_start, StartKind, causal_lm, causal_lm_examples, causal_lm_packed, fit, fit_controlled, fit_controlled_sharded, fit_controlled_sync, fit_distributed, fit_from, fit_with, load_dataset, load_dataset_with_images, load_dataset_with_itos, load_rollout_dataset, Publication, Published, AdapterSnapshots, CheckpointIdentity, FitControl, FitReport, GradSync, LoopTime, StepReport, StepWork};
+pub use train::{build_or_warm_start, StartKind, causal_lm, causal_lm_examples, causal_lm_mixture, causal_lm_packed, fit, fit_controlled, fit_controlled_sharded, fit_controlled_sync, fit_distributed, fit_from, fit_with, load_dataset, load_dataset_with_images, load_dataset_with_itos, load_rollout_dataset, Publication, Published, AdapterSnapshots, CheckpointIdentity, FitControl, FitReport, GradSync, LoopTime, StepReport, StepWork};
 
 /// What a batch looks like for a given model. Decoder-LM and seq2seq differ in
 /// whether there is a separate source sequence; this enum keeps `set_batch`
