@@ -141,6 +141,10 @@ pub struct DomainState {
     pub delivered: u64,
     pub credit_bits: u64,
     pub dropped: bool,
+    /// The domain's weight in force (`f64` bits) when a run changed it ([`RecordSource::reweight`]); absent while it is
+    /// the mixture's own, as in a state written before weights could change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight_bits: Option<u64>,
 }
 
 /// How many of each domain's records a weighted-domain source has delivered, against what its weights requested.
@@ -167,6 +171,8 @@ enum Kind {
 #[derive(Clone, Debug)]
 struct Weighted {
     mixture: Mixture,
+    /// The weights the mixture was declared with, beside the ones in force ([`RecordSource::reweight`]).
+    declared: Vec<f64>,
     walks: Vec<Epochs>,
     credit: Vec<f64>,
     dropped: Vec<bool>,
@@ -231,7 +237,8 @@ impl RecordSource {
         let n = mixture.domains.len();
         // A weight-0 domain is never chosen: it starts dropped.
         let dropped = mixture.domains.iter().map(|d| d.weight == 0.0).collect();
-        Ok(RecordSource { kind: Kind::Weighted(Weighted { mixture, walks, credit: vec![0.0; n], dropped }), drawn: 0 })
+        let declared = mixture.domains.iter().map(|d| d.weight).collect();
+        Ok(RecordSource { kind: Kind::Weighted(Weighted { mixture, declared, walks, credit: vec![0.0; n], dropped }), drawn: 0 })
     }
 
     /// The source after `drawn` draws, for an order whose position is its draw count alone (sequential, uniform,
@@ -271,7 +278,7 @@ impl RecordSource {
             Kind::ShuffledEpoch(_) => ("shuffled_epoch", Vec::new()),
             Kind::Weighted(w) => (
                 "weighted_domain",
-                w.mixture.domains.iter().enumerate().map(|(i, d)| DomainState { name: d.name.clone(), delivered: w.walks[i].drawn, credit_bits: w.credit[i].to_bits(), dropped: w.dropped[i] }).collect(),
+                w.mixture.domains.iter().enumerate().map(|(i, d)| DomainState { name: d.name.clone(), delivered: w.walks[i].drawn, credit_bits: w.credit[i].to_bits(), dropped: w.dropped[i], weight_bits: (d.weight.to_bits() != w.declared[i].to_bits()).then_some(d.weight.to_bits()) }).collect(),
             ),
         };
         SourceState { kind: kind.to_string(), drawn: self.drawn, domains }
@@ -301,6 +308,13 @@ impl RecordSource {
                     if !credit.is_finite() {
                         return Err(format!("domain {:?}'s saved credit is not finite", d.name));
                     }
+                    if let Some(bits) = d.weight_bits {
+                        let weight = f64::from_bits(bits);
+                        if !(weight.is_finite() && weight >= 0.0) {
+                            return Err(format!("domain {:?}'s saved weight is not a finite number of at least 0", d.name));
+                        }
+                        w.mixture.domains[i].weight = weight;
+                    }
                     w.walks[i] = Epochs::at(w.walks[i].seed, w.walks[i].records, d.delivered);
                     w.credit[i] = credit;
                     w.dropped[i] = d.dropped;
@@ -308,6 +322,30 @@ impl RecordSource {
             }
         }
         self.drawn = state.drawn;
+        Ok(())
+    }
+
+    /// Draw a weighted-domain order's domains by `weights` (one per domain, in the mixture's order) from the next draw
+    /// on: the round robin starts afresh (every credit zero), so the new shares hold from here within one record over
+    /// every prefix; a weight-0 domain is no longer drawn, and a domain exhausted under [`Exhaustion::Renormalize`]
+    /// stays dropped. Each domain's walk keeps its place. The weights in force are part of [`Self::state`].
+    ///
+    /// # Errors
+    /// Not a weighted-domain order, a count other than the domains', a weight that is not finite or below 0, all 0.
+    pub fn reweight(&mut self, weights: &[f64]) -> Result<(), String> {
+        let Kind::Weighted(w) = &mut self.kind else { return Err("only a weighted-domain order takes domain weights".to_string()) };
+        if weights.len() != w.mixture.domains.len() {
+            return Err(format!("{} domain weights for a mixture of {} domains", weights.len(), w.mixture.domains.len()));
+        }
+        if weights.iter().any(|v| !(v.is_finite() && *v >= 0.0)) || weights.iter().all(|v| *v == 0.0) {
+            return Err("domain weights are finite, at least 0, and not all 0".to_string());
+        }
+        for (i, &weight) in weights.iter().enumerate() {
+            let exhausted = w.mixture.exhaustion == Exhaustion::Renormalize && w.walks[i].drawn >= w.walks[i].records as u64;
+            w.mixture.domains[i].weight = weight;
+            w.dropped[i] = weight == 0.0 || exhausted;
+            w.credit[i] = 0.0;
+        }
         Ok(())
     }
 

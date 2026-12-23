@@ -768,6 +768,11 @@ train_body() { # train_body <extra params json fragment, with a leading comma or
     st=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer wrong" "$(base openai)$path")
     [ "$st" -eq 401 ]
   done
+  # A running job's control input is behind the same key and owner as every job route.
+  st=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -X POST -d '{"lr_scale":0.5}' "$(base openai)/v1/jobs/$id/control")
+  [ "$st" -eq 401 ]
+  post_json openai "/v1/jobs/$id/control" '{"lr_scale":0.5}'
+  [ "$STATUS" -eq 404 ]
   get_url openai "/v1/jobs/$id/events"
   [ "$STATUS" -eq 404 ]
   get_url openai "/v1/jobs/nope/events"

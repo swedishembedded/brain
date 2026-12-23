@@ -246,6 +246,11 @@ Training is a model of the same server, so every item above applies to it; these
       `utility` measures at most 256 candidates at most 8 times a run, its blobs only `utility_candidates` and
       `utility_target`. Tests
       `trainjob` `it::score_text`, `it::pretrain::{milestone_checkpoints_*, a_tokenized_corpus_*}`.
+- [ ] A running job's control input (`POST /v1/jobs/{id}/control`, D-Bus `Input`) reaches only the caller's own job
+      through the same owner-scoped inbox as `records`/`finish` (another caller's id is a 404), is bounded (16 KiB, unknown
+      fields refused, values checked before the run sees them) and changes only what `brain::ControlUpdate` names.
+      Tests `apiserve` `capabilities::a_jobs_input_is_its_owners_alone_*`, `trainjob`
+      `it::pretrain::a_running_pretrain_is_steered_through_its_control_input`.
 - [ ] A request that could never run (unknown base, digest not in the store, objective-specific settings on the
       wrong objective, a run larger than the largest card) is refused at the door (`ResidentModel::check_job`, a 400
       or a bus error) before a job exists or a card is claimed; a run never evicts a serving instance to make room

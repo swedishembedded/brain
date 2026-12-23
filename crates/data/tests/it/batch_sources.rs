@@ -142,3 +142,29 @@ fn a_rank_partition_trains_every_record_of_an_epoch_on_exactly_one_rank() {
     }
     assert!(RankPartitioned::new(RecordSource::sequential(3), 3, 3).is_err());
 }
+
+/// Reweighting a mixture mid-run: from the next draw the new shares hold within one record over every prefix, each
+/// domain's walk keeps its place, and the weights in force ride the state so a restored source continues exactly.
+#[test]
+fn a_mixture_reweighted_mid_run_draws_the_new_shares_and_resumes_exactly() {
+    let names = |m: &Mixture, picks: &[usize]| picks.iter().map(|r| m.domains.iter().position(|d| d.records.contains(r)).unwrap()).collect::<Vec<_>>();
+    let mixture = mixture(&[("a", 50, 1.0), ("b", 50, 1.0)], Exhaustion::Repeat);
+    let mut source = RecordSource::weighted(7, mixture.clone()).unwrap();
+    for _ in 0..10 {
+        source.next_record().unwrap();
+    }
+    source.reweight(&[3.0, 1.0]).unwrap();
+    let saved = source.state();
+    let mut restored = RecordSource::weighted(7, mixture.clone()).unwrap();
+    restored.restore(&saved).unwrap();
+    let after: Vec<usize> = (0..40).map(|_| source.next_record().unwrap()).collect();
+    let again: Vec<usize> = (0..40).map(|_| restored.next_record().unwrap()).collect();
+    assert_eq!(after, again, "the reweighted order resumes exactly from its state");
+    let domains = names(&mixture, &after);
+    for n in 1..=domains.len() {
+        let a = domains[..n].iter().filter(|&&d| d == 0).count() as f64;
+        assert!((a - 0.75 * n as f64).abs() <= 1.0, "after {n} draws domain a has {a}");
+    }
+    assert!(source.reweight(&[1.0]).is_err() && source.reweight(&[0.0, 0.0]).is_err() && source.reweight(&[f64::NAN, 1.0]).is_err());
+    assert!(RecordSource::shuffled_epoch(1, 10).reweight(&[1.0]).is_err());
+}

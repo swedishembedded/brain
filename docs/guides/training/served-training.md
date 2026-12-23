@@ -275,8 +275,8 @@ step carries `eval_loss`; the report adds `evaluations` (`[{step, train_loss, ev
   then null, never 0). `six_nd` compares the priced forward and backward with `6 x params x tokens.forwarded`;
 - `hardware`: the backend, adapter, device capabilities, CPU, memory, OS and build the run ran on;
 - `control`: the run-control settings in force (`lr_scale`, `stop_after`, `domain_weights`) and every update the run
-  took with the step it took effect after (`history`, a refused update with its `refused` reason). A served run is
-  not steered (the SDK's `brain::Pretrain::run_control` is), so it reports none;
+  took with the step it took effect after (`history`, a refused update with its `refused` reason; updates that arrive
+  before one boundary apply there together, as one record);
 - `checkpoints`: the checkpoints kept at the run's milestones (`checkpoint_at`), each `{step, tokens, flops, digest,
   weights_sha256, installed_as?, served?, scored?}` (below).
 
@@ -293,6 +293,19 @@ digest}`, `digest` naming the per-text, per-token values (`brain.text-scores/v1`
 run keeps its milestone checkpoints in its run record until its result is recorded, so a resumed run publishes the
 ones an earlier attempt kept. A milestone outside the run, more than 64, an empty document or `score` without
 `held_out` is refused at submission.
+
+A running `pretrain` is steered by its owner through the job's `control` input: `POST /v1/jobs/{id}/control` (D-Bus
+`Input(job, "control", ...)`), reaching only the caller's own job like every job route, with the body `{"if_version"?:
+N, "lr_scale"?: f, "checkpoint_now"?: bool, "stop_after"?: N, "domain_weights"?: {"<domain>": w}}` (at most 16 KiB).
+Each update is numbered (the answer is `{"version", "applies"}`) and applied at the next step boundary: `lr_scale`
+multiplies the schedule's rate from then on, `checkpoint_now` writes the resume state after that step (a run with a
+`resume_key`), `stop_after` ends the run, completed and exported, after that many steps (or at the next boundary
+when it has taken them), and `domain_weights` redraw the run's `mixture` domains in these proportions from the next
+draw (a domain left out is not drawn; the report's exposure states the new requested shares). With `if_version` the
+update is sent only on top of that version, else `409` with the run's version in `detail`, so a controller never
+overrides an update it did not see. A document the run cannot honour (an unknown field or domain, a value out of
+range, `checkpoint_now` without a resume state, domain weights without a mixture) is `400`; a run that ended is
+`410`. The settings in force ride the resume state, so a resumed run keeps them.
 
 `mixture` (a JSON object `{"<domain>": weight, ...}`) draws the training documents from the corpus's domains at
 these shares instead of shuffled epochs (smooth weighted round robin: within one document of the requested share at

@@ -24,8 +24,10 @@
 //! dropped connection, and a training run's `resume_key` picks it up again
 //! after a restart). Ending one is explicit: `DELETE /v1/jobs/{id}`, with the id
 //! from the `POST` or from `GET /v1/jobs`.
-//! - `POST /v1/jobs/{id}/records` and `POST /v1/jobs/{id}/finish` send a running job input
-//!   ([`capability::inbox`]): a streaming training job's rollout records, and the end of them. The job answers each;
+//! - `POST /v1/jobs/{id}/records`, `POST /v1/jobs/{id}/finish` and `POST /v1/jobs/{id}/control` send a running job
+//!   input ([`capability::inbox`]): a streaming training job's rollout records and the end of them, and a pretraining
+//!   run's control update (learning-rate scale, checkpoint now, stop after, domain weights, applied at its next step
+//!   boundary and answered with the update's version). The job answers each;
 //!   a job that reads no input, or has ended, is `410`, a full queue `429` naming the allowance, input the job refuses
 //!   `400`, input that disagrees with the job's state (another run epoch, records after `finish`) `409`.
 //! - `GET /v1/jobs/{id}/events` follows one as a server-sent event stream: each step
@@ -101,6 +103,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/jobs/{id}/records", post(job_records))
         .route("/v1/jobs/{id}/finish", post(job_finish))
         .route("/v1/jobs/{id}/hold", post(job_hold))
+        .route("/v1/jobs/{id}/control", post(job_control))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
 }
 
@@ -775,6 +778,13 @@ async fn job_finish(State(state): State<AppState>, caller: CallerExt, Path(raw):
 /// its versions keeps version N served under its version id while the client refers to it, or lets it go.
 async fn job_hold(State(state): State<AppState>, caller: CallerExt, Path(raw): Path<String>, query: axum::extract::Query<InputQuery>, body: Bytes) -> Response {
     job_input(state, caller, raw, "hold", query.0, body).await
+}
+
+/// `POST /v1/jobs/{id}/control`: the job's `control` input, a running pretraining run steered at its next step boundary:
+/// `{"if_version"?: N, "lr_scale"?: f, "checkpoint_now"?: bool, "stop_after"?: N, "domain_weights"?: {...}}`; the job
+/// answers the update's version, or a conflict when `if_version` is not the last version sent.
+async fn job_control(State(state): State<AppState>, caller: CallerExt, Path(raw): Path<String>, query: axum::extract::Query<InputQuery>, body: Bytes) -> Response {
+    job_input(state, caller, raw, "control", query.0, body).await
 }
 
 /// Hands `kind` input to the caller's own job `raw` and answers with the job's reply.

@@ -281,6 +281,10 @@ impl TrainResident {
         let request = pretrain::Request::from_invocation(inv)?;
         let p = &request.params;
         self.resumable(pretrain::ACTION, p.resume_key.as_deref())?;
+        // A run takes control input (`control`); one sent before it starts waits for it.
+        if !p.validate_only {
+            inv.inbox.will_read();
+        }
         if self.env.store.is_none() && p.install_as.is_none() {
             return Err(format!("{}: this server has no artifact store (--artifact-store) to publish the checkpoint to: set install_as to keep it in the model store", pretrain::ACTION));
         }

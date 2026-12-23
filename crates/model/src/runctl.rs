@@ -256,6 +256,28 @@ impl RunControl {
         Ok(pending.0)
     }
 
+    /// The number of the last update sent on this handle (0 before any): what a caller compares to send an update
+    /// only on top of the ones it has seen.
+    pub fn version(&self) -> u64 {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).0
+    }
+
+    /// [`Self::send`] only when the last update sent is number `seen`: `Ok(None)` (nothing sent) when another update
+    /// came in between, so a caller that steers from what it saw never overrides an update it did not see.
+    ///
+    /// # Errors
+    /// A value no run can take.
+    pub fn send_if(&self, seen: u64, update: ControlUpdate) -> Result<Option<u64>, String> {
+        update.validate()?;
+        let mut pending = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.0 != seen {
+            return Ok(None);
+        }
+        pending.0 += 1;
+        pending.1 = pending.1.merged(&update);
+        Ok(Some(pending.0))
+    }
+
     /// The updates sent and not yet taken, merged, cleared from the handle.
     pub(crate) fn take(&self) -> Option<ControlUpdate> {
         let mut pending = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -403,5 +425,17 @@ mod tests {
         assert!(Budget { max_tokens: Some(0), max_seconds: None }.validate().is_err());
         assert!(Budget { max_tokens: None, max_seconds: Some(f64::NAN) }.validate().is_err());
         assert!(budget.validate().is_ok() && !Budget::default().is_set());
+    }
+
+    /// Updates are numbered by the handle; one sent on top of a number another update has passed sends nothing.
+    #[test]
+    fn an_update_sent_on_top_of_a_stale_version_is_not_sent() {
+        let handle = RunControl::new();
+        assert_eq!(handle.version(), 0);
+        assert_eq!(handle.send_if(0, ControlUpdate { lr_scale: Some(0.5), ..Default::default() }).unwrap(), Some(1));
+        assert_eq!(handle.send_if(0, ControlUpdate { stop_after: Some(3), ..Default::default() }).unwrap(), None, "version 1 came in between");
+        assert_eq!(handle.take(), Some(ControlUpdate { lr_scale: Some(0.5), ..Default::default() }));
+        assert!(handle.send_if(1, ControlUpdate { lr_scale: Some(-1.0), ..Default::default() }).is_err());
+        assert_eq!(handle.version(), 1);
     }
 }

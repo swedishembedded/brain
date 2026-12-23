@@ -381,3 +381,62 @@ fn a_distill_term_learns_from_an_ensemble_of_teachers() {
     assert!(work_is_clean(&rig.work_root));
     assert_reservation_returned(&rig);
 }
+
+/// A running pretrain is steered by its owner through the job's `control` input: a learning-rate scale and new domain
+/// weights apply at a step boundary, an update on top of a version another update passed is a conflict, what the run
+/// cannot honour is refused, and a stop ends it, completed, every update recorded in the report's `control`.
+#[test]
+fn a_running_pretrain_is_steered_through_its_control_input() {
+    use capability::inbox::InputRefusalKind;
+    use trainjob::pretrain::{spec, ACTION};
+    let rig = rig_qwen3("pretrain-control", 16 << 30);
+    let docs: Vec<u8> = (0..60).map(|i| json!({"text": format!("document {i} about {}", if i % 2 == 0 { "rust code" } else { "the river" }), "domain": if i % 2 == 0 { "code" } else { "web" }}).to_string()).collect::<Vec<_>>().join("\n").into_bytes();
+    let train = data_digest(&rig, &docs).hex();
+    // Long enough that every message is answered while it trains, however slow the machine: the stop ends it.
+    let params = json!({"base": crate::support::BASE, "data": json!({"train": {"digest": train}}).to_string(), "steps": 1000, "batch": 2, "block": 16, "lr": 5e-3, "seed": 3, "install_as": "steered", "mixture": json!({"web": 1.0, "code": 0.0}).to_string()});
+    let mut inv = capability::Invocation::new();
+    inv.params = params;
+    let (sender, inbox) = capability::inbox::inbox();
+    inv.inbox = inbox;
+    let inv = spec().validate_served(inv).unwrap();
+    let exec = rig.exec.clone();
+    // The job's first frame comes after its admission, where it said it reads control input.
+    let (begun, frames) = std::sync::mpsc::channel();
+    let job = std::thread::spawn(move || exec.run_blocking(trainjob::MODEL, ACTION, inv, move |_| {
+        let _ = begun.send(());
+    }));
+    frames.recv().expect("the job begins");
+    let send = |kind: &str, body: Value| sender.send(kind, json!({}), body.to_string().into_bytes(), capability::inbox::INPUT_WAIT);
+
+    let first = send("control", json!({"lr_scale": 0.5, "domain_weights": {"code": 1.0}})).expect("the first update");
+    assert_eq!(first["version"], 1, "{first}");
+    let stale = send("control", json!({"if_version": 0, "lr_scale": 2.0})).unwrap_err();
+    assert_eq!((stale.kind, &stale.detail["version"]), (InputRefusalKind::Conflict, &json!(1)), "{}", stale.message);
+    for (kind, body, needle) in [
+        ("control", json!({"checkpoint_now": true}), "resume_key"),
+        ("control", json!({"domain_weights": {"poetry": 1.0}}), "poetry"),
+        ("control", json!({"lr_scale": -1.0}), "lr_scale"),
+        ("control", json!({"stop_after": 0}), "stop_after"),
+        ("control", json!({"path": "/etc"}), "unknown field"),
+        ("control", json!({}), "asks for nothing"),
+        ("records", json!({}), "control input"),
+    ] {
+        let refused = send(kind, body.clone()).unwrap_err();
+        assert!(refused.kind == InputRefusalKind::Invalid && refused.message.contains(needle), "{body}: {}", refused.message);
+    }
+    let stop = send("control", json!({"if_version": 1, "stop_after": 3})).expect("the stop");
+    assert_eq!(stop["version"], 2);
+    let out = job.join().unwrap().expect("the steered run").outputs;
+    let control = &out["control"];
+    assert!(out["steps_completed"].as_u64().unwrap() < 1000 && out["status"] == "completed", "{out}");
+    // Updates that arrive before one boundary apply there together, recorded as one.
+    let history = control["history"].as_array().unwrap();
+    assert_eq!((control["lr_scale"].as_f64(), control["stop_after"].as_u64()), (Some(0.5), Some(3)), "{control}");
+    assert!(!history.is_empty() && history.iter().all(|h| h["refused"].is_null()), "{control}");
+    assert_eq!(control["domain_weights"], json!([1.0, 0.0]), "code then web, the mixture's domains in order: {control}");
+    let code = out["exposure"]["domains"].as_array().unwrap().iter().find(|d| d["name"] == "code").unwrap().clone();
+    assert!(code["loss"].as_u64().unwrap() > 0 && code["requested_share"].as_f64() == Some(1.0), "the reweighted mixture drew the domain it had not: {code}");
+    assert!(send("control", json!({"lr_scale": 1.0})).unwrap_err().kind == InputRefusalKind::Gone, "an ended run takes no input");
+    assert!(work_is_clean(&rig.work_root));
+    assert_reservation_returned(&rig);
+}

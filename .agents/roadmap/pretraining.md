@@ -496,11 +496,18 @@ Served contract, integration pass (2026-12-23, `pt/served`):
   total objective with a three-teacher target, each distillation form, against f64 central differences to 1e-6),
   `trainjob` `it::pretrain::a_distill_term_learns_from_an_ensemble_of_teachers` (the teacher twice is the teacher,
   another member changes the target, refusals). Open: ouro and the other families opting in; a cached ensemble target.
-- Decided, not built here: a served run-control action (PT-B16) does not fit the action model: a control request
-  must reach the one running job of its caller, and an action invocation carries no job id and is not owner-scoped;
-  it belongs on the job surface as `POST /v1/jobs/{id}/control` (D-Bus `Control(id, update)`), resolved through
-  `JobRegistry::get_owned` like cancel, delivering a `ControlUpdate` to the run's `RunControl` (the residency job
-  needs a per-job control channel). Until then an orchestrator applies a mixture per segment. The `progress.json` an orchestrator's job launcher asks of a `brain train pretrain` worker (`{"step",
+- PT-B16 served run control (2026-12-23): on the job surface, not as an action (an action invocation carries no job
+  id and is not owner-scoped): the job's inbox (`capability::inbox`, the owner-scoped channel `records`/`finish`
+  already use) takes `control` input, `POST /v1/jobs/{id}/control` and D-Bus `Input(job, "control", ...)`.
+  `trainjob::run_control` answers it on a thread of the running `pretrain` (said at admission with `will_read`, so a
+  control sent while queued waits), mapping `domain_weights` by name onto the mixture's domains and sending through
+  the run's `RunControl` (`version`, `send_if`: an update on top of a stale version is a 409 with the run's version).
+  `CausalLm::set_domain_weights` reweights a mixture run mid-run (`RecordSource::reweight`: the round robin restarts,
+  shares hold within one record from the change, walks keep their place, the weights in force in `SourceState`'s
+  `weight_bits`). Tests: `data` `it::batch_sources::a_mixture_reweighted_mid_run_*`, `model` `runctl::tests::
+  an_update_sent_on_top_of_a_stale_version_*`, `trainjob` `it::pretrain::a_running_pretrain_is_steered_*` (scale,
+  reweight, conflict, refusals, stop, gone after the end), `apiserve` `capabilities::a_jobs_input_*` (the route is
+  owner-scoped and keyed). The `progress.json` an orchestrator's job launcher asks of a `brain train pretrain` worker (`{"step",
   "seconds"}` beside commit manifests in an attempt directory) has no brain contract yet: the CLI run of an action has
   no attempt directory; open below.
 
@@ -693,8 +700,6 @@ WP-10 accounting (B-037..B-041)
   cards or processes, a family whose stages share a tensor (ricursive with the value residual, a tied head), and a
   served end-to-end run (its door is tested; the SDK runs it).
 - PT-B26 (rest) Nestor's device path (a WGSL kernel) and the larger families opting in; gpt2 runs it on the host.
-- PT-B16 served run control: `POST /v1/jobs/{id}/control` (owner-scoped like cancel) delivering a `ControlUpdate`
-  to the running pretrain's `RunControl`; then an orchestrator's mixture control applies within a run.
 - `brain train pretrain` (the CLI run of the action by a job launcher) writing `progress.json` (`{"step", "seconds"}`)
   beside the launcher's commit manifests in its attempt directory, with the contract of that directory defined.
 

@@ -1114,6 +1114,26 @@ impl<M: Model> Objective<M> for CausalLm {
     /// whole validation split, and a distributed run has rank 0 score it once
     /// and broadcast the result, so every replica selects on the same held-out
     /// loss.
+    /// A mixture run's domains drawn by `weights` (one per mixture domain, in the order the mixture named them) from the
+    /// next draw on ([`RecordSource::reweight`]); the exposure ledger's requested shares follow. The weights in force
+    /// ride the source's state in the cursor, so a resumed run draws by them.
+    fn set_domain_weights(&mut self, weights: &[f32]) -> Result<(), String> {
+        let (Some(mixture), Some(order)) = (self.mixture.as_mut(), self.order.as_mut()) else {
+            return Err("this run draws from no domain mixture (it shuffles every record once an epoch)".to_string());
+        };
+        let wide: Vec<f64> = weights.iter().map(|&w| f64::from(w)).collect();
+        order.source_mut().reweight(&wide)?;
+        for (d, &w) in mixture.domains.iter_mut().zip(&wide) {
+            d.weight = w;
+        }
+        let total: f64 = wide.iter().sum();
+        if let Some(corpus) = self.train.corpus() {
+            let names = corpus.manifest().domains.clone();
+            self.exposure.set_requested(names.iter().map(|n| mixture.domains.iter().find(|d| &d.name == n).map_or(0.0, |d| d.weight / total)).collect());
+        }
+        Ok(())
+    }
+
     fn shard(&mut self, rank: usize, world: usize) -> std::io::Result<()> {
         if world == 0 || rank >= world {
             return Err(std::io::Error::other(format!("rank {rank} is not one of a world of {world}")));

@@ -626,6 +626,14 @@ pub fn run(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], progre
     inv.cancel.check()?;
     let out_dir = work.path().join("run");
     let mut run = request.pretrain(&base_dir, &teachers, &staged, &out_dir)?;
+    // A caller steers its own run through the job's control input, applied at step boundaries.
+    let resumable_run = resumable.is_some();
+    let _steering = inv.inbox.take().map(|receiver| {
+        let handle = brain::RunControl::new();
+        run = run.clone().run_control(handle.clone());
+        let domains = request.mixture.as_ref().map(|(weights, _)| weights.iter().map(|(d, _)| d.clone()).collect()).unwrap_or_default();
+        crate::run_control::answer(receiver, crate::run_control::Steerable { handle, domains, resumable: resumable_run })
+    });
     if let Some(probe) = &request.utility {
         let candidates = work.path().join("utility-candidates.jsonl");
         let target = work.path().join("utility-target.jsonl");

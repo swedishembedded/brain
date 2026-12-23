@@ -744,7 +744,7 @@ async fn a_jobs_input_is_its_owners_alone_and_a_job_that_reads_none_says_so() {
     let rig = rig();
     let (_, created) = call(&rig.app, Method::POST, "/v1/jobs", "alice", Some(run_body("brain-slow", "render", json!({"steps": 200}), json!({})))).await;
     let id = created["id"].as_str().unwrap().to_string();
-    for route in ["records", "finish"] {
+    for route in ["records", "finish", "control"] {
         let uri = format!("/v1/jobs/{id}/{route}");
         let response = rig.app.clone().oneshot(Request::builder().method(Method::POST).uri(&uri).body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{route} without a key");

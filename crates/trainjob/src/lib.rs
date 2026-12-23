@@ -63,6 +63,7 @@ pub mod pretrain;
 pub mod quota;
 pub mod request;
 pub mod resident;
+pub mod run_control;
 pub mod runs;
 pub mod score_text;
 pub mod serve_adapter;
