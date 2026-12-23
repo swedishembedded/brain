@@ -78,6 +78,10 @@ impl<'a> Decode<'a> {
     /// A decode engine over `base`'s weights, with room for `cap` positions.
     pub fn new(base: &'a Ouro, cap: u32) -> Decode<'a> {
         assert!(!base.is_streamed(), "ouro: a layer-streamed build holds a window of its layers; save it and load the checkpoint to decode");
+        assert!(
+            base.plan().loop_memory() == ::model::looped::LoopMemory::Own,
+            "ouro: the cached decode has no cross-loop KV memory (loop_memory: same_layer); score with the full forward"
+        );
         let cfg = &base.cfg;
         assert!(cap > 0);
         let gpu = &base.gpu;

@@ -43,6 +43,13 @@ pub fn check_ouro_forced(seed: u64, passes: u32) -> Report {
     check_ouro_built(ouro::OuroConfig::tiny(), seed, 0.0, Some(passes))
 }
 
+/// [`check_ouro`] with cross-loop KV memory ([`model::looped::LoopMemory::SameLayer`]): a layer's later passes attend
+/// over its earlier passes' keys and values, so those passes' key and value projections collect gradient from every
+/// later pass that remembers them. `forced` cuts the plan to that many passes as well.
+pub fn check_ouro_memory(seed: u64, forced: Option<u32>) -> Report {
+    check_ouro_built(ouro::OuroConfig { loop_memory: model::looped::LoopMemory::SameLayer, ..ouro::OuroConfig::tiny() }, seed, 0.0, forced)
+}
+
 fn check_ouro_config(cfg: ouro::OuroConfig, seed: u64, beta: f32) -> Report {
     check_ouro_built(cfg, seed, beta, None)
 }

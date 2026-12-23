@@ -7,6 +7,7 @@
 //! process-wide state (the current directory, environment variables): the
 //! others run beside it.
 
+mod cross_loop_memory;
 mod decode;
 mod exit_entropy;
 mod exit_rule;

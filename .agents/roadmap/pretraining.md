@@ -250,9 +250,8 @@ the cached decode to the full forward for both arrangements (and the mirrored fu
 `it::ouro_fd::ouro_mirrored_core_accumulates_every_pass` checks the shared stack's gradient. Open: no family opts into
 HiRes yet (qwen3's forward, recompute, quantized boundaries, LoRA, decode and serving paths all assume one residual
 width: the opt-in is outer-width residual buffers, the read/write linears around each sublayer in the tape and the
-backward, and a refusal in serving until the engine has them); Ouro does not take cross-loop KV memory (its attention
-reads one slot: it needs the earlier passes' keys and values of the layer kept beside the current ones, in training
-and in the paged engine) or loop forcing (its buffers are sized for every pass); LLAL: the temporary intermediate LM head is PT-B14's `intermediate_head` term (shared head, interval,
+backward, and a refusal in serving until the engine has them); Ouro's cross-loop KV memory and loop forcing are
+training-side (below); LLAL: the temporary intermediate LM head is PT-B14's `intermediate_head` term (shared head, interval,
 removal), so no second head was written here: LLAL on an MoE layer is qwen35moe opting into `Model::set_objectives`
 (capability `ObjectiveTerms`).
 
@@ -265,6 +264,23 @@ state, gate and logits equal the unforced build's bit for bit, and the objective
 host from the unforced build's logits and gates, within 1e-5 relative; refusals), `gradcheck`
 `it::ouro_fd::ouro_forced_passes_accumulate_the_passes_they_run`. Open: forcing is a build option, not yet a
 `full_train`/`Pretrain` parameter.
+
+PT-B19 Ouro cross-loop KV memory in training (done 2026-12-23): `OuroConfig::loop_memory` (`"same_layer"`, written only
+when set) puts `LoopMemory::SameLayer` on the plan. Every visit keeps its rotated keys and values in its slot; a visit
+with `M` remembered slots (`VisitPlan::memory_slots`) attends over `S = M + 1` sources as one causal attention over an
+interleaved `S t`-row sequence (key `(m, j)` at row `j S + m`, the query of position `i` at row `i S + S - 1`, so the
+mask is `j <= i` for every source), built from `copy_cols` and the materialized `gqa_fwd`/`gqa_bwd`; the backward gathers
+the read-out rows' query gradient, the own keys' and values', and adds each remembered source's into a per-slot
+accumulator (cleared before each backward) that the earlier visit adds to its `dk`/`dv` before its RoPE backward. The
+released plan dispatches exactly what it did. Refused by name: the cached decode (`Decode::new`), the paged engine
+(`Engine` build) and layer-streamed builds. Tests: `ouro` `it::cross_loop_memory` (the last visit's context against an
+f64 joint attention over every source's keys and values read from the build, within 1e-5 of its scale, and different
+from its own keys alone; pass 0 equal to the released plan bit for bit; refusals), `gradcheck`
+`it::ouro_fd::ouro_cross_loop_memory_sends_gradient_to_the_earlier_passes` (directional, unforced and forced to two
+passes, and the key and value projections entry by entry on sharpened queries and keys at 4e-4: a backward without the
+remembered keys' gradient fails it, mutation-checked). Open: the paged engine and cached decode reading the remembered
+pages; the memory visits run the materialized attention (`S^2 t^2` scores), not the flash kernels; a `Pretrain`/
+`full_train` switch.
 
 PT-B26 Nestor (done 2026-12-23, component): `model::nestor`: per query its own coarse group, the `keep_coarse`
 earlier groups whose mean key scores highest and inside each the `keep_fine` best fine blocks (hard routing, ties to
@@ -451,8 +467,8 @@ WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
 
 WP-07 architecture (B-016..B-020)
 - PT-B18 (rest, see Status) `initial_moments` through `Pretrain` and the served action.
-- PT-B19 (rest, see Status) qwen3 opting into HiRes with a gradcheck; Ouro with cross-loop KV memory and loop
-  forcing; LLAL on qwen35moe through PT-B14's `intermediate_head`.
+- PT-B19 (rest, see Status) qwen3 opting into HiRes with a gradcheck; Ouro's memory and forcing in the paged engine
+  and as run parameters; LLAL on qwen35moe through PT-B14's `intermediate_head`.
 
 WP-09 distributed (B-025..B-035, CPU part)
 - PT-B23 the fit loop's resharded resume (the mechanism, the ring, the generator state, the equivalence and the

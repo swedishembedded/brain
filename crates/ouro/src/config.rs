@@ -14,7 +14,7 @@
 //! projection. The **same** 48 layers run on every step, so the layer count is
 //! a shape fact while `total_ut_steps` is the compute axis.
 
-use model::looped::{Arrangement, Attention, LoopShape, VisitPlan};
+use model::looped::{Arrangement, Attention, LoopMemory, LoopShape, VisitPlan};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +39,11 @@ pub struct OuroConfig {
     /// The order each pass runs the stack in (`loop_arrangement`: `"repeat"`, the released model, or `"mirror"`,
     /// odd passes in reverse: the U-shaped core of [`Arrangement::Mirror`]).
     pub loop_arrangement: Arrangement,
+    /// What a pass's attention reads besides its own keys and values (`loop_memory`: `"own"`, the released model, or
+    /// `"same_layer"`, MoLT's cross-loop KV memory: also the keys and values of the same layer's earlier passes,
+    /// [`LoopMemory::SameLayer`]). The training forward and backward and the full forward implement it; the cached
+    /// decode and the paged engine refuse it by name.
+    pub loop_memory: LoopMemory,
 }
 
 const CONFIG_KEYS: &[&str] = &[
@@ -74,6 +79,7 @@ impl OuroConfig {
             early_exit_threshold: 1.0,
             tie_embeddings: false,
             loop_arrangement: Arrangement::Repeat,
+            loop_memory: LoopMemory::Own,
         }
     }
 
@@ -94,6 +100,7 @@ impl OuroConfig {
             early_exit_threshold: 1.0,
             tie_embeddings: false,
             loop_arrangement: Arrangement::Repeat,
+            loop_memory: LoopMemory::Own,
         }
     }
 
@@ -141,6 +148,11 @@ impl OuroConfig {
                 Some(Some("mirror")) => Arrangement::Mirror,
                 Some(other) => return Err(format!("ouro config: loop_arrangement {other:?} is not \"repeat\" or \"mirror\"")),
             },
+            loop_memory: match v.get("loop_memory").map(|m| m.as_str()) {
+                None | Some(Some("own")) => LoopMemory::Own,
+                Some(Some("same_layer")) => LoopMemory::SameLayer,
+                Some(other) => return Err(format!("ouro config: loop_memory {other:?} is not \"own\" or \"same_layer\"")),
+            },
         };
         cfg.validate()?;
         Ok(cfg)
@@ -175,7 +187,7 @@ impl OuroConfig {
     /// The visit plan: the whole stack looped `total_ut_steps` times (no prelude, no coda) in [`Self::loop_arrangement`],
     /// full causal attention in every layer. Every pass's visits own their KV slots.
     pub fn visit_plan(&self) -> Result<VisitPlan, String> {
-        Ok(VisitPlan::uniform(LoopShape::whole_stack(self.n_layers as usize, self.total_ut_steps as usize), Attention::Full).map_err(|e| format!("ouro config: {e}"))?.arranged(self.loop_arrangement))
+        Ok(VisitPlan::uniform(LoopShape::whole_stack(self.n_layers as usize, self.total_ut_steps as usize), Attention::Full).map_err(|e| format!("ouro config: {e}"))?.arranged(self.loop_arrangement).with_loop_memory(self.loop_memory))
     }
 
     /// The released config's own spelling, for a checkpoint card.
@@ -201,6 +213,9 @@ impl OuroConfig {
         // Written only when it differs from the released model, so a released configuration round-trips unchanged.
         if self.loop_arrangement == Arrangement::Mirror {
             v["loop_arrangement"] = serde_json::json!("mirror");
+        }
+        if self.loop_memory == LoopMemory::SameLayer {
+            v["loop_memory"] = serde_json::json!("same_layer");
         }
         v
     }
@@ -259,6 +274,13 @@ mod tests {
         let mut bad = cfg.to_json();
         bad["loop_arrangement"] = serde_json::json!("spiral");
         assert!(OuroConfig::from_json(&bad).unwrap_err().contains("loop_arrangement"));
+        assert!(cfg.to_json().get("loop_memory").is_none(), "the released spelling is unchanged");
+        let remembering = OuroConfig { loop_memory: LoopMemory::SameLayer, ..cfg.clone() };
+        assert_eq!(OuroConfig::from_json(&remembering.to_json()).unwrap(), remembering);
+        assert_eq!(remembering.visit_plan().unwrap().memory_slots(5), vec![1, 3], "layer 1's third pass reads its first two");
+        let mut bad = cfg.to_json();
+        bad["loop_memory"] = serde_json::json!("everything");
+        assert!(OuroConfig::from_json(&bad).unwrap_err().contains("loop_memory"));
     }
 
     #[test]

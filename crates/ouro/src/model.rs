@@ -354,6 +354,56 @@ pub struct Ouro {
     /// Per-pass gate-logit gradients computed by the training forward and
     /// written to the device by `backward`.
     dgate: RefCell<Vec<Vec<f32>>>,
+    /// Cross-loop KV memory ([`model::looped::LoopMemory::SameLayer`]); `None` under the released plan.
+    memory: Option<LoopKv>,
+}
+
+/// [`Ouro::read_last_attention`]'s tap: rotated queries and context `[n, q_dim]`, and per attended source (remembered
+/// slots in forward order, then the visit's own) its rotated keys and values `[n, kv_dim]`.
+#[derive(Clone, Debug)]
+pub struct LastAttention {
+    pub q: Vec<f32>,
+    pub ctx: Vec<f32>,
+    pub sources: Vec<(Vec<f32>, Vec<f32>)>,
+}
+
+/// The state of cross-loop KV memory. Every visit keeps its rotated keys and values in its slot; a visit that
+/// remembers `M` earlier slots attends over `S = M + 1` sources as ONE causal attention over an interleaved sequence of
+/// `S t` rows: key `(m, j)` sits at row `j S + m` (its own source last) and the query of position `i` at row
+/// `i S + S - 1`, so the causal mask `j S + m <= i S + S - 1` is exactly `j <= i` for every source. The other query
+/// rows are copies whose output is dropped and whose gradient is zero. The interleave and the gathers are `copy_cols`;
+/// the attention is the materialized `gqa_fwd`/`gqa_bwd` pair over the interleaved rows.
+struct LoopKv {
+    /// `copy_cols`, resolved by name.
+    copy_cols: usize,
+    /// Per slot, the visit's rotated keys and values, `[n, hkv]`.
+    k: Vec<DeviceBuffer>,
+    v: Vec<DeviceBuffer>,
+    /// The interleaved queries, keys, values and context, sized for the most sources a visit reads.
+    q_x: DeviceBuffer,
+    k_x: DeviceBuffer,
+    v_x: DeviceBuffer,
+    ctx_x: DeviceBuffer,
+    scores: DeviceBuffer,
+    probs: DeviceBuffer,
+    grad: Option<LoopKvGrad>,
+}
+
+/// The backward's share of [`LoopKv`].
+struct LoopKvGrad {
+    /// Per slot, the gradient later visits sent to its keys and values, accumulated over the backward (cleared before
+    /// every backward).
+    dk: Vec<DeviceBuffer>,
+    dv: Vec<DeviceBuffer>,
+    /// Per source count `S` (index `S - 2`), the interleaved context gradient: written only at the rows a query reads
+    /// out, zero everywhere else for the build's life.
+    d_ctx_x: Vec<DeviceBuffer>,
+    dq_x: DeviceBuffer,
+    dk_x: DeviceBuffer,
+    dv_x: DeviceBuffer,
+    d_scores: DeviceBuffer,
+    /// One source's gathered key or value gradient before it is added to its slot.
+    tmp: DeviceBuffer,
 }
 
 impl Ouro {
@@ -506,6 +556,39 @@ impl Ouro {
             d_v: st(n * hkv),
         });
 
+        let memory = (plan.loop_memory() == model::looped::LoopMemory::SameLayer)
+            .then(|| -> Result<LoopKv, String> {
+                if resident.is_some() {
+                    return Err("ouro: cross-loop KV memory is not implemented for a layer-streamed build".into());
+                }
+                let sources = (0..plan.len()).map(|i| plan.memory_slots(i).len() + 1).max().unwrap_or(1) as u64;
+                let sx = sources * (t as u64);
+                let wide = (b as u64) * cfg.n_heads as u64 * sx * sx;
+                assert!(wide <= u32::MAX as u64, "interleaved cross-loop attention exceeds u32 index space");
+                let grad = train.then(|| LoopKvGrad {
+                    dk: (0..plan.slots()).map(|_| st(n * hkv)).collect(),
+                    dv: (0..plan.slots()).map(|_| st(n * hkv)).collect(),
+                    d_ctx_x: (2..=sources).map(|s| st(n * s * hq)).collect(),
+                    dq_x: st(n * sources * hq),
+                    dk_x: st(n * sources * hkv),
+                    dv_x: st(n * sources * hkv),
+                    d_scores: st(wide),
+                    tmp: st(n * hkv),
+                });
+                Ok(LoopKv {
+                    copy_cols: named(&gpu, "copy_cols")?,
+                    k: (0..plan.slots()).map(|_| st(n * hkv)).collect(),
+                    v: (0..plan.slots()).map(|_| st(n * hkv)).collect(),
+                    q_x: st(n * sources * hq),
+                    k_x: st(n * sources * hkv),
+                    v_x: st(n * sources * hkv),
+                    ctx_x: st(n * sources * hq),
+                    scores: st(wide),
+                    probs: st(wide),
+                    grad,
+                })
+            })
+            .transpose()?;
         let ce_grad_uniform = gpu.uniform_dynamic(4);
         let (lse, dsum) = (st(b as u64 * cfg.n_heads as u64 * t as u64), st(b as u64 * cfg.n_heads as u64 * t as u64));
         let ce_stats = st(2 * n);
@@ -546,6 +629,7 @@ impl Ouro {
             opt,
             exit: Cell::new(vec![0; b as usize]),
             dgate: RefCell::new(Vec::new()),
+            memory,
         };
         m.trunk = m.trunk_steps();
         m.heads = (0..passes).map(|p| m.head_steps(p as usize)).collect();
@@ -625,7 +709,7 @@ impl Ouro {
     /// One layer of the shared stack: sandwich RMSNorm, MHA with half-split
     /// RoPE, SwiGLU, two residual adds. Writes `h_out` and fills the reusable
     /// scratch the backward pass will differentiate.
-    fn layer_steps_into(&self, steps: &mut Vec<Step>, l: usize, h_in: &DeviceBuffer, h_out: &DeviceBuffer, kv: Option<(&DeviceBuffer, &DeviceBuffer)>) {
+    fn layer_steps_into(&self, steps: &mut Vec<Step>, l: usize, h_in: &DeviceBuffer, h_out: &DeviceBuffer, kv: Option<(&DeviceBuffer, &DeviceBuffer)>, visit: Option<usize>) {
         let cfg = &self.cfg;
         let ids = self.k();
         let n = self.rows();
@@ -644,9 +728,19 @@ impl Ouro {
             steps.push(block::kv_cache_fill(&self.gpu, KV_APPEND, &s.k, kc, n, nkv, hd));
             steps.push(block::kv_cache_fill(&self.gpu, KV_APPEND, &s.v, vc, n, nkv, hd));
         }
-        match &self.flash {
-            Some(f) => steps.push(block::flash_gqa_causal_fwd(&self.gpu, f, &ga, &s.q, &s.k, &s.v, &s.ctx, &self.lse)),
-            None => steps.extend(block::gqa_fwd(&self.gpu, &ids, &ga, &s.q, &s.k, &s.v, &s.scores, &s.probs, &s.ctx)),
+        match (&self.flash, self.remembers(visit)) {
+            (_, Some((own, mem))) if !mem.is_empty() => self.remembering_attention(steps, own, &mem),
+            (_, remembered) => {
+                if let (Some((own, _)), Some(m)) = (remembered, &self.memory) {
+                    // A visit with nothing to remember still keeps its keys and values for the later passes.
+                    steps.push(self.copy_rows(m.copy_cols, &s.k, &m.k[own], hkv, (1, 0), (1, 0)));
+                    steps.push(self.copy_rows(m.copy_cols, &s.v, &m.v[own], hkv, (1, 0), (1, 0)));
+                }
+                match &self.flash {
+                    Some(f) => steps.push(block::flash_gqa_causal_fwd(&self.gpu, f, &ga, &s.q, &s.k, &s.v, &s.ctx, &self.lse)),
+                    None => steps.extend(block::gqa_fwd(&self.gpu, &ids, &ga, &s.q, &s.k, &s.v, &s.scores, &s.probs, &s.ctx)),
+                }
+            }
         }
         self.linear(steps, &s.ctx, &format!("blocks.{l}.attn.wo.weight"), &s.proj, n, hq, d);
         // Sandwich normalization: the attention output is normalized before the
@@ -683,7 +777,7 @@ impl Ouro {
                 // at the end of every pass, so pass p > 0 consumes the previous
                 // pass's NORMED output, not its pre-norm residual.
                 let h_in: &DeviceBuffer = if l == 0 && p > 0 { &self.hs[p - 1] } else { &self.res[i] };
-                self.layer_steps_into(&mut steps, v.layer, h_in, &self.res[i + 1], None);
+                self.layer_steps_into(&mut steps, v.layer, h_in, &self.res[i + 1], None, Some(i));
                 self.res.round_trip(&self.gpu, &mut steps, i + 1);
                 pass.segment(&mut steps, Some(v.layer));
             }
@@ -781,8 +875,8 @@ impl Ouro {
                 }
                 // Rebuild the layer's internals from its boundary residual.
                 pass.segment(&mut steps, None);
-                self.layer_steps_into(&mut steps, visit.layer, h_in, &self.res[i + 1], None);
-                self.layer_bwd_into(&mut steps, visit.layer, h_in, &g.dres[i + 1], if enters { &g.dhs[p - 1] } else { &g.dres[i] }, enters);
+                self.layer_steps_into(&mut steps, visit.layer, h_in, &self.res[i + 1], None, Some(i));
+                self.layer_bwd_into(&mut steps, visit.layer, h_in, &g.dres[i + 1], if enters { &g.dhs[p - 1] } else { &g.dres[i] }, enters, Some(i));
                 pass.segment(&mut steps, Some(visit.layer));
             }
         }
@@ -796,7 +890,7 @@ impl Ouro {
     /// `dest` receives the input gradient, accumulated with [`AXPY`] when the
     /// input is a pass output that the head already wrote (`acc`).
     #[allow(clippy::too_many_arguments)]
-    fn layer_bwd_into(&self, steps: &mut Vec<Step>, l: usize, h_in: &DeviceBuffer, d_h_out: &DeviceBuffer, dest: &DeviceBuffer, acc: bool) {
+    fn layer_bwd_into(&self, steps: &mut Vec<Step>, l: usize, h_in: &DeviceBuffer, d_h_out: &DeviceBuffer, dest: &DeviceBuffer, acc: bool, visit: Option<usize>) {
         let cfg = &self.cfg;
         let ids = self.k();
         let n = self.rows();
@@ -823,9 +917,15 @@ impl Ouro {
         steps.extend(block::rmsnorm_bwd(&self.gpu, &ids, &s.proj, self.ps.w(&p("ln1_2.weight")), &g.d_xmid, &g.d_proj, &g.rms_inv, Some(self.ps.g(&p("ln1_2.weight"))), d, n, cfg.norm_eps));
         self.linear_dw(steps, &g.d_proj, &s.ctx, &p("attn.wo.weight"), n, hq, d);
         self.linear_dx(steps, &g.d_proj, &p("attn.wo.weight"), &g.d_ctx, n, hq, d, false);
-        match &self.flash {
-            Some(f) => steps.extend(block::flash_gqa_causal_bwd(&self.gpu, f, &ga, &s.q, &s.k, &s.v, &s.ctx, &self.lse, &g.d_ctx, &self.dsum, &g.d_q, &g.d_k, &g.d_v)),
-            None => steps.extend(block::gqa_bwd(&self.gpu, &ids, &ga, &s.q, &s.k, &s.v, &s.probs, &g.d_ctx, &g.d_scores, &g.d_q, &g.d_k, &g.d_v)),
+        match (&self.flash, self.remembers(visit)) {
+            (_, Some((_, mem))) if !mem.is_empty() => self.remembering_attention_bwd(steps, &mem),
+            (Some(f), _) => steps.extend(block::flash_gqa_causal_bwd(&self.gpu, f, &ga, &s.q, &s.k, &s.v, &s.ctx, &self.lse, &g.d_ctx, &self.dsum, &g.d_q, &g.d_k, &g.d_v)),
+            (None, _) => steps.extend(block::gqa_bwd(&self.gpu, &ids, &ga, &s.q, &s.k, &s.v, &s.probs, &g.d_ctx, &g.d_scores, &g.d_q, &g.d_k, &g.d_v)),
+        }
+        // What the later passes' attention sent to this visit's keys and values (already complete: they ran first).
+        if let (Some((own, _)), Some(mg)) = (self.remembers(visit), self.memory.as_ref().and_then(|m| m.grad.as_ref())) {
+            steps.push(self.gpu.step(AXPY, &[&g.d_k, &mg.dk[own]], &[n * hkv, gpu_core::f(1.0)], n * hkv));
+            steps.push(self.gpu.step(AXPY, &[&g.d_v, &mg.dv[own]], &[n * hkv, gpu_core::f(1.0)], n * hkv));
         }
         steps.push(block::rope_bwd(&self.gpu, &ids, &g.d_q, n, nh, hd, hq, self.t, cfg.rope_theta));
         steps.push(block::rope_bwd(&self.gpu, &ids, &g.d_k, n, nkv, hd, hkv, self.t, cfg.rope_theta));
@@ -842,6 +942,78 @@ impl Ouro {
         } else {
             steps.push(self.gpu.step(ADD2, &[&g.d_xmid, &g.d_tmp2, dest], &[n * d], n * d));
         }
+    }
+
+    /// Visit `visit`'s own slot and the earlier slots it remembers, when the plan keeps cross-loop KV memory.
+    fn remembers(&self, visit: Option<usize>) -> Option<(usize, Vec<usize>)> {
+        let i = visit?;
+        self.memory.as_ref()?;
+        Some((self.plan.visits()[i].slot, self.plan.memory_slots(i)))
+    }
+
+    /// `copy_cols` of `cols` columns from every row of `src` (row stride `cols * from.0`, column offset `cols * from.1`)
+    /// into `dst` (row stride `cols * to.0`, offset `cols * to.1`): the interleave and the gathers of [`LoopKv`].
+    fn copy_rows(&self, kernel: usize, src: &DeviceBuffer, dst: &DeviceBuffer, cols: u32, from: (u32, u32), to: (u32, u32)) -> Step {
+        let n = self.rows();
+        self.gpu.step(kernel, &[src, dst], &[n, cols, cols * from.0, cols * from.1, cols * to.0, cols * to.1], n * cols)
+    }
+
+    /// The interleaved attention over the remembered slots `mem` and the visit's own (`own`) keys and values; see
+    /// [`LoopKv`]. Leaves the visit's context in the scratch's `ctx`.
+    fn remembering_attention(&self, steps: &mut Vec<Step>, own: usize, mem: &[usize]) {
+        let (cfg, s) = (&self.cfg, &self.scratch);
+        let m = self.memory.as_ref().expect("a remembering visit has cross-loop memory");
+        let (hq, hkv) = (cfg.q_dim(), cfg.kv_dim());
+        let sources = mem.len() as u32 + 1;
+        steps.push(self.copy_rows(m.copy_cols, &s.k, &m.k[own], hkv, (1, 0), (1, 0)));
+        steps.push(self.copy_rows(m.copy_cols, &s.v, &m.v[own], hkv, (1, 0), (1, 0)));
+        for (i, &slot) in mem.iter().chain(std::iter::once(&own)).enumerate() {
+            steps.push(self.copy_rows(m.copy_cols, &m.k[slot], &m.k_x, hkv, (1, 0), (sources, i as u32)));
+            steps.push(self.copy_rows(m.copy_cols, &m.v[slot], &m.v_x, hkv, (1, 0), (sources, i as u32)));
+            steps.push(self.copy_rows(m.copy_cols, &s.q, &m.q_x, hq, (1, 0), (sources, i as u32)));
+        }
+        let ga = Gqa { b: self.b, t: self.t * sources, n_heads: cfg.n_heads, n_kv_heads: cfg.n_kv_heads, head_dim: cfg.head_dim };
+        steps.extend(block::gqa_fwd(&self.gpu, &self.k(), &ga, &m.q_x, &m.k_x, &m.v_x, &m.scores, &m.probs, &m.ctx_x));
+        steps.push(self.copy_rows(m.copy_cols, &m.ctx_x, &s.ctx, hq, (sources, sources - 1), (1, 0)));
+    }
+
+    /// The backward of [`Self::remembering_attention`] (recomputed just before it): the queries' gradient into `d_q`,
+    /// the own keys' and values' into `d_k`/`d_v`, each remembered slot's added to its accumulator.
+    fn remembering_attention_bwd(&self, steps: &mut Vec<Step>, mem: &[usize]) {
+        let cfg = &self.cfg;
+        let g = self.grad.as_ref().expect("training graph on an inference build");
+        let m = self.memory.as_ref().expect("a remembering visit has cross-loop memory");
+        let mg = m.grad.as_ref().expect("a training build keeps the memory's gradients");
+        let (hq, hkv) = (cfg.q_dim(), cfg.kv_dim());
+        let sources = mem.len() as u32 + 1;
+        let d_ctx_x = &mg.d_ctx_x[sources as usize - 2];
+        steps.push(self.copy_rows(m.copy_cols, &g.d_ctx, d_ctx_x, hq, (1, 0), (sources, sources - 1)));
+        let ga = Gqa { b: self.b, t: self.t * sources, n_heads: cfg.n_heads, n_kv_heads: cfg.n_kv_heads, head_dim: cfg.head_dim };
+        steps.extend(block::gqa_bwd(&self.gpu, &self.k(), &ga, &m.q_x, &m.k_x, &m.v_x, &m.probs, d_ctx_x, &mg.d_scores, &mg.dq_x, &mg.dk_x, &mg.dv_x));
+        // Only the read-out query rows carry a gradient; the copies' rows are exactly zero.
+        steps.push(self.copy_rows(m.copy_cols, &mg.dq_x, &g.d_q, hq, (sources, sources - 1), (1, 0)));
+        steps.push(self.copy_rows(m.copy_cols, &mg.dk_x, &g.d_k, hkv, (sources, sources - 1), (1, 0)));
+        steps.push(self.copy_rows(m.copy_cols, &mg.dv_x, &g.d_v, hkv, (sources, sources - 1), (1, 0)));
+        let n = self.rows();
+        for (i, &slot) in mem.iter().enumerate() {
+            for (dx, acc) in [(&mg.dk_x, &mg.dk[slot]), (&mg.dv_x, &mg.dv[slot])] {
+                steps.push(self.copy_rows(m.copy_cols, dx, &mg.tmp, hkv, (sources, i as u32), (1, 0)));
+                steps.push(self.gpu.step(AXPY, &[acc, &mg.tmp], &[n * hkv, gpu_core::f(1.0)], n * hkv));
+            }
+        }
+    }
+
+    /// A parity tap of the most recent forward's last visit under cross-loop KV memory: its rotated queries and
+    /// context (`[n, q_dim]`) and, for every source it attended (its remembered slots in forward order, then its own),
+    /// the rotated keys and values (`[n, kv_dim]`). `None` without memory.
+    pub fn read_last_attention(&self) -> Option<LastAttention> {
+        let m = self.memory.as_ref()?;
+        let last = self.plan.len() - 1;
+        let (n, hq, hkv) = (self.rows() as usize, self.cfg.q_dim() as usize, self.cfg.kv_dim() as usize);
+        let mut slots = self.plan.memory_slots(last);
+        slots.push(self.plan.visits()[last].slot);
+        let sources = slots.iter().map(|&s| (self.gpu.read(&m.k[s], n * hkv), self.gpu.read(&m.v[s], n * hkv))).collect();
+        Some(LastAttention { q: self.gpu.read(&self.scratch.q, n * hq), ctx: self.gpu.read(&self.scratch.ctx, n * hq), sources })
     }
 
     /// Run the trunk only (all passes and gates).
@@ -997,6 +1169,9 @@ impl model::Model for Ouro {
         }
         if self.streamed.is_some() {
             return Err("ouro: the layers already stream".into());
+        }
+        if self.memory.is_some() {
+            return Err("ouro: cross-loop KV memory is not implemented for a layer-streamed build".into());
         }
         let stream = StreamedStore::convert(&self.gpu, &mut self.ps, cfg.clone(), &model::streamed::blocks_layer).map_err(|e| format!("ouro: {e}"))?;
         self.opt.as_ref().expect("a training build has an optimizer").invalidate();
@@ -1155,6 +1330,11 @@ impl model::Model for Ouro {
             // `adamw_step`, where the layers it loads are the ones it updates.
             assert!(!self.backward_pending.replace(true), "ouro layer-streamed full fine-tune: a second backward before the update (gradient accumulation) is not supported; every micro-batch is its own step");
             return;
+        }
+        if let Some(mg) = self.memory.as_ref().and_then(|m| m.grad.as_ref()) {
+            // The remembered slots' gradients accumulate over one backward, from zero.
+            let clears: Vec<&DeviceBuffer> = mg.dk.iter().chain(&mg.dv).collect();
+            self.gpu.submit(&clears, &[]);
         }
         self.bwd_steps.submit(&self.gpu);
     }

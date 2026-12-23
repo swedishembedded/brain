@@ -108,7 +108,7 @@ pub mod ouro;
 /// `check_ricursive` / `check_ricursive_folded` (src/ricursive.rs) - the Ripple training graph.
 pub mod ricursive;
 pub use inkling2::{check_inkling2, check_inkling2_lora, check_inkling2_shared};
-pub use ouro::{check_ouro, check_ouro_exit_entropy, check_ouro_forced, check_ouro_mirrored};
+pub use ouro::{check_ouro, check_ouro_exit_entropy, check_ouro_forced, check_ouro_memory, check_ouro_mirrored};
 pub mod spectrallm;
 pub use spectrallm::check_spectrallm;
 pub mod huginn;

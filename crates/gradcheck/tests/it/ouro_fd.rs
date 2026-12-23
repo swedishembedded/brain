@@ -9,7 +9,7 @@
 //! same forward are the only evidence that the one parameter set accumulated
 //! all of those uses.
 
-use gradcheck::{check_ouro, check_ouro_exit_entropy, check_ouro_forced, check_ouro_mirrored, Report};
+use gradcheck::{check_ouro, check_ouro_exit_entropy, check_ouro_forced, check_ouro_memory, check_ouro_mirrored, elementwise_check, Report};
 
 const ATOL: f32 = 4e-3;
 const RTOL: f32 = 8.0e-2;
@@ -72,5 +72,40 @@ fn ouro_forced_passes_accumulate_the_passes_they_run() {
     }
     for passes in [1u32, 2] {
         gate(check_ouro_forced(7, passes), &format!("tiny ouro forced to {passes} passes"));
+    }
+}
+
+/// Cross-loop KV memory: every later pass's attention over a layer's earlier keys and values sends its gradient back
+/// into those passes' `dk`/`dv`. The directional check covers every tensor; the key and value projections, which
+/// collect that gradient, are also checked entry by entry (a shared parameter, testing rule 2), unforced and forced to
+/// two passes.
+#[brain_testutil::test]
+fn ouro_cross_loop_memory_sends_gradient_to_the_earlier_passes() {
+    if brain_testutil::gpu_tests_skipped() {
+        return;
+    }
+    for forced in [None, Some(2u32)] {
+        gate(check_ouro_memory(5, forced), &format!("tiny ouro with cross-loop memory, forced {forced:?}"));
+    }
+    let cfg = ouro::OuroConfig { loop_memory: model::looped::LoopMemory::SameLayer, ..ouro::OuroConfig::tiny() };
+    let mut init = ouro::init::init_weights(&cfg, 5);
+    // Sharpened queries and keys: at the drawn scale the attention is nearly uniform and a key's gradient is too small
+    // for the tolerance to tell a missing pass's share from rounding (a backward that dropped the remembered keys'
+    // gradient passed the unsharpened check).
+    for (_, w) in init.iter_mut().filter(|(n, _)| n.ends_with("attn.wq.weight") || n.ends_with("attn.wk.weight")) {
+        w.iter_mut().for_each(|x| *x *= 12.0);
+    }
+    let m = ouro::model::Ouro::new_train(cfg, 2, 4, &init);
+    let x: Vec<u32> = (0..8).map(|i| (i * 7 + 1) % 29).collect();
+    let y: Vec<u32> = (0..8).map(|i| (i * 7 + 2) % 29).collect();
+    model::Model::set_batch(&m, model::Batch::Lm { tokens: &x, targets: &y });
+    // The entries are compared at 4e-4 absolute, a tenth of the directional gate: an f32 loss differenced at a 1e-3 step
+    // resolves about 1.2e-4 (the correct backward's worst entry measured 1.4e-4), and a backward that drops the
+    // remembered keys' gradient misses by 1.4e-3 and more.
+    for name in ["blocks.0.attn.wk.weight", "blocks.1.attn.wk.weight", "blocks.1.attn.wv.weight"] {
+        let report = elementwise_check(&m, name, 1e-3);
+        report.print();
+        let fails = report.failures(4e-4, 8e-2);
+        assert!(fails.is_empty(), "{name}: {:?}", fails.iter().map(|c| (&c.param, c.abs_err, c.rel_err)).collect::<Vec<_>>());
     }
 }

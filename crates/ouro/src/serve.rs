@@ -287,6 +287,9 @@ impl Engine {
         let allocs = (0..cfg.total_ut_steps).map(|_| BlockAllocator::new(num_blocks, block_size)).collect();
         let hkv = cfg.kv_dim() as u64;
         let plan = cfg.visit_plan()?;
+        if plan.loop_memory() != ::model::looped::LoopMemory::Own {
+            return Err("ouro: the paged engine has no cross-loop KV memory (loop_memory: same_layer): its attention reads each visit's own pages".into());
+        }
         let k_pool = (0..plan.slots()).map(|_| gpu.storage(max_tokens as u64 * hkv)).collect();
         let v_pool = (0..plan.slots()).map(|_| gpu.storage(max_tokens as u64 * hkv)).collect();
         let mut ops = Ops::new(gpu.share())?;

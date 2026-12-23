@@ -50,6 +50,14 @@ last takes the remaining mass) and every per-pass buffer is sized for them; a
 count outside `1..=total_ut_steps` is refused, and an inference build always
 runs every pass.
 
+A configuration may also give each pass cross-loop KV memory (`"loop_memory":
+"same_layer"` in `config.json`; absent or `"own"` is the released model): a
+layer's attention in pass `p` reads, beside its own keys and values, those of
+the same layer's earlier passes, causally by position, under one softmax. The
+training forward and backward and the full forward implement it (the earlier
+passes' key and value projections collect the later passes' gradient); the
+cached decode and the paged serving engine refuse such a checkpoint by name.
+
 Full fine-tuning of the released checkpoint does not fit one 24 GB card -
 weights, gradients and AdamW moments are four times its 10.7 GB of fp32
 weights - so a real run updates on the host tier; the gradients and the
