@@ -271,6 +271,8 @@ fn pipelines() -> &'static [(&'static str, &'static str)] {
         v.extend(model::kv_tier::fp8_pool_pipelines());
         v.extend(model::kv_tier::flash_decode_pipelines(&DECODE_SHAPES, &[KvTier::F32, KvTier::INT8, KvTier::FP8]));
         v.push(("splice", kernels::SPLICE));
+        // muP's query factor ([`QwenConfig::query_factor`]), resolved by name.
+        v.push(("grad_scale", kernels::GRAD_SCALE));
         v.extend(model::readout::DRAW_KERNELS);
         v.extend(model::lsa::binding::kernel_pipelines(&LSA_SHAPES, &LSA_EXTRA_GROUPS, &[model::paged_sparse::PackedKv::Int8, model::paged_sparse::PackedKv::Fp8], true));
         v
@@ -1356,11 +1358,11 @@ impl Engine {
 
     /// Whether this engine can hold `tiers`: every tier it names is a serving tier (F32, I8, BF16,
     /// F16, NF4, Q4, and the K-quants Q4K/Q8K a GGUF checkpoint stores), bf16 and f16 are not both used (one inline-decode kernel set is built), and the tensors
-    /// fused into one GEMM ([`model::Model::coupled_tensors`]) take one tier; and whether it can serve `cfg` at all (a muP attention scale it does not apply,
-    /// [`QwenConfig::check_standard_attention`]). A refusal names the rule.
+    /// fused into one GEMM ([`model::Model::coupled_tensors`]) take one tier; and whether it can serve `cfg` at all (HiRes
+    /// residual streams it does not implement, [`QwenConfig::check_one_residual_width`]). A refusal names the rule. A muP
+    /// attention scale is served: the rotated queries take [`QwenConfig::query_factor`] before attention.
     pub fn check_tiers(cfg: &QwenConfig, tiers: &TierPolicy) -> Result<(), String> {
-        // Every serving entry point asks this before building; the paged kernels attend at 1/sqrt(head_dim).
-        cfg.check_standard_attention("the paged engine")?;
+        // Every serving entry point asks this before building.
         cfg.check_one_residual_width("the paged engine")?;
         if let Some(bad) = tiers.dtypes().find(|t| !matches!(t, Dtype::F32 | Dtype::I8 | Dtype::BF16 | Dtype::F16 | Dtype::NF4 | Dtype::Q4 | Dtype::Q4K | Dtype::Q8K)) {
             return Err(format!("{bad:?} weights are not a serving tier (F32, I8, BF16, F16, NF4, Q4, Q4K, Q8K)"));
@@ -3443,6 +3445,13 @@ impl Engine {
             let qk_paired = self.kv_int8 && self.qk_norm_rope_pair(&mut s, (q_src, q_norm, &sc.q), (k_src, k_norm, &sc.k), b, theta);
             if !qk_paired {
                 self.qk_norm_rope(&mut s, q_src, q_norm, &sc.q, hd, nh, b * nh, theta);
+            }
+            // muP's 1/head_dim logit scale: the rotated queries times 1/sqrt(head_dim), in place, so every attention
+            // kernel below (each scaling by 1/sqrt(head_dim)) attends at 1/head_dim, as the training forward does.
+            // Nothing is dispatched at the standard scale.
+            if let Some(factor) = self.cfg.query_factor() {
+                let scale = g.kernel_index("grad_scale").expect("grad_scale is registered");
+                s.push(g.step(scale, &[&sc.q], &[b * hq, factor.to_bits()], b * hq));
             }
             if let Some((queries, base)) = &self.capture {
                 let splice = g.kernel_index("splice").expect("splice is registered");

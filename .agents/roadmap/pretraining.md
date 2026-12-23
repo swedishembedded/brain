@@ -218,8 +218,12 @@ since their forwards have no such scale. Tests: `qwen3` `it::mup_attention` (at 
 two, so a muP model with its query projection times four equals the standard model bit for bit: loss, log-probabilities,
 every gradient, the query gradient at exactly a quarter; the scale changes the loss on the same weights; header and
 `config.json` round trips; refusals), `gradcheck` `it::decoder_variants_fd` (muP variant, full and LoRA), `model`
-`init_spec::tests::mup_selects_the_inverse_head_dim_attention_scale`. Open: the paged engine and cached decode applying
-the scale (a query factor in their RoPE step) so a muP checkpoint can be served.
+`init_spec::tests::mup_selects_the_inverse_head_dim_attention_scale`. Served (2026-12-23, `pt/switches`): the cached
+decode (chunked prefill and decode step, `Qwen::query_factor_step`) and the paged engine (after the query's norm and
+RoPE, the engine's `grad_scale` kernel) multiply the rotated queries by the factor; `Engine::check_tiers` and the decode
+builds no longer refuse muP (HiRes still). Tests: `qwen3` `it::mup_attention` (the folded muP/standard pair decodes the
+same hidden states, and serves the same greedy tokens and log-probabilities through the scheduler, bit for bit; muP on
+the standard weights differs). The GGUF and NPU exports still refuse by name.
 
 PT-B17 selective LM-head work, training-efficiency A6 (done 2026-12-23): `model::head_ce::LiveChunks`
 (`HeadCe::live_chunks` over the labels as the forward lays them out) and `HeadCe::{forward_steps_live,
@@ -308,7 +312,8 @@ from its own keys alone; pass 0 equal to the released plan bit for bit; refusals
 `it::ouro_fd::ouro_cross_loop_memory_sends_gradient_to_the_earlier_passes` (directional, unforced and forced to two
 passes, and the key and value projections entry by entry on sharpened queries and keys at 4e-4: a backward without the
 remembered keys' gradient fails it, mutation-checked). Open: the paged engine and cached decode reading the remembered
-pages; the memory visits run the
+pages (not small: a memory visit's query attends over `M + 1` slots' caches under one softmax, which the decode kernels,
+one cache buffer per attention, do not express; left refused by name, decided 2026-12-23); the memory visits run the
 materialized attention (`S^2 t^2` scores), not the flash kernels. A from-scratch
 configuration option of a standard run since 2026-12-23 (below).
 

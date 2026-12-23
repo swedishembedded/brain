@@ -95,8 +95,8 @@ included):
    in the checkpoint's `init.json` (`brain::InitManifest`). muP also asks for
    the `1/head_dim` attention scale: qwen3 records it in the checkpoint's
    `config.json` (`attention_multiplier`, the `transformers` name of the
-   softmax scale) and trains with it, but its paged engine, cached decode and
-   GGUF export refuse such a checkpoint by name until they apply it; ouro,
+   softmax scale), trains, decodes and serves with it, and its GGUF export
+   refuses such a checkpoint by name; ouro,
    qwen35 and qwen35moe, whose forwards have no muP scale, refuse a `mup`
    spec;
 2. `brain::Pretrain` (served: `pretrain`) trains every weight on raw text with

@@ -49,9 +49,9 @@ pub struct QwenConfig {
     /// The attention logit scale: the standard `1/sqrt(head_dim)`, or muP's
     /// `1/head_dim` for a model initialized under muP
     /// ([`model::init_spec::InitSpec::attention_scale`]). The training forward
-    /// and backward apply it (the rotated queries times `1/sqrt(head_dim)`);
-    /// the cached decode, the paged engine and the exports refuse it by name
-    /// ([`Self::check_standard_attention`]).
+    /// and backward, the cached decode and the paged engine apply it (the
+    /// rotated queries times `1/sqrt(head_dim)`); the GGUF and NPU exports
+    /// refuse it by name ([`Self::check_standard_attention`]).
     pub attention_scale: model::init_spec::AttentionScale,
     /// Hierarchical residual streams ([`model::hires`]): `Some(outer)` carries the residual stream, the embedding,
     /// the final norm and the head `outer` wide while every sublayer computes at `d_model`, reading the stream through
@@ -349,14 +349,14 @@ impl QwenConfig {
         self.attention_scale.query_factor(self.head_dim)
     }
 
-    /// Refuses a configuration whose attention `path` (the cached decode, the paged engine, an export) does not
-    /// apply: muP's `1/head_dim` logit scale is applied by the training forward and backward only, and a path
-    /// that attends at `1/sqrt(head_dim)` would compute a different model.
+    /// Refuses a configuration whose attention `path` (an export to a runtime with no such setting) does not apply:
+    /// muP's `1/head_dim` logit scale is applied by brain's training forward and backward, cached decode and paged
+    /// engine, and a path that attends at `1/sqrt(head_dim)` would compute a different model.
     pub fn check_standard_attention(&self, path: &str) -> Result<(), String> {
         match self.attention_scale {
             model::init_spec::AttentionScale::InvSqrtHeadDim => Ok(()),
             model::init_spec::AttentionScale::InvHeadDim => Err(format!(
-                "{path}: this checkpoint attends with muP's 1/head_dim logit scale (`attention_scale: inv_head_dim`), which {path} does not apply; it is applied by the training forward and backward only"
+                "{path}: this checkpoint attends with muP's 1/head_dim logit scale (`attention_scale: inv_head_dim`), which {path} does not apply; brain's own training, decode and serving paths apply it"
             )),
         }
     }

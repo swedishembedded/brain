@@ -36,6 +36,7 @@ major version; a new capability bumps the minor version, a fix the patch version
 - Resharding: `brain::DataParallel::reshard_from` continues a resumable data-parallel run saved by a group of another size (every SDK trainer passes it to its fit loop); the served `pretrain`, resubmitted under its `resume_key` with another count of two or more of one server's cards and the same named `sharding`, continues as a deliberate reshard (run records gain `across_layouts`, `state`, `reshards` and `resharded_from`; a record written before is never resharded).
 - The PipeTempo experiment arm as a pretraining run: `brain::Pretrain::pipetempo(stage_lr, clip)` and the served `pretrain` params `pipetempo` and `stages`, over two or more pipeline stages, driven by its own `model::pipetempo::TempoFit`, reported as the arm (`resolved.pipetempo`, `FineTuneProgress::tempo`, the step frame's `pipetempo`, `PretrainOutcome::tempo`; `resolved.pipeline_schedule` null), resumable at segment boundaries; `brain::{StageLr, TempoSpec, TempoSegmentReport, TempoStageReport}`.
 - `modelcost::train_pricer` prices huginn's training work (prelude, core at its mean recurrence, coda).
+- qwen3's cached decode and paged engine serve a muP checkpoint (`attention_scale: inv_head_dim`), which they refused; the GGUF and NPU exports still refuse it.
 
 ### Breaking Changes
 

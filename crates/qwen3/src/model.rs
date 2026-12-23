@@ -1486,7 +1486,7 @@ impl Qwen {
         );
         assert!(!(decode_only && train), "decode-only build is inference-only");
         if decode_only {
-            if let Err(e) = cfg.check_standard_attention("the cached decode").and(cfg.check_one_residual_width("the cached decode")) {
+            if let Err(e) = cfg.check_one_residual_width("the cached decode") {
                 panic!("qwen3: {e}");
             }
         }
@@ -2439,6 +2439,15 @@ impl Qwen {
     /// `pos..pos + rows` - a decode step (`rows = 1`) or a prefill chunk: the
     /// declared `rope_scaling` table when there is one, else the analytic
     /// `theta` schedule.
+    /// muP's query factor ([`QwenConfig::query_factor`]) on `rows` rotated query rows of the cached paths, in place, so
+    /// the cached attention attends at the scale the training forward does; nothing at the standard scale.
+    fn query_factor_step(&self, s: &mut Vec<Step>, q: &DeviceBuffer, rows: u32) {
+        if let Some(factor) = self.cfg.query_factor() {
+            let n = rows * self.cfg.q_dim();
+            s.push(self.gpu.step(GRAD_SCALE, &[q], &[n, factor.to_bits()], n));
+        }
+    }
+
     fn rope_at_steps(&self, s: &mut Vec<Step>, q: &DeviceBuffer, k: &DeviceBuffer, rows: u32, pos: u32) {
         let c = &self.cfg;
         let (nh, nkv, hd) = (c.n_heads, c.n_kv_heads, c.head_dim);
@@ -3009,6 +3018,7 @@ impl Qwen {
         match attend {
             Attend::Cache { start } => {
                 self.rope_at_steps(s, q_buf, k_buf, n, start);
+                self.query_factor_step(s, q_buf, n);
                 let kv = self.kv_cache();
                 s.extend(block::gqa_chunk_step(&self.gpu, &Self::chunk_ids(), nh, nkv, hd, 0, start, n, self.t, q_buf, k_buf, &lb.v, &kv.k[l], &kv.v[l], &self.chunk_blocks, &self.chunk_seq_lens, &self.scores, &lb.probs, &lb.ctx));
             }
@@ -4570,8 +4580,8 @@ impl Qwen {
 
     /// The decode KV cache, allocated on first use by a training build.
     fn kv_cache(&self) -> &KvCache {
-        // Every cached path (decode steps, chunked prefill) attends through this cache, at 1/sqrt(head_dim).
-        if let Err(e) = self.cfg.check_standard_attention("the cached decode").and(self.cfg.check_one_residual_width("the cached decode")) {
+        // Every cached path (decode steps, chunked prefill) attends through this cache, over one residual width.
+        if let Err(e) = self.cfg.check_one_residual_width("the cached decode") {
             panic!("qwen3: {e}");
         }
         self.kv.get_or_init(|| KvCache::new(&self.gpu, self.cfg.n_layers, self.t as u64 * self.cfg.kv_dim() as u64))
@@ -5016,6 +5026,7 @@ impl Qwen {
                     }
                 },
             }
+            self.query_factor_step(&mut s, q_buf, 1);
             // Hoisted to model::block (see Self::decode_ids's doc) -- same
             // append+decode-attend dispatch this function always did, now
             // shared with qwen3omnimoe::thinker instead of duplicated.

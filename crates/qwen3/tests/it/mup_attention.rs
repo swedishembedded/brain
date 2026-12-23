@@ -16,7 +16,8 @@
 //!   quarter. That is the standard path and the muP path held to each other with nothing but the factor between
 //!   them (its finite-difference gradient check is `gradcheck` `it::decoder_variants_fd`).
 //! * A configuration at the standard scale writes exactly the headers it always wrote.
-//! * The cached decode, the paged engine and the GGUF export refuse a muP checkpoint by name.
+//! * The cached decode and the paged engine serve a muP checkpoint: the same folded pair decodes the same hidden states
+//!   and greedy tokens with the same log-probabilities bit for bit. The GGUF export refuses it by name.
 
 use std::collections::HashMap;
 
@@ -108,21 +109,54 @@ fn the_scale_is_recorded_in_the_configuration_and_read_back() {
     assert!(qwen3::hf::decoder_config(&odd.to_string()).unwrap_err().contains("attention_multiplier"));
 }
 
+/// The standard model and the muP model with its query projection times four, the pair the training forward holds
+/// to each other bit for bit.
+fn folded_pair() -> (HashMap<String, Vec<f32>>, HashMap<String, Vec<f32>>) {
+    // seed: one fixed problem both paths are compared on
+    let w = qwen3::init_weights(&standard(), 0x2e);
+    let mut folded = w.clone();
+    for l in 0..standard().n_layers {
+        for v in folded.get_mut(&format!("blocks.{l}.attn.wq.weight")).unwrap() {
+            *v *= 4.0;
+        }
+    }
+    (w, folded)
+}
+
 #[brain_testutil::test]
-fn serving_and_the_gguf_export_refuse_a_mup_checkpoint_by_name() {
-    let e = qwen3::serve::Engine::check_tiers(&mup(), &model::ops::TierPolicy::uniform(gpu_core::select::Dtype::F32)).unwrap_err();
-    assert!(e.contains("paged engine") && e.contains("muP"), "{e}");
-    assert!(qwen3::serve::Engine::check_tiers(&standard(), &model::ops::TierPolicy::uniform(gpu_core::select::Dtype::F32)).is_ok());
+fn the_cached_decode_serves_a_mup_checkpoint_at_its_scale() {
+    let (w, folded) = folded_pair();
+    let decode = |cfg: QwenConfig, w: &HashMap<String, Vec<f32>>| -> Vec<u32> {
+        let m = Qwen::from_tensors_decode(cfg, w, 8);
+        m.reset_cache();
+        (0..6u32).flat_map(|t| m.step((t * 5 + 1) % 23)).map(f32::to_bits).collect()
+    };
+    assert_eq!(decode(mup(), &folded), decode(standard(), &w), "every decoded hidden state, bit for bit");
+    assert_ne!(decode(mup(), &w), decode(standard(), &w), "muP on the standard weights attends differently");
+}
+
+#[brain_testutil::test]
+fn the_paged_engine_serves_a_mup_checkpoint_and_the_gguf_export_refuses_it_by_name() {
+    use model::serve::{Request, SampleParams, Scheduler};
+    let f32_tiers = model::ops::TierPolicy::uniform(gpu_core::select::Dtype::F32);
+    assert!(qwen3::serve::Engine::check_tiers(&mup(), &f32_tiers).is_ok());
+    let (w, folded) = folded_pair();
+    let serve = |cfg: QwenConfig, w: &HashMap<String, Vec<f32>>| -> (Vec<u32>, Vec<u32>) {
+        let engine = qwen3::serve::Engine::from_source_tiers(cfg, w, 16, 4, 1, 2, 32, false, &f32_tiers);
+        let mut sched = Scheduler::new(engine, 1);
+        let id = sched.submit_sampled(Request { prompt: vec![1, 6, 11, 16, 21], max_new: 6, stop: vec![] }, SampleParams::greedy(), 0);
+        loop {
+            let report = sched.step_report();
+            let lps: HashMap<u64, Vec<f32>> = report.completed_logprobs.into_iter().collect();
+            if let Some((_, tokens)) = report.completed.into_iter().find(|(done, _)| *done == id) {
+                return (tokens, bits(&lps[&id]));
+            }
+        }
+    };
+    assert_eq!(serve(mup(), &folded), serve(standard(), &w), "the greedy tokens and their log-probabilities, bit for bit");
     let w = qwen3::init_weights(&mup(), 1);
     let dir = std::env::temp_dir().join(format!("qwen3-mup-gguf-{}", std::process::id()));
     let opts = qwen3::export::GgufExport { dtype: qwen3::export::GgufDtype::F16, tokenizer_dir: &dir, name: "m" };
     let e = qwen3::export::export_gguf(&w, &mup(), &dir.join("m.gguf"), &opts, &mut || true).unwrap_err();
     assert!(e.contains("GGUF") && e.contains("muP"), "{e}");
-}
-
-#[brain_testutil::test]
-#[should_panic(expected = "the cached decode: this checkpoint attends with muP's 1/head_dim logit scale")]
-fn the_cached_decode_refuses_a_mup_checkpoint_by_name() {
-    let w = qwen3::init_weights(&mup(), 1);
-    Qwen::from_tensors_decode(mup(), &w, 8);
 }
