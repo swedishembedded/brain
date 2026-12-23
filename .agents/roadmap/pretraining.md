@@ -170,6 +170,22 @@ host read of two `[tokens, experts]` buffers per layer per forward; a layer-stre
 `qwen35moe` `it::moe_diagnostics` (a zero router: entropy `ln E`, the first `top_k` experts loaded, the rest
 inactive with an exactly zero gradient; a random router: entropy inside `(0, ln E)`, gradient zero iff unloaded).
 
+PT-B18 model growth (done 2026-12-23, part): `modelopt::surgery::growth`: `grow_depth` (keep, copy, identity
+insertion with zeroed output leaves), `grow_channels` (Net2Net split over declared `ChannelDim`s: MLP width, attention
+KV groups with their query heads), `grow_experts` (copies with their router rows over declared `ExpertBank`s),
+`upcycle_to_moe` (dense MLPs to banks of identical experts under a drawn router, extra paths zeroed),
+`reinit_vocabulary` (rows carried by a declared token map, the rest drawn; ids
+remapped), each a `Growth` (change, tensor mapping, `OptimizerMigration`: unchanged tensors carry moments, new or
+reshaped ones reset) gathered in a `Lineage` (`brain.lineage/v1`: parent digest, architecture, edits, measured
+`Deviation`: max logit difference and mean KL). Function preservation is claimed for identity insertion (equal logits
+exactly) and channel splits (within `1e-5` of the largest logit) on a tiny qwen3, and for upcycling a tiny qwen35 into
+a qwen35moe (within `1e-4` of the largest logit: renormalized top-k over identical experts, shared-expert down
+projection zero), all by `modelopt` `it::growth`; layer copies, expert copies and vocabulary re-initialization report
+their deviation. `OptimizerMigration::apply` moves a trained parent's AdamW moments onto the grown model through
+`Model::read_moments`/`write_moments` (`it::growth::a_growth_migrates_the_parents_optimizer_state`). Open: qwen3 and
+the qwen35 families do not declare their `SurgeryGraph` growth dimensions (the tests build them); the migration is
+not wired into a resumed run's on-disk state (a growth starts a new run identity).
+
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
 
@@ -261,9 +277,8 @@ WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
   eliminated work reported, not inferred.
 
 WP-07 architecture (B-016..B-020)
-- PT-B18 Model growth: depth (layer duplication), width, heads, experts and dense-to-MoE over
-  `modelopt::surgery`, each with a lineage manifest, optimizer-state migration and a measured output
-  deviation; function preservation claimed only where an equal-logits test proves it.
+- PT-B18 (rest, see Status) the families declaring their growth dimensions; the migration applied to an
+  on-disk resume state of a grown run.
 - PT-B19 Hierarchical residual streams (HiRes) as a shared component; looped prelude/core/coda options
   on `model::looped` with cross-loop KV memory (MoLT); temporary intermediate LM head for MoE (LLAL);
   each with forward/backward goldens and gradcheck.

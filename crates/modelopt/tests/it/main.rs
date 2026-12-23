@@ -14,6 +14,7 @@ mod autoquant;
 mod edit;
 mod edit_qwen35;
 mod edit_trainers;
+mod growth;
 mod prune;
 mod surgery;
 

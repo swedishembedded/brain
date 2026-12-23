@@ -31,6 +31,9 @@
 //!   ids a byte-level BPE tokenizer must keep for a corpus and rewrites its
 //!   files.
 //!
+//! Growth goes the other way ([`growth`]): [`grow_depth`], [`grow_channels`] (width and heads),
+//! [`grow_experts`], [`upcycle_to_moe`] and [`reinit_vocabulary`] make a checkpoint larger or move it to a new tokenizer, each recorded in a [`Lineage`].
+//!
 //! The scores an edit is chosen by come from calibration ([`scores`]): any
 //! [`model::Model`]'s curvature (the Fisher and group-Taylor estimates) and
 //! activation statistics the model's own probe collects.
@@ -39,6 +42,7 @@ pub mod bpe;
 pub mod calibration;
 mod channels;
 mod fold;
+pub mod growth;
 mod layers;
 pub mod plan;
 pub mod scores;
@@ -53,6 +57,7 @@ use serde_json::Value;
 
 pub use channels::{mask_channels, select_channels};
 pub use fold::fold_embedding;
+pub use growth::{deviation, grow_channels, grow_depth, grow_experts, reinit_vocabulary, upcycle_to_moe, Deviation, ExpertBank, Growth, LayerSource, Lineage, OptimizerMigration, Upcycle, UpcycleLayer};
 pub use layers::{greedy_removal, mask_layers, remove_layers, with_layers_masked};
 pub use stream::{basis_from_covariance, basis_within_groups, gain_groups, rotate_stream, Basis, BasisKind, SharedNormFit};
 pub use vocab::trim_vocabulary;
