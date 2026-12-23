@@ -92,6 +92,7 @@ mod mup_attention;
 mod mm_pipeline;
 mod mm_splice_regions;
 mod no_kernel_names;
+mod objective_heads_state;
 mod parity;
 mod peft_export;
 mod pipeline_schedules;

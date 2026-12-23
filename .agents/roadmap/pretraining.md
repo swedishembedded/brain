@@ -75,7 +75,12 @@ and alignment terms own `[d, d]` (or `[d_t, d_s]`) heads, identity-initialised, 
 the model's (clipped on their own norm), dropped at `until`, never checkpointed; their weights and moments are part of
 the exact-resume state (`Model::{objective_state, restore_objective_state}`, tensors `aux:<head>.{w,m,v}`; heads are
 f32-representable from initialization so the state holds them exactly), and a resumed run ends where the straight one
-does (`sdk/tests/it/from_scratch.rs::a_resumed_run_with_auxiliary_heads_ends_where_the_straight_run_ends`). A trainer opts in through `Model::{objective_support, set_objectives, objective_reports}` (capability
+does (`sdk/tests/it/from_scratch.rs::a_resumed_run_with_auxiliary_heads_ends_where_the_straight_run_ends`). Heads stepped by a host optimizer (`Model::step_objective_heads`)
+are the same state, saved and restored bit for bit (`qwen3/tests/it/objective_heads_state.rs`). Found while checking it,
+not fixed here (the optimizer work's): a pretraining run with a host optimizer (`optimizer` lion) stopped at a periodic
+save cannot be resumed exactly. Its save commits the store's offload optimizer, which the host optimizer never stepped
+("the run has absorbed 2 updates, the host optimizer state 0"). With that commit skipped, the resumed weights still
+differ from the straight run's, with or without objective terms. A trainer opts in through `Model::{objective_support, set_objectives, objective_reports}` (capability
 `ObjectiveTerms`; a family without is refused by name before training): qwen3 reads its final hidden states, LM head
 and residual stream and adds the terms' gradients through `enable_hidden_grad`/`enable_residual_grad` and its head's
 gradient after the backward; a distill/hidden_align teacher is a forward-only qwen3 on the same device.
