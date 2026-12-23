@@ -136,7 +136,7 @@ largest tensor twice over) and takes no card. The result is `{"status": "complet
 ## A model from nothing
 
 Two more checkpoint actions create a model and pretrain it, for any architecture that declares a from-scratch
-initialization (`ouro`, `qwen3`; the SDK's `brain::from_scratch_architectures` lists them). The sequence is
+initialization (`ouro`, `qwen3`, `qwen35`, `qwen35moe`; the SDK's `brain::from_scratch_architectures` lists them). The sequence is
 `init_model`, then `pretrain`, then `full_train` on chat records, each installing its checkpoint for the next.
 
 **`init_model`** learns a byte-level BPE vocabulary on a text corpus, checks a chat template and writes a randomly
@@ -156,7 +156,9 @@ initialised checkpoint. It is host work and takes no card.
 
 The checkpoint holds the weights (`model.brain.safetensors` for a brain-format family, a `transformers` directory
 for qwen3), `tokenizer.json`, `tokenizer_config.json` (the template and the special tokens) and
-`generation_config.json` (the eos id). The report adds `arch`, `seed`, `vocab_size`, `merges`, `params`, `config`,
+`generation_config.json` (the eos id) and `init.json`, the record of the initialization (`brain.init/v1`: the spec,
+the generator and seed, every parameter's role, distribution, standard deviation, bound and muP learning-rate scale,
+the shared and the vocabulary-dependent parameters). The report adds `arch`, `seed`, `vocab_size`, `merges`, `params`, `config`,
 `tokenizer_digest` and `tool_calls` (the template serves tool calls).
 
 **`pretrain`** trains every weight of a base on raw text: each document of the corpus is encoded with the base's own

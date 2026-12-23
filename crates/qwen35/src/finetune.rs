@@ -529,6 +529,34 @@ impl model::finetune::ChatTrainer for Qwen35Trainer {
     fn export_checkpoint(trained: &Path, tokenizer_dir: &Path, out: &Path, adapter: Option<&Path>, keep_going: &mut dyn FnMut() -> bool) -> Result<(), String> {
         model::finetune::export_brain_checkpoint("qwen35", trained, tokenizer_dir, out, adapter, keep_going)
     }
+
+    const FROM_SCRATCH: bool = true;
+
+    /// The Hugging Face `config.json` spelling ([`crate::fp8_source::hf_config_value`]).
+    fn init_params(config: &serde_json::Value) -> Result<u64, String> {
+        let cfg = crate::fp8_source::hf_config_value(config)?;
+        Ok(cfg.param_list().iter().map(|(_, n)| *n as u64).sum())
+    }
+
+    /// The tensors of [`crate::init::init_weights_spec`] at `seed`, written as the brain checkpoint a full fine-tune
+    /// exports ([`model::finetune::BRAIN_WEIGHTS_FILE`], the config in its header), which [`open_base`] opens.
+    fn init_checkpoint(config: &serde_json::Value, init: &model::init_spec::InitSpec, seed: u64, out_dir: &Path) -> Result<model::init_spec::InitManifest, String> {
+        let cfg = crate::fp8_source::hf_config_value(config)?;
+        let (mut weights, manifest) = crate::init::init_weights_spec(&cfg, init, seed)?;
+        let tensors: Vec<(String, Vec<u64>, Vec<f32>)> = cfg
+            .param_list()
+            .into_iter()
+            .map(|(name, numel)| {
+                let w = weights.remove(&name).ok_or_else(|| format!("qwen35 init: no tensor {name}"))?;
+                Ok((name, vec![numel as u64], w))
+            })
+            .collect::<Result<_, String>>()?;
+        let path = out_dir.join(model::finetune::BRAIN_WEIGHTS_FILE);
+        let name = path.to_str().ok_or_else(|| format!("{}: not a UTF-8 path", path.display()))?;
+        let card = checkpoint::st::ModelCard::new("brain/qwen35", "qwen35");
+        checkpoint::st::save_safetensors(name, &tensors, &cfg.to_json(), Some(&card)).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(manifest)
+    }
 }
 
 /// [`finetune_lora_controlled`] that also scores the prepared datasets in

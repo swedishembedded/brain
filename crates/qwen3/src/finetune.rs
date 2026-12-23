@@ -938,13 +938,14 @@ impl model::finetune::ChatTrainer for Qwen3Trainer {
         Ok(model::ModelConfig::param_list(&cfg).iter().map(|(_, n)| *n as u64).sum())
     }
 
-    /// [`crate::init::init_weights`] at `seed`, written as the `transformers` directory a full fine-tune exports
+    /// [`crate::init::init_weights_spec`] at `seed`, written as the `transformers` directory a full fine-tune exports
     /// (`config.json` and one f32 `model.safetensors`), which every qwen3 loader opens.
-    fn init_checkpoint(config: &serde_json::Value, seed: u64, out_dir: &Path) -> Result<(), String> {
+    fn init_checkpoint(config: &serde_json::Value, init: &model::init_spec::InitSpec, seed: u64, out_dir: &Path) -> Result<model::init_spec::InitManifest, String> {
         let cfg = crate::hf::decoder_config(&config.to_string())?;
-        let weights = crate::init::init_weights(&cfg, seed);
+        let (weights, manifest) = crate::init::init_weights_spec(&cfg, init, seed)?;
         let opts = crate::export::HfExport { dtype: crate::export::HfDtype::F32, shard_bytes: u64::MAX, tokenizer_dir: None, adapter: None };
-        crate::export::export_hf(&weights, &cfg, out_dir, &opts, &mut || true)
+        crate::export::export_hf(&weights, &cfg, out_dir, &opts, &mut || true)?;
+        Ok(manifest)
     }
 
     fn preference_margins(

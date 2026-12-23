@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-use brain::{ChatFullFineTune, FineTuneStatus, ModelInit, Pretrain};
+use brain::{ChatFullFineTune, FineTuneStatus, InitDistribution, InitSpec, ModelInit, Mup, Pretrain};
 
 use crate::chat_fixture::TempDir;
 
@@ -52,6 +52,21 @@ pub fn tiny_config(arch: &str) -> Option<serde_json::Value> {
             "num_attention_heads": 2, "num_key_value_heads": 2, "head_dim": 16, "intermediate_size": 64,
             "max_position_embeddings": 512, "rope_theta": 10000.0, "rms_norm_eps": 1e-6, "total_ut_steps": 2,
             "tie_word_embeddings": false
+        })),
+        "qwen35" => Some(serde_json::json!({
+            "architectures": ["Qwen3_5ForCausalLM"], "model_type": "qwen3_5_text", "hidden_size": 32, "num_hidden_layers": 2,
+            "num_attention_heads": 2, "num_key_value_heads": 1, "head_dim": 16, "intermediate_size": 64,
+            "max_position_embeddings": 512, "rope_theta": 10000.0, "rms_norm_eps": 1e-6, "partial_rotary_factor": 0.5,
+            "mrope_section": [2, 1, 1], "full_attention_interval": 2, "linear_num_key_heads": 2, "linear_num_value_heads": 2,
+            "linear_key_head_dim": 16, "linear_value_head_dim": 16, "linear_conv_kernel_dim": 4, "tie_word_embeddings": false
+        })),
+        "qwen35moe" => Some(serde_json::json!({
+            "architectures": ["Qwen3_5MoeForCausalLM"], "model_type": "qwen3_5_moe_text", "hidden_size": 32, "num_hidden_layers": 2,
+            "num_attention_heads": 2, "num_key_value_heads": 1, "head_dim": 16, "max_position_embeddings": 512,
+            "rope_theta": 10000.0, "rms_norm_eps": 1e-6, "partial_rotary_factor": 0.5, "mrope_section": [2, 1, 1],
+            "full_attention_interval": 2, "linear_num_key_heads": 2, "linear_num_value_heads": 2, "linear_key_head_dim": 16,
+            "linear_value_head_dim": 16, "linear_conv_kernel_dim": 4, "num_experts": 4, "num_experts_per_tok": 2,
+            "moe_intermediate_size": 32, "shared_expert_intermediate_size": 32, "tie_word_embeddings": false
         })),
         "qwen3" => Some(serde_json::json!({
             "architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3", "hidden_size": 32, "num_hidden_layers": 2,
@@ -138,7 +153,7 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
 #[brain_testutil::test]
 fn every_from_scratch_architecture_runs_the_whole_sequence() {
     let archs = brain::from_scratch_architectures();
-    assert!(archs.contains(&"ouro") && archs.contains(&"qwen3"), "{archs:?}");
+    assert!(["ouro", "qwen3", "qwen35", "qwen35moe"].iter().all(|a| archs.contains(a)), "{archs:?}");
     for arch in archs {
         assert!(tiny_config(arch).is_some(), "{arch} declares a from-scratch initialization: give it a tiny config here");
         let dir = TempDir::new(&format!("from-scratch-{arch}"));
@@ -153,6 +168,9 @@ fn every_from_scratch_architecture_runs_the_whole_sequence() {
         assert!(made.tool_calls, "{arch}: the template serves tool calls");
         assert_eq!((made.vocab_size, made.seed), (256 + SPECIALS.len() + 120, 7));
         assert!(files(&made.checkpoint).iter().any(|(n, _)| n == "tokenizer.json") && made.params > 0);
+        let recorded: brain::InitManifest = serde_json::from_slice(&std::fs::read(made.checkpoint.join("init.json")).unwrap()).unwrap();
+        assert_eq!(recorded, made.init, "{arch}: the checkpoint records its initialization");
+        assert_eq!(recorded.parameters.iter().map(|p| p.numel as u64).sum::<u64>(), made.params, "{arch}: every parameter is recorded");
 
         // Pretraining with evaluations, stopped after a periodic save and continued, ends where a straight run ends.
         let straight = pretrain(&made.checkpoint, &dir, "straight", 6).run().unwrap_or_else(|e| panic!("{arch}: {e}"));
@@ -223,6 +241,81 @@ fn a_from_scratch_model_is_refused_by_what_it_cannot_be_before_anything_is_writt
     let unreadable = TEMPLATE.replace(r#"<tool_call>{"name": "{{ c.function.name }}", "arguments": {{ c.function.arguments | tojson }}}</tool_call>"#, "CALL {{ c.function.name }}");
     refused(base().chat_template(unreadable), "j", "serving parser");
     refused(base().chat_template("{% for"), "k", "chat template");
+}
+
+/// The sample standard deviation of `v`.
+fn std_of(v: &[f32]) -> f64 {
+    let n = v.len() as f64;
+    let mean = v.iter().map(|&x| x as f64).sum::<f64>() / n;
+    (v.iter().map(|&x| (x as f64 - mean).powi(2)).sum::<f64>() / n).sqrt()
+}
+
+/// A declared initialization reaches the weights and the checkpoint's record: a truncated normal with muP width
+/// multipliers draws every tensor at the standard deviation the manifest states (within five standard errors of a
+/// sample std, `std / sqrt(2 n)` for a near-normal draw) and inside its bound, the seed fixes every byte, and an
+/// existing tokenizer is imported instead of learned (no corpus read, the same ids for the same special tokens).
+#[brain_testutil::test]
+fn an_initialization_spec_and_an_imported_tokenizer_reach_the_checkpoint() {
+    let dir = TempDir::new("from-scratch-init-spec");
+    write_corpus(&dir.join("corpus.jsonl"), 300, 0);
+    // ouro: a brain-format checkpoint, whose tensors are read back under the names the manifest records.
+    let learned = init("ouro", &dir.join("corpus.jsonl"), &dir.join("learned"), 7).unwrap();
+    let spec = InitSpec { distribution: InitDistribution::TruncatedNormal { cutoff: 2.0 }, mup: Some(Mup { base_width: 16, width: 32 }), ..InitSpec::default() };
+    let imported = |out: &str, seed: u64| {
+        ModelInit::new("ouro")
+            .config(tiny_config("ouro").unwrap())
+            .tokenizer(learned.checkpoint.join("tokenizer.json"))
+            .special_tokens(SPECIALS)
+            .eos_token("<|im_end|>")
+            .chat_template(TEMPLATE)
+            .init(spec.clone())
+            .seed(seed)
+            .out_dir(dir.join(out))
+    };
+    let made = imported("imported", 7).run().unwrap();
+    assert_eq!((made.vocab_size, made.tokenizer_digest.as_str(), made.tokenizer_documents), (learned.vocab_size, learned.tokenizer_digest.as_str(), 0));
+    let config = |o: &brain::ModelInitOutcome| std::fs::read(o.checkpoint.join("tokenizer_config.json")).unwrap();
+    assert_eq!(config(&made), config(&learned), "the special tokens keep their ids");
+    assert_eq!(files(&made.checkpoint), files(&imported("again", 7).run().unwrap().checkpoint), "the seed fixes every byte");
+    assert_ne!(files(&made.checkpoint), files(&imported("other", 8).run().unwrap().checkpoint));
+
+    let m = 2.0f32;
+    let reader = checkpoint::weightio::WeightReader::open(made.checkpoint.join("model.brain.safetensors").to_str().unwrap()).unwrap();
+    for p in &made.init.parameters {
+        let v = reader.tensor(&p.name).unwrap_or_else(|| panic!("{}: not in the checkpoint", p.name));
+        let constant = match p.role {
+            brain::InitRole::Ones => Some(1.0),
+            brain::InitRole::Zeros => Some(0.0),
+            _ => None,
+        };
+        if let Some(c) = constant {
+            assert!(v.iter().all(|&x| x == c), "{}: starts at {c}", p.name);
+            continue;
+        }
+        let want = match p.name.as_str() {
+            "tok.weight" => 0.02,
+            "lm_head.weight" => 0.02 / m,
+            n if n.ends_with("attn.wo.weight") || n.ends_with("mlp.down.weight") => 0.02 / m.sqrt() / 2.0,
+            _ => 0.02 / m.sqrt(),
+        };
+        assert!((p.std - want).abs() < 1e-7, "{}: recorded std {} for {want}", p.name, p.std);
+        assert_eq!(p.vocab_dependent, p.name == "tok.weight" || p.name == "lm_head.weight", "{}", p.name);
+        if v.len() < 64 {
+            continue; // too few values for a std test (the exit gate's weight)
+        }
+        let err = (std_of(&v) - want as f64).abs() / want as f64;
+        assert!(err < 5.0 / (2.0 * v.len() as f64).sqrt(), "{}: drawn std {} for {want} over {} values", p.name, std_of(&v), v.len());
+        let bound = p.bound.unwrap();
+        assert!(v.iter().all(|x| x.abs() <= bound), "{}: a value past the truncation bound {bound}", p.name);
+    }
+
+    let refused = |init: ModelInit, out: &str, needle: &str| {
+        let e = init.out_dir(dir.join(out)).run().unwrap_err().to_string();
+        assert!(e.contains(needle), "{needle}: {e}");
+    };
+    refused(imported("r1", 1).special_tokens(["<|nope|>"]).eos_token("<|nope|>"), "r1", "not a special token of the imported tokenizer");
+    refused(imported("r2", 1).vocab_size(learned.vocab_size + 1), "r2", "is not the imported tokenizer's");
+    refused(imported("r3", 1).init(InitSpec { std: -1.0, ..InitSpec::default() }), "r3", "std");
 }
 
 /// Pretraining and a chat fine-tune weigh the exit-distribution entropy into the objective of a family with exit

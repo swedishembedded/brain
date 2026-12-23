@@ -140,6 +140,26 @@ Built (WP-05, `pt/optim`):
   documents (`docs/guides/training/served-training.md`); the report carries both with every default written out.
   Per-tensor resolved groups for the report's `resolved` belong with PT-B02.
 
+PT-B17 initialization (done 2026-12-23, part): `model::init_spec::InitSpec` (normal, truncated normal with the drawn
+std corrected by the truncated variance, uniform; std; residual projections at `std / sqrt(factor * L)`; embedding
+std; muP `base_width`/`width`: hidden `std / sqrt(m)`, head `std / m`, `lr_scale` `1/m` recorded for the optimizer)
+over family-declared `InitRole`s, one draw (`InitSpec::initialize`, `data::rng::Rng`, declared order) answering an
+`InitManifest` (`brain.init/v1`: algorithm, generator, seed, spec, per parameter role/distribution/std/bound/lr_scale/
+vocabulary dependence, shared parameters) that `ModelInit` writes as the checkpoint's `init.json`. qwen3 and ouro draw
+through it (the default spec reproduces their recipe value for value: `qwen3::init` test); `ChatTrainer::
+init_checkpoint` takes the spec and answers the manifest. `FROM_SCRATCH` for qwen35 and qwen35moe (brain-format
+checkpoint from the Hugging Face config spelling, roles from `model::gdn_mixer::init_role`), both in `tiny_config` of
+`sdk` `it::from_scratch`. `ModelInit::tokenizer(path)` imports a `tokenizer.json` instead of learning one (specials
+keep their ids). Tests: `model` `init_spec::tests` (tabulated truncated variance, per-tensor std within five standard
+errors and bounds for all three distributions with and without muP, seed determinism, refusals), `sdk`
+`it::from_scratch::an_initialization_spec_and_an_imported_tokenizer_reach_the_checkpoint`. Open: huginn has no
+`ChatTrainer` (no full trainer to pretrain with), so it cannot declare `FROM_SCRATCH`; the served `init_model` takes
+neither `init` nor an imported tokenizer yet; muP's attention scale `1/d` is not applied by any family's forward;
+`model::gdn_mixer::init_params` (the qwen35 test filler) is uniform with half-width 0.02, not std 0.02 as its doc said
+(doc corrected, values kept because goldens depend on them); selective-head work skipping (A6) not started. The
+qwen35moe serving engine has no whole-sequence scoring pass (`score_continuation`): `sdk` `it::from_scratch_chat`
+scores it prefix by prefix (`PagedDecoder::hidden_at`).
+
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
 
@@ -226,9 +246,9 @@ WP-05 optimizers and schedules (B-007..B-011, B-010)
 WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
 - PT-B16 Run control: a versioned control handle (sampling weights, learning-rate scale, checkpoint now,
   stop after) applied at step boundaries and recorded in the resume state.
-- PT-B17 Initialization spec (distribution, std, depth scaling, muP multipliers) and `FROM_SCRATCH` for
-  qwen35, qwen35moe and huginn; tokenizer import without weights; selective-head work skipped for rows
-  with no supervised token (training-efficiency A6), with eliminated work reported, not inferred.
+- PT-B17 (rest, see Status) huginn `FROM_SCRATCH` (needs a full `ChatTrainer`), `init`/tokenizer in the served
+  `init_model`; selective-head work skipped for rows with no supervised token (training-efficiency A6), with
+  eliminated work reported, not inferred.
 
 WP-07 architecture (B-016..B-020)
 - PT-B18 Model growth: depth (layer duplication), width, heads, experts and dense-to-MoE over

@@ -267,6 +267,9 @@ pub use export::{GgufExport, GgufExported, QuantTier};
 pub mod from_scratch;
 #[cfg(feature = "study")]
 pub use from_scratch::{ModelInit, ModelInitOutcome, Pretrain, PretrainOutcome};
+/// How [`ModelInit`] draws the weights and the record of the draw it writes into the checkpoint.
+#[cfg(feature = "study")]
+pub use model::init_spec::{Distribution as InitDistribution, InitManifest, InitSpec, Mup, InitRole};
 #[cfg(feature = "study")]
 pub mod document_utility;
 #[cfg(feature = "study")]

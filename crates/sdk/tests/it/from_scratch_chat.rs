@@ -59,6 +59,23 @@ fn served_answer_logprob(arch: &str, dir: &std::path::Path, records: &[String]) 
             let mut e = qwen3::serve::Engine::load(dir.to_str().unwrap(), 16, 64, 1, 32, 512, false, &model::ops::TierPolicy::uniform(gpu_core::select::Dtype::F32));
             score(&mut |ids, from| e.score_continuation(model::paged::BASE_KV_NAMESPACE, ids, from, 1.0).unwrap())
         }
+        // The families' own serving engine, the one `serving_engine` hands the trainers' served measurements.
+        "qwen35" | "qwen35moe" => {
+            use model::finetune::ChatTrainer;
+            let (tiers, gemm) = (model::ops::TierPolicy::uniform(gpu_core::select::Dtype::F32), gpu_core::provider::library::GemmPrecision::Fp32Reference);
+            let engine = if arch == "qwen35" { qwen35::finetune::Qwen35Trainer::serving_engine(&weights, &tiers, gemm, None, 512) } else { qwen35moe::finetune::Qwen35MoeTrainer::serving_engine(&weights, &tiers, gemm, None, 512) };
+            let mut e = engine.expect("a serving engine").unwrap();
+            if e.scores_continuations() {
+                score(&mut |ids, from| e.score_continuation(model::paged::BASE_KV_NAMESPACE, ids, from, 1.0).unwrap())
+            } else {
+                // No whole-sequence scoring pass (qwen35moe): each prefix prefilled on its own, its last state read by the
+                // served head (`PagedDecoder::hidden_at`, `PagedDecoder::logits`).
+                score(&mut |ids, from| {
+                    let positions: Vec<usize> = (from - 1..ids.len() - 1).collect();
+                    e.hidden_at(ids, &positions).iter().zip(&positions).map(|(h, &p)| model::logprobs::row_logprob_at(&e.logits(h), ids[p + 1] as usize, 1.0)).collect()
+                })
+            }
+        }
         other => panic!("{other}: give it a served scorer here"),
     }
 }

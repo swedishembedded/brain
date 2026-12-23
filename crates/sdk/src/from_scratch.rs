@@ -60,6 +60,8 @@ pub const MAX_VOCAB: usize = 1 << 20;
 /// The most special tokens a vocabulary declares, and the longest one in bytes.
 pub const MAX_SPECIAL_TOKENS: usize = 1024;
 pub const MAX_SPECIAL_TOKEN_BYTES: usize = 128;
+/// The largest `tokenizer.json` [`ModelInit::tokenizer`] reads.
+pub const MAX_TOKENIZER_FILE_BYTES: u64 = 64 << 20;
 /// The longest chat template accepted, in bytes.
 pub const MAX_TEMPLATE_BYTES: usize = 64 * 1024;
 /// The corpus text a vocabulary is learned from by default: the first this-many bytes of documents.
@@ -97,6 +99,7 @@ pub struct ModelInit {
     arch: String,
     config: serde_json::Value,
     corpus: Option<PathBuf>,
+    tokenizer: Option<PathBuf>,
     tokenizer_bytes: u64,
     vocab_size: usize,
     special_tokens: Vec<String>,
@@ -106,6 +109,7 @@ pub struct ModelInit {
     pad_token: Option<String>,
     chat_template: Option<String>,
     sampling: serde_json::Map<String, serde_json::Value>,
+    init: model::init_spec::InitSpec,
     seed: Option<u64>,
     out_dir: Option<PathBuf>,
 }
@@ -121,7 +125,8 @@ pub struct ModelInitOutcome {
     /// The seed of the initialization: the one asked for or the one drawn. The same seed, corpus and settings
     /// write the same files.
     pub seed: u64,
-    /// The vocabulary: 256 bytes, the merges, then the special tokens in declared order.
+    /// The vocabulary: 256 bytes, the merges, then the special tokens in declared order (or an imported
+    /// tokenizer's, [`ModelInit::tokenizer`]).
     pub vocab_size: usize,
     pub merges: usize,
     /// The parameters of the initialised model.
@@ -130,11 +135,15 @@ pub struct ModelInitOutcome {
     pub config: serde_json::Value,
     /// `sha256:<hex>` of the `tokenizer.json` written.
     pub tokenizer_digest: String,
-    /// Corpus documents and bytes the vocabulary was learned from.
+    /// Corpus documents and bytes the vocabulary was learned from (0 for an imported tokenizer).
     pub tokenizer_documents: usize,
     pub tokenizer_bytes: u64,
     /// The chat template has a place for tools and its tool-call turn reads back through the serving parser.
     pub tool_calls: bool,
+    /// The record of the initialization, also written as the checkpoint's `init.json`
+    /// ([`model::init_spec::INIT_FILE`]): spec, generator and seed, every parameter's role, distribution, standard
+    /// deviation and learning-rate scale, shared and vocabulary-dependent parameters.
+    pub init: model::init_spec::InitManifest,
 }
 
 impl ModelInit {
@@ -144,6 +153,7 @@ impl ModelInit {
             arch: arch.into(),
             config: serde_json::Value::Object(Default::default()),
             corpus: None,
+            tokenizer: None,
             tokenizer_bytes: DEFAULT_TOKENIZER_BYTES,
             vocab_size: 0,
             special_tokens: Vec::new(),
@@ -153,6 +163,7 @@ impl ModelInit {
             pad_token: None,
             chat_template: None,
             sampling: serde_json::Map::new(),
+            init: model::init_spec::InitSpec::default(),
             seed: None,
             out_dir: None,
         }
@@ -165,9 +176,26 @@ impl ModelInit {
         self
     }
 
-    /// The JSONL text corpus (`{"text": ...}` per line) the vocabulary is learned from (required).
+    /// The JSONL text corpus (`{"text": ...}` per line) the vocabulary is learned from (required unless a
+    /// tokenizer is imported).
     pub fn corpus(mut self, path: impl Into<PathBuf>) -> Self {
         self.corpus = Some(path.into());
+        self
+    }
+
+    /// Use an existing `tokenizer.json` (Hugging Face byte-level BPE) instead of learning a vocabulary: no corpus
+    /// is read, the vocabulary size is the tokenizer's ([`Self::vocab_size`], when given, must equal it) and every
+    /// declared special token must be one of its special tokens, keeping its id. The file is copied byte for byte.
+    pub fn tokenizer(mut self, path: impl Into<PathBuf>) -> Self {
+        self.tokenizer = Some(path.into());
+        self
+    }
+
+    /// How the weights are drawn ([`model::init_spec::InitSpec`]: distribution, standard deviation, residual depth
+    /// scaling, embedding scale, muP width multipliers); default the dense decoders' recipe. Recorded in the
+    /// checkpoint's `init.json`.
+    pub fn init(mut self, spec: model::init_spec::InitSpec) -> Self {
+        self.init = spec;
         self
     }
 
@@ -275,10 +303,25 @@ impl ModelInit {
             return Err(Error::Backend(format!("ModelInit: sampling: {key:?} is not a sampling setting (those are {})", data::generation::SamplingDefaults::KEYS.join(", "))));
         }
         data::generation::SamplingDefaults::from_json(&serde_json::Value::Object(self.sampling.clone())).map_err(|e| Error::Backend(format!("ModelInit: sampling: {e}")))?;
-        let floor = 256 + specials.len() + MIN_MERGES;
-        if self.vocab_size < floor || self.vocab_size > MAX_VOCAB {
-            return Err(Error::Backend(format!("ModelInit: vocab_size {} must be {floor} to {MAX_VOCAB} (256 bytes, {} special tokens and at least one merge)", self.vocab_size, specials.len())));
-        }
+        self.init.validate().map_err(|e| Error::Backend(format!("ModelInit: {e}")))?;
+        let vocab_size = match self.imported_tokenizer()? {
+            Some((_, tok)) => {
+                if self.vocab_size != 0 && self.vocab_size != tok.vocab_size() {
+                    return Err(Error::Backend(format!("ModelInit: vocab_size {} is not the imported tokenizer's {}", self.vocab_size, tok.vocab_size())));
+                }
+                if let Some(t) = specials.iter().find(|t| tok.special_id(t).is_none()) {
+                    return Err(Error::Backend(format!("ModelInit: special token {t:?} is not a special token of the imported tokenizer")));
+                }
+                tok.vocab_size()
+            }
+            None => {
+                let floor = 256 + specials.len() + MIN_MERGES;
+                if self.vocab_size < floor || self.vocab_size > MAX_VOCAB {
+                    return Err(Error::Backend(format!("ModelInit: vocab_size {} must be {floor} to {MAX_VOCAB} (256 bytes, {} special tokens and at least one merge)", self.vocab_size, specials.len())));
+                }
+                self.vocab_size
+            }
+        };
         if let Some(t) = &self.chat_template {
             if t.len() > MAX_TEMPLATE_BYTES {
                 return Err(Error::Backend(format!("ModelInit: the chat template is {} bytes; at most {MAX_TEMPLATE_BYTES} are accepted", t.len())));
@@ -286,20 +329,38 @@ impl ModelInit {
         }
         let serde_json::Value::Object(mut config) = self.config.clone() else { return Err(Error::Backend("ModelInit: config must be a JSON object".to_string())) };
         match config.get("vocab_size") {
-            Some(v) if v.as_u64() != Some(self.vocab_size as u64) => return Err(Error::Backend(format!("ModelInit: config.vocab_size {v} is not the vocabulary's {}", self.vocab_size))),
+            Some(v) if v.as_u64() != Some(vocab_size as u64) => return Err(Error::Backend(format!("ModelInit: config.vocab_size {v} is not the vocabulary's {vocab_size}"))),
             _ => {}
         }
-        config.insert("vocab_size".to_string(), serde_json::json!(self.vocab_size));
+        config.insert("vocab_size".to_string(), serde_json::json!(vocab_size));
         let config = serde_json::Value::Object(config);
         let params = (chat.init_params)(&config).map_err(|e| Error::Backend(format!("ModelInit: config: {e}")))?;
         Ok((config, params))
+    }
+
+    /// The imported tokenizer's bytes and parse, when [`Self::tokenizer`] names one (bounded like any model file).
+    fn imported_tokenizer(&self) -> Result<Option<(Vec<u8>, data::qwen_tokenizer::QwenBpe)>> {
+        let Some(path) = &self.tokenizer else { return Ok(None) };
+        let at = |e: &dyn std::fmt::Display| Error::Backend(format!("ModelInit: tokenizer {}: {e}", path.display()));
+        let len = std::fs::metadata(path).map_err(|e| at(&e))?.len();
+        if len > MAX_TOKENIZER_FILE_BYTES {
+            return Err(at(&format!("{len} bytes; at most {MAX_TOKENIZER_FILE_BYTES} are accepted")));
+        }
+        let bytes = std::fs::read(path).map_err(|e| at(&e))?;
+        let tok = data::qwen_tokenizer::QwenBpe::from_json_bytes(&bytes).map_err(|e| at(&e))?;
+        if tok.vocab_size() > MAX_VOCAB {
+            return Err(at(&format!("{} tokens; at most {MAX_VOCAB} are accepted", tok.vocab_size())));
+        }
+        Ok(Some((bytes, tok)))
     }
 
     /// Write the checkpoint. Nothing is left in the out directory when a check fails.
     pub fn run(&self) -> Result<ModelInitOutcome> {
         let (config, params) = self.plan()?;
         let chat = chat_entry(&self.arch)?;
-        self.corpus.as_deref().ok_or_else(|| Error::MissingArgument("ModelInit: no corpus; call .corpus(path)".to_string()))?;
+        if self.tokenizer.is_none() {
+            self.corpus.as_deref().ok_or_else(|| Error::MissingArgument("ModelInit: no corpus; call .corpus(path) or .tokenizer(path)".to_string()))?;
+        }
         let out = self.out_dir.as_deref().ok_or_else(|| Error::MissingArgument("ModelInit: no out directory; call .out_dir(path)".to_string()))?;
         if out.exists() && std::fs::read_dir(out).map_err(|e| Error::Backend(format!("{}: {e}", out.display())))?.next().is_some() {
             return Err(Error::Backend(format!("ModelInit: {} is not empty", out.display())));
@@ -313,19 +374,31 @@ impl ModelInit {
     }
 
     fn write(&self, out: &Path, chat: &crate::chat_trainer::ChatEntry, config: serde_json::Value, params: u64) -> Result<ModelInitOutcome> {
-        let corpus = self.corpus.as_deref().expect("checked by run");
-        let docs = read_text_corpus(corpus, Some(self.tokenizer_bytes))?;
         let specials: Vec<&str> = self.special_tokens.iter().map(String::as_str).collect();
-        let merges = self.vocab_size - 256 - specials.len();
-        let bpe = data::bytebpe::ByteBpe::train_reserving_with(&docs.join("\n"), merges, &specials, self.split_digits);
-        if bpe.merge_count() < merges {
-            return Err(Error::Backend(format!("ModelInit: the corpus yields {} merges and vocab_size {} needs {merges}: give more text or a smaller vocabulary", bpe.merge_count(), self.vocab_size)));
-        }
-        let tokenizer = bpe.to_hf_tokenizer_json(&specials).map_err(|e| Error::Backend(format!("ModelInit: {e}")))?;
-        let tokenizer_bytes = serde_json::to_vec(&tokenizer).map_err(|e| Error::Backend(e.to_string()))?;
+        let vocab_size = config["vocab_size"].as_u64().expect("set by plan") as usize;
+        // The tokenizer file, its merge count, the id of each special token and the corpus it was learned from.
+        let (tokenizer_bytes, merges, special_ids, docs) = match self.imported_tokenizer()? {
+            Some((bytes, tok)) => {
+                let merges = serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|v| v["model"]["merges"].as_array().map(Vec::len)).unwrap_or(0);
+                let ids: Vec<usize> = specials.iter().map(|t| tok.special_id(t).expect("checked by plan") as usize).collect();
+                (bytes, merges, ids, Vec::new())
+            }
+            None => {
+                let corpus = self.corpus.as_deref().expect("checked by run");
+                let docs = read_text_corpus(corpus, Some(self.tokenizer_bytes))?;
+                let merges = vocab_size - 256 - specials.len();
+                let bpe = data::bytebpe::ByteBpe::train_reserving_with(&docs.join("\n"), merges, &specials, self.split_digits);
+                if bpe.merge_count() < merges {
+                    return Err(Error::Backend(format!("ModelInit: the corpus yields {} merges and vocab_size {vocab_size} needs {merges}: give more text or a smaller vocabulary", bpe.merge_count())));
+                }
+                let tokenizer = bpe.to_hf_tokenizer_json(&specials).map_err(|e| Error::Backend(format!("ModelInit: {e}")))?;
+                let bytes = serde_json::to_vec(&tokenizer).map_err(|e| Error::Backend(e.to_string()))?;
+                (bytes, merges, (0..specials.len()).map(|i| 256 + merges + i).collect(), docs)
+            }
+        };
         let write = |name: &str, bytes: &[u8]| std::fs::write(out.join(name), bytes).map_err(|e| Error::Backend(format!("{}: {e}", out.join(name).display())));
         write("tokenizer.json", &tokenizer_bytes)?;
-        let id_of = |t: &str| specials.iter().position(|s| *s == t).map(|i| 256 + merges + i);
+        let id_of = |t: &str| specials.iter().position(|s| *s == t).map(|i| special_ids[i]);
         let eos = self.eos_token.as_deref().expect("checked by plan");
         let mut tokenizer_config = serde_json::json!({
             "tokenizer_class": "PreTrainedTokenizerFast",
@@ -333,7 +406,7 @@ impl ModelInit {
             "eos_token": eos,
             "bos_token": self.bos_token,
             "pad_token": self.pad_token,
-            "added_tokens_decoder": specials.iter().enumerate().map(|(i, s)| ((256 + merges + i).to_string(), serde_json::json!({"content": s, "lstrip": false, "normalized": false, "rstrip": false, "single_word": false, "special": true}))).collect::<serde_json::Map<_, _>>(),
+            "added_tokens_decoder": specials.iter().enumerate().map(|(i, s)| (special_ids[i].to_string(), serde_json::json!({"content": s, "lstrip": false, "normalized": false, "rstrip": false, "single_word": false, "special": true}))).collect::<serde_json::Map<_, _>>(),
         });
         if let Some(t) = &self.chat_template {
             tokenizer_config["chat_template"] = serde_json::json!(t);
@@ -349,12 +422,13 @@ impl ModelInit {
             None => false,
         };
         let seed = self.seed.unwrap_or_else(crate::random_seed);
-        (chat.init_checkpoint)(&config, seed, out).map_err(|e| Error::Backend(format!("ModelInit: {e}")))?;
+        let init = (chat.init_checkpoint)(&config, &self.init, seed, out).map_err(|e| Error::Backend(format!("ModelInit: {e}")))?;
+        write(model::init_spec::INIT_FILE, &serde_json::to_vec_pretty(&init).map_err(|e| Error::Backend(e.to_string()))?)?;
         Ok(ModelInitOutcome {
             checkpoint: out.to_path_buf(),
             arch: self.arch.clone(),
             seed,
-            vocab_size: self.vocab_size,
+            vocab_size,
             merges,
             params,
             config,
@@ -362,6 +436,7 @@ impl ModelInit {
             tokenizer_documents: docs.len(),
             tokenizer_bytes: docs.iter().map(|d| d.len() as u64).sum(),
             tool_calls,
+            init,
         })
     }
 }

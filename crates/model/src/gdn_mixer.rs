@@ -296,8 +296,9 @@ const MIXER_LEAVES: [&str; 4] = ["conv1d.weight", "A_log", "dt_bias", "norm.weig
 /// A fresh Qwen3.5 hybrid decoder: every one of `params` (`name`, element count) from one `Lcg` stream at
 /// `seed`, as the reference's `_init_weights` does it. RMSNorm gains (`*norm.weight`) and `dt_bias` are ones;
 /// `A_log` is `ln(A)`, `A ~ Uniform(0, 16)` floored at `1e-4` so it is never `-inf`; an adapter tensor follows its
-/// own init (`model::adapter::device::init_of`: `B` zero, `A` drawn); every other tensor is drawn uniform with
-/// standard deviation 0.02.
+/// own init (`model::adapter::device::init_of`: `B` zero, `A` drawn); every other tensor is drawn uniform on
+/// `[-0.02, 0.02)` (standard deviation `0.02 / sqrt(3)`): test filler; a from-scratch model draws through
+/// [`crate::init_spec`] with [`init_role`].
 pub fn init_params(params: impl IntoIterator<Item = (String, usize)>, seed: u64) -> std::collections::HashMap<String, Vec<f32>> {
     use crate::adapter::device::init_of;
     use crate::adapter::ParamInit;
@@ -317,6 +318,30 @@ pub fn init_params(params: impl IntoIterator<Item = (String, usize)>, seed: u64)
         w.insert(name, v);
     }
     w
+}
+
+/// The initialization role ([`crate::init_spec::InitRole`]) of a Qwen3.5 hybrid decoder tensor, dense or MoE, by
+/// its checkpoint name: RMSNorm gains and `dt_bias` one, `A_log` the log of `Uniform(1e-4, 16)` (the reference's
+/// `Uniform(0, 16)` kept off `ln 0`), every tensor whose output is added to the residual stream (attention and GDN
+/// output projections, MLP and expert down projections, the anchor memory's output and writer down projections)
+/// residual-scaled, the router a router, the read-gate bias zero, adapters by their own rule, the embedding and head
+/// vocabulary-dependent, every other tensor a hidden matrix.
+pub fn init_role(name: &str) -> crate::init_spec::InitRole {
+    use crate::adapter::device::init_of;
+    use crate::adapter::ParamInit;
+    use crate::init_spec::InitRole;
+    match () {
+        _ if init_of(name) == Some(ParamInit::Zeros) => InitRole::Zeros,
+        _ if init_of(name) == Some(ParamInit::Drawn) => InitRole::Adapter,
+        _ if name.ends_with("norm.weight") || name.ends_with(".dt_bias") => InitRole::Ones,
+        _ if name.ends_with(".A_log") => InitRole::LogUniform { lo: 1e-4, hi: 16.0 },
+        _ if name.ends_with("read_gate_bias") => InitRole::Zeros,
+        _ if name == "tok.weight" => InitRole::Embedding,
+        _ if name == "lm_head.weight" => InitRole::Head,
+        _ if name.ends_with("mlp.router.weight") => InitRole::Router,
+        _ if ["out_proj.weight", "o_proj.weight", "down.weight", "write_down_proj.weight"].iter().any(|leaf| name.ends_with(leaf)) => InitRole::ResidualOut,
+        _ => InitRole::Hidden,
+    }
 }
 
 /// Which token-mixer a Qwen3.5 hybrid decoder layer uses. Generated from

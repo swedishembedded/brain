@@ -333,10 +333,12 @@ pub trait ChatTrainer {
     }
 
     /// Write a randomly initialised checkpoint of `config` into the existing directory `out_dir`, in the format the
-    /// family's own loaders and [`Self::train_full`] open, drawn from `seed` (the same seed writes the same bytes).
-    /// Only the weights (and, for a family whose checkpoint is a Hugging Face directory, its `config.json`): the
-    /// tokenizer files are the caller's. A family without the capability refuses by name (the default).
-    fn init_checkpoint(_config: &serde_json::Value, _seed: u64, _out_dir: &Path) -> Result<(), String> {
+    /// family's own loaders and [`Self::train_full`] open, drawn by `init` from `seed` (the same spec and seed write
+    /// the same bytes), and answer the record of the draw ([`crate::init_spec::InitManifest`], which the caller
+    /// writes beside the weights). Only the weights (and, for a family whose checkpoint is a Hugging Face directory,
+    /// its `config.json`): the tokenizer files are the caller's. A family without the capability refuses by name
+    /// (the default).
+    fn init_checkpoint(_config: &serde_json::Value, _init: &crate::init_spec::InitSpec, _seed: u64, _out_dir: &Path) -> Result<crate::init_spec::InitManifest, String> {
         Err(format!("{}: no from-scratch initialization (the architecture does not declare one)", Self::LORA_BASES.model))
     }
 

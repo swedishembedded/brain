@@ -71,8 +71,13 @@ It also declares a from-scratch initialization, so the whole sequence runs on it
 included):
 
 1. `brain::ModelInit` (served: `init_model`) learns a byte-level BPE vocabulary
-   on a text corpus with the special tokens you declare, checks your chat
-   template and writes a seeded random checkpoint of your configuration;
+   on a text corpus with the special tokens you declare (or, in the SDK, takes
+   an existing `tokenizer.json` with `.tokenizer(path)`), checks your chat
+   template and writes a seeded random checkpoint of your configuration, drawn
+   by `brain::InitSpec` (`.init(spec)`: normal, truncated normal or uniform,
+   the standard deviation, residual scaling `std / sqrt(factor * layers)`, the
+   embedding's own standard deviation and muP width multipliers) and recorded
+   in the checkpoint's `init.json` (`brain::InitManifest`);
 2. `brain::Pretrain` (served: `pretrain`) trains every weight on raw text with
    held-out evaluation;
 3. `brain::ChatFullFineTune` (served: `full_train`) teaches it the chat format

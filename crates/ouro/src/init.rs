@@ -6,15 +6,14 @@
 // reproducing a looped model's initialization or gradient behaviour then you
 // can procure our services by sending an email to info@swedishembedded.com.
 
-//! Deterministic weight initialization for from-scratch tiny configs and the
-//! gradient check. Norm gains are 1, the gate bias is 0 (so every pass starts
-//! with exit probability 1/2), residual-output projections are scaled by
-//! `1/sqrt(2L)`, and everything else is `Normal(0, 0.02)` - the same recipe
-//! the other decoders use.
+//! Deterministic weight initialization for from-scratch configs and the gradient check, through the shared
+//! [`model::init_spec::InitSpec`]. Under the default spec norm gains are 1, the gate bias is 0 (so every pass
+//! starts with exit probability 1/2), residual-output projections are scaled by `1/sqrt(2L)`, and everything else
+//! is `Normal(0, 0.02)` - the same recipe the other decoders use.
 
 use std::collections::HashMap;
 
-use data::rng::Rng;
+use model::init_spec::{InitDecls, InitManifest, InitSpec, ParamDecl, InitRole, SharedParam};
 
 use crate::config::OuroConfig;
 
@@ -30,26 +29,34 @@ fn is_residual_proj(name: &str) -> bool {
     name.ends_with("attn.wo.weight") || name.ends_with("mlp.down.weight")
 }
 
-pub fn init_weights(cfg: &OuroConfig, seed: u64) -> HashMap<String, Vec<f32>> {
-    let mut rng = Rng::new(seed);
-    let std = 0.02f32;
-    let proj_std = 0.02f32 / ((2.0 * cfg.n_layers as f32).sqrt());
-    let normal = |n: usize, s: f32, rng: &mut Rng| -> Vec<f32> { (0..n).map(|_| (rng.next_gaussian() as f32) * s).collect() };
+/// Every parameter of `cfg` with its initialization role, in the model's declared order, and the tied head.
+pub fn init_decls(cfg: &OuroConfig) -> InitDecls {
+    let params = cfg
+        .param_list()
+        .into_iter()
+        .map(|(name, numel)| {
+            let role = match () {
+                _ if is_norm_gain(&name) => InitRole::Ones,
+                _ if name == "gate.bias" => InitRole::Zeros,
+                _ if is_residual_proj(&name) => InitRole::ResidualOut,
+                _ if name == "tok.weight" => InitRole::Embedding,
+                _ if name == "lm_head.weight" => InitRole::Head,
+                _ => InitRole::Hidden,
+            };
+            ParamDecl::new(name, numel, role)
+        })
+        .collect();
+    let shared = if cfg.tie_embeddings { vec![SharedParam { name: "tok.weight".to_string(), serves: vec!["lm_head.weight".to_string()] }] } else { Vec::new() };
+    InitDecls { params, shared, layers: cfg.n_layers as usize }
+}
 
-    let mut w = HashMap::new();
-    for (name, numel) in cfg.param_list() {
-        let v = if is_norm_gain(&name) {
-            vec![1.0; numel]
-        } else if name == "gate.bias" {
-            vec![0.0; numel]
-        } else if is_residual_proj(&name) {
-            normal(numel, proj_std, &mut rng)
-        } else {
-            normal(numel, std, &mut rng)
-        };
-        w.insert(name, v);
-    }
-    w
+pub fn init_weights(cfg: &OuroConfig, seed: u64) -> HashMap<String, Vec<f32>> {
+    InitSpec::default().initialize(&init_decls(cfg), seed, &|_| true).expect("the default spec is valid").0
+}
+
+/// Every parameter of `cfg` drawn by `spec` at `seed`, and the manifest of the draw.
+pub fn init_weights_spec(cfg: &OuroConfig, spec: &InitSpec, seed: u64) -> Result<(HashMap<String, Vec<f32>>, InitManifest), String> {
+    spec.initialize(&init_decls(cfg), seed, &|_| true)
 }
 
 #[cfg(test)]

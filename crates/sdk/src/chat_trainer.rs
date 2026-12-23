@@ -226,7 +226,7 @@ pub(crate) struct ChatEntry {
     /// The parameter count of a validated config, for a from-scratch initialization ([`ChatTrainer::init_params`]).
     pub init_params: fn(&serde_json::Value) -> Result<u64, String>,
     /// A randomly initialised checkpoint of a config, written into a directory ([`ChatTrainer::init_checkpoint`]).
-    pub init_checkpoint: fn(&serde_json::Value, u64, &Path) -> Result<(), String>,
+    pub init_checkpoint: fn(&serde_json::Value, &model::init_spec::InitSpec, u64, &Path) -> Result<model::init_spec::InitManifest, String>,
     /// The family declares from-scratch initialization.
     pub declares_init: bool,
     /// The weight formats the family's serving engine holds per linear.

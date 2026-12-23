@@ -82,6 +82,7 @@ pub mod matopt;
 pub mod optimizer;
 pub mod roles;
 pub mod schedule;
+pub mod init_spec;
 pub mod index_share;
 pub mod cq;
 pub mod ctc;

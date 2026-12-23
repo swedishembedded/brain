@@ -56,7 +56,7 @@ fn model_dir(tag: &str) -> std::path::PathBuf {
     let vocab = 256 + bpe.merge_count() + SPECIALS.len();
     let cfg = ouro::OuroConfig { vocab: vocab as u32, block_size: 512, ..ouro::OuroConfig::tiny() };
     // seed: any weights serve; the test reads renderings and a served request, never the model's quality.
-    ouro::finetune::OuroTrainer::init_checkpoint(&cfg.to_json(), 3, &dir).unwrap();
+    ouro::finetune::OuroTrainer::init_checkpoint(&cfg.to_json(), &Default::default(), 3, &dir).unwrap();
     dir
 }
 

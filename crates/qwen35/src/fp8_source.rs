@@ -260,7 +260,12 @@ pub fn hf_config(dir: &Path) -> Result<Qwen35Config, String> {
     let path = dir.join("config.json");
     let top: Value = serde_json::from_slice(&std::fs::read(&path).map_err(|e| format!("qwen35 config: read {}: {e}", path.display()))?)
         .map_err(|e| format!("qwen35 config: {}: {e}", path.display()))?;
-    let c = if top["text_config"].is_object() { &top["text_config"] } else { &top };
+    hf_config_value(&top)
+}
+
+/// [`hf_config`] of a `config.json` already parsed.
+pub fn hf_config_value(top: &Value) -> Result<Qwen35Config, String> {
+    let c = if top["text_config"].is_object() { &top["text_config"] } else { top };
     let rope = &c["rope_parameters"];
     let pick = |keys: &[&str]| keys.iter().find_map(|k| c.get(*k).filter(|v| !v.is_null()).or_else(|| rope.get(*k).filter(|v| !v.is_null()))).cloned();
     let mut j = serde_json::Map::new();

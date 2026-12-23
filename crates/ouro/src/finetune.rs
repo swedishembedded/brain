@@ -109,19 +109,19 @@ impl ChatTrainer for OuroTrainer {
         Ok(cfg.param_list().iter().map(|(_, n)| *n as u64).sum())
     }
 
-    /// The tensors of [`crate::init::init_weights`] at `seed`, written as the brain checkpoint `model.safetensors`
+    /// The tensors of [`crate::init::init_weights_spec`] at `seed`, written as the brain checkpoint `model.safetensors`
     /// the model itself saves (same names, shapes, header and card), so training opens it like any trained one.
     ///
     /// A configuration that names no `early_exit_threshold` is written with [`FROM_SCRATCH_EXIT_THRESHOLD`]: the
     /// training objective weighs each pass's loss by its exit probability, and a model trained from scratch moves
     /// that mass to the pass it learns first, so the final pass (the released checkpoints' 1.0) is the one it trains
     /// least; serving the median exit serves the pass it trains.
-    fn init_checkpoint(config: &serde_json::Value, seed: u64, out_dir: &Path) -> Result<(), String> {
+    fn init_checkpoint(config: &serde_json::Value, init: &model::init_spec::InitSpec, seed: u64, out_dir: &Path) -> Result<model::init_spec::InitManifest, String> {
         let mut cfg = OuroConfig::from_json(config)?;
         if config.get("early_exit_threshold").is_none() {
             cfg.early_exit_threshold = FROM_SCRATCH_EXIT_THRESHOLD;
         }
-        let mut weights = crate::init::init_weights(&cfg, seed);
+        let (mut weights, manifest) = crate::init::init_weights_spec(&cfg, init, seed)?;
         let tensors: Vec<(String, Vec<u64>, Vec<f32>)> = cfg
             .param_list()
             .into_iter()
@@ -133,7 +133,8 @@ impl ChatTrainer for OuroTrainer {
         let path = out_dir.join(model::finetune::BRAIN_WEIGHTS_FILE);
         let name = path.to_str().ok_or_else(|| format!("{}: not a UTF-8 path", path.display()))?;
         let card = checkpoint::st::ModelCard::new("brain/ouro", FAMILY);
-        checkpoint::st::save_safetensors(name, &tensors, &cfg.to_json(), Some(&card)).map_err(|e| format!("{}: {e}", path.display()))
+        checkpoint::st::save_safetensors(name, &tensors, &cfg.to_json(), Some(&card)).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(manifest)
     }
 }
 
@@ -166,14 +167,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut cfg = OuroConfig::tiny().to_json();
         cfg.as_object_mut().unwrap().remove("early_exit_threshold");
-        OuroTrainer::init_checkpoint(&cfg, 5, &dir).unwrap();
+        OuroTrainer::init_checkpoint(&cfg, &Default::default(), 5, &dir).unwrap();
         let (opened, _) = open(&dir.join(model::finetune::BRAIN_WEIGHTS_FILE)).unwrap();
         // Gates putting 0.98 of the exit mass on the first of two passes.
         let gates = [(0.98f64 / 0.02).ln(), 0.0];
         assert_eq!(crate::model::exit_pass(&gates, opened.early_exit_threshold as f64), 0, "threshold {}", opened.early_exit_threshold);
         // A threshold the configuration names is kept.
         cfg["early_exit_threshold"] = serde_json::json!(1.0);
-        OuroTrainer::init_checkpoint(&cfg, 5, &dir).unwrap();
+        OuroTrainer::init_checkpoint(&cfg, &Default::default(), 5, &dir).unwrap();
         assert_eq!(open(&dir.join(model::finetune::BRAIN_WEIGHTS_FILE)).unwrap().0.early_exit_threshold, 1.0);
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -187,8 +188,8 @@ mod tests {
             std::fs::create_dir_all(d).unwrap();
         }
         let cfg = OuroConfig::tiny().to_json();
-        OuroTrainer::init_checkpoint(&cfg, 5, &a).unwrap();
-        OuroTrainer::init_checkpoint(&cfg, 5, &b).unwrap();
+        OuroTrainer::init_checkpoint(&cfg, &Default::default(), 5, &a).unwrap();
+        OuroTrainer::init_checkpoint(&cfg, &Default::default(), 5, &b).unwrap();
         let read = |d: &Path| std::fs::read(d.join(model::finetune::BRAIN_WEIGHTS_FILE)).unwrap();
         assert_eq!(read(&a), read(&b), "the same seed writes the same checkpoint");
         let (opened, _) = open(&a.join(model::finetune::BRAIN_WEIGHTS_FILE)).unwrap();
