@@ -211,8 +211,13 @@ fn migrated_forward_paths_never_hand_pick_a_gemm_kernel() {
             body.contains("self.ops.act(") || body.contains("self.ops_act("),
             "no_kernel_names: {name} never reaches `Ops` for its activation - did the migration get reverted?"
         );
-        assert!(body.contains("self.ops_linear(") || body.contains("ops_linear("), "no_kernel_names: {name} never calls `ops_linear`/`Ops::matmul`");
+        assert!(body.contains("ops_linear(") || body.contains("self.linear_fwd("), "no_kernel_names: {name} never calls `ops_linear`/`Ops::matmul`");
     }
+    // The training graph's linears go through `linear_fwd`, which is `ops_linear` unless the linear emulates a
+    // low-precision forward (PT-B21b); it must reach the façade too and pick no kernel of its own.
+    let linear_fwd = function_body(&model_src, "linear_fwd");
+    check(linear_fwd, "qwen3::model::Qwen::linear_fwd");
+    assert!(linear_fwd.contains("self.ops_linear("), "no_kernel_names: linear_fwd never calls `ops_linear`");
 
     // `ops_act` is allowed to stand in for `Ops::act` above only because it is
     // itself a thin choice BETWEEN two façade entry points. Check that here, so
