@@ -176,6 +176,10 @@ default 8), `block` (tokens per row, default 256, at most the model's positions)
 `<|endoftext|>`), `strict_updates`, `seed`, `arch`, `install_as`, `resume_key`, `checkpoint_every`, `exit_entropy`,
 `objectives`, `teacher`, and the placement params of `full_train`: `train_precision`, `cards`, `job` and `sharding` (one data-parallel rank per
 card, each training its own share of the drawn windows, with the same rules, refusals and per-card charge), and
+`budget` (`{"max_tokens"?: N, "max_seconds"?: S}`: the run stops, completed and exported, after the step at which
+the tokens its forward passes computed, over every rank, or the seconds in its training loop, by rank 0's clock,
+reach the limit; counted over the whole run, a resumed run's earlier steps included; the report's `budget.stopped`
+is `{limit, step, max, used, overshoot}`, null when no limit was reached), and
 `validate_only`, which answers with what the run would train with (`arch`, `separator`, `exit_entropy`,
 `train_precision`, `cards`, `sharding`, `device_bytes`) without training. A precision or stage count the
 architecture's trainer does not run is refused at submission. The report adds `parallel`, as `full_train`'s does.

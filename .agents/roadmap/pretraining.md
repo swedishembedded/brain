@@ -253,6 +253,14 @@ Done (WP-01, WP-10, run control):
   gains `work` and `updates`. Tests: `model --lib train::tests::a_non_finite_loss_or_gradient_is_never_applied`
   (forced non-finite step reported skipped), `runctl::tests`, `sdk it from_scratch::a_pretraining_run_with_every_default_*`,
   `trainjob it pretrain::a_created_model_*`. In a data-parallel run the token totals are this rank's (`scope: rank`).
+- PT-B03 (2026-12-23): `model::runctl::Budget` on `FitOpts::budget` (not in the resume fingerprint: a resumed run
+  may take another budget; its spend is the ledger's, which the state carries) stops `fit_controlled` at the first
+  step boundary past `max_tokens` (forwarded) or `max_seconds` (loop seconds by `FitOpts::clock`, an injectable
+  `RunClock`), completed and exported, the stop in `RunLedger::budget_stop` with its overshoot. A data-parallel
+  budgeted run all-gathers each step's token counts and rank 0's seconds so every rank stops after the same step
+  (and its totals become `scope: run`). SDK `Pretrain::max_tokens`/`max_seconds`/`clock`; served `budget`. Tests:
+  `runctl::tests::a_budget_*`, `sdk it from_scratch::a_pretraining_budget_*` (owned clock, no sleeps) and the
+  two-rank budget in `pretraining_trains_as_data_parallel_ranks_*`, `trainjob it pretrain::pretrain_on_two_cards_*`.
 
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
@@ -359,8 +367,6 @@ measured/calculated/estimated/unknown, phase seconds) and `hardware`; each step 
 ## Finish for release
 
 WP-01 one pretraining engine (B-001, B-021, B-038, B-040)
-- PT-B03 Budgets: `max_tokens` and `max_seconds` stop at a step boundary, recorded with the overshoot;
-  the clock is injected so the test owns it.
 
 - PT-B28 Data-parallel ouro: its trainable model exposes gradients to the reduction (`Model::read_grad`/`write_grad`),
   or a trainer that cannot reduce declares it and `FullLayout::check` refuses a `data_parallel` run by name before

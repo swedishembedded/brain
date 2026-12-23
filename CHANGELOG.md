@@ -22,6 +22,7 @@ major version; a new capability bumps the minor version, a fix the patch version
 
 - Pretraining runs on the full-parameter engine's placement: `brain::Pretrain` takes `train_precision`, `data_parallel` (in-process or job ranks, each training its own share of the drawn windows) and `stages`, refused before the corpus is read when the architecture's trainer does not run them, and answers `check`, `footprint` and `sharding_plan`; the served `pretrain` action takes `train_precision`, `cards`, `job`, `sharding` and `validate_only` as `full_train` does, and its report carries `parallel`.
 - The `pretrain` report carries `resolved` (every effective setting, defaults included; `validate_only` answers it too), `updates` (`attempted`, `applied`, `skipped_nonfinite`, `declined`) and `work`; every training step frame carries the step's `work` and the `updates` so far. `brain::PretrainOutcome` gains `resolved`, `ledger`, `step_work` and `report()`, `brain::FineTuneProgress` and `model::StepReport`/`FitReport` gain the run's `ledger` (`brain::RunLedger`), which the exact-resume state carries.
+- Pretraining budgets: `brain::Pretrain::max_tokens`/`max_seconds` (served: `budget` `{"max_tokens", "max_seconds"}`) stop the run at the first step boundary past the limit, completed and exported, with the limit, use and overshoot in the report's `budget.stopped`; counted over the whole run and agreed by every rank of a data-parallel group. `model::FitOpts::budget` and `FitControl::clock` (an injectable `RunClock`) are the engine's side.
 
 ### Breaking Changes
 

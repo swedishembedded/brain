@@ -205,7 +205,7 @@ pub use model::NativeSparse;
 pub use model::StepWork;
 /// Auxiliary objective terms of a training run ([`Pretrain::objectives`]) and what each reported.
 pub use model::objectives::{ObjectiveSpec, TermReport};
-pub use model::{LedgerScope, RunLedger};
+pub use model::{Budget, BudgetStop, LedgerScope, RunClock, RunLedger, Spent};
 #[cfg(feature = "study")]
 /// The update rule of every tensor of a run and its parameter groups ([`Pretrain::optimizer`]), and one rule.
 pub use model::optimizer::{OptimizerSpec, RuleChoice};

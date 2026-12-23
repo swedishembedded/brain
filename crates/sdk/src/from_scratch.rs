@@ -525,6 +525,8 @@ pub struct Pretrain {
     /// This run as one rank of a data-parallel group.
     parallel: Option<crate::DataParallel>,
     stages: u32,
+    budget: model::Budget,
+    clock: Option<std::sync::Arc<dyn model::RunClock>>,
 }
 
 /// What one pretraining run did.
@@ -625,6 +627,11 @@ impl PretrainOutcome {
                 "counted_from_step": ledger.counted_from,
             },
             "work": crate::finetune::work_json(&self.step_work),
+            "budget": {
+                "max_tokens": self.resolved["budget"]["max_tokens"],
+                "max_seconds": self.resolved["budget"]["max_seconds"],
+                "stopped": ledger.budget_stop.map(|stop| stop.to_json()),
+            },
         })
     }
 }
@@ -698,7 +705,31 @@ impl Pretrain {
             precision: model::TrainPrecision::default(),
             parallel: None,
             stages: 0,
+            budget: model::Budget::default(),
+            clock: None,
         }
+    }
+
+    /// Stop after the step at which the run has forwarded this many tokens, completed: the checkpoint is written as at
+    /// its last step, and the report states the limit, what was used and the overshoot. Counted over the whole run, a
+    /// resumed run's earlier steps included (and over every rank of a data-parallel group).
+    pub fn max_tokens(mut self, tokens: u64) -> Self {
+        self.budget.max_tokens = Some(tokens);
+        self
+    }
+
+    /// Stop after the step at which the run has spent this many seconds in its training loop, completed, as
+    /// [`Self::max_tokens`] does (rank 0's clock decides for a data-parallel group).
+    pub fn max_seconds(mut self, seconds: f64) -> Self {
+        self.budget.max_seconds = Some(seconds);
+        self
+    }
+
+    /// The clock the run's seconds are counted by (default the system's monotonic clock): a test that holds a run to
+    /// [`Self::max_seconds`] owns its time this way.
+    pub fn clock(mut self, clock: std::sync::Arc<dyn model::RunClock>) -> Self {
+        self.clock = Some(clock);
+        self
     }
 
     /// What the run stores each trainable parameter as (see [`crate::ChatFullFineTune::train_precision`]): one typed
@@ -979,6 +1010,8 @@ impl Pretrain {
             eval_batches: self.eval_batches,
             strict_updates: self.strict_updates,
             exit_entropy,
+            budget: self.budget,
+            clock: self.clock.clone(),
             // The initial loss is the first step's: a pretraining step is long, and five probe forwards cost a
             // third of one.
             initial_probe_batches: 0,
@@ -1015,6 +1048,7 @@ impl Pretrain {
             "stages": opts.stages,
             "strict_updates": opts.strict_updates,
             "checkpoint_every": self.checkpoint_every,
+            "budget": {"max_tokens": opts.budget.max_tokens, "max_seconds": opts.budget.max_seconds},
         })
     }
 

@@ -145,7 +145,13 @@ fn pretrain_on_two_cards_trains_as_ranks_and_checks_its_placement_at_the_door() 
     ouro["base"] = json!("local/scratch");
     let e = run_action(&rig, ACTION, &spec(), ouro, &[], &Frames::default()).unwrap_err();
     assert!(e.contains("ouro: train precision 'state=int8:64' is not supported"), "{e}");
+    let budgeted = run_action(&rig, ACTION, &spec(), params(json!({"budget": json!({"max_tokens": 100}).to_string(), "install_as": "pre-budget"})), &[], &Frames::default()).expect("the budgeted run").outputs;
+    assert_eq!((budgeted["status"].as_str(), budgeted["steps_completed"].as_u64()), (Some("completed"), Some(2)), "two steps of 64 tokens pass 100: {budgeted}");
+    assert_eq!(budgeted["budget"]["stopped"], json!({"limit": "max_tokens", "step": 2, "max": 100, "used": 128, "overshoot": 28}), "{budgeted}");
+    assert_reservation_returned(&rig);
     for (patch, needle) in [
+        (json!({"budget": json!({"max_tokens": 0}).to_string()}), "max_tokens must be at least 1"),
+        (json!({"budget": json!({"max_steps": 3}).to_string()}), "unknown field"),
         (json!({"train_precision": "state=nope"}), "train_precision"),
         (json!({"cards": 1, "sharding": "gradients"}), "two or more"),
         (json!({"cards": 3}), "at most 2"),

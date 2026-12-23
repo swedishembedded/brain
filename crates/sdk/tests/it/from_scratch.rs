@@ -371,6 +371,23 @@ fn pretraining_trains_as_data_parallel_ranks_and_refuses_a_precision_it_cannot_r
     }
     assert!(outcomes[0].checkpoint.is_some() && outcomes[1].checkpoint.is_none(), "rank 0 alone exports");
     assert_eq!(rank_state(&state, 0, 3), rank_state(&state, 1, 3), "the ranks' weights and optimizer state are bit-identical");
+    // A budget holds the group: the ranks count every rank's tokens (two ranks of 2 rows of 32 a step pass 200 at the
+    // second step) and stop after the same step.
+    let budgeted: Vec<brain::PretrainOutcome> = std::thread::scope(|scope| {
+        let handles: Vec<_> = brain::DataParallel::in_process(2)
+            .unwrap()
+            .into_iter()
+            .map(|rank| {
+                let run = &run;
+                scope.spawn(move || run(&format!("budget{}", rank.rank())).steps(10).max_tokens(200).data_parallel(rank).run().expect("the rank pretrains"))
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("a rank's thread")).collect()
+    });
+    for o in &budgeted {
+        let report = o.report();
+        assert_eq!((o.steps_completed, &report["tokens"]["forwarded"], &report["tokens"]["scope"]), (2, &serde_json::json!(256), &serde_json::json!("run")), "{report:#}");
+    }
     let single = run("single").run().unwrap();
     assert_eq!(single.parallel.world_size, 1);
     assert_ne!(single.weights_digest, outcomes[0].weights_digest, "the ranks trained on shards of the stream");
@@ -410,6 +427,7 @@ fn a_pretraining_run_with_every_default_reports_each_effective_setting_and_its_c
         "schedule": {"kind": "warmup_cosine", "unit": "steps", "warmup": 1, "decay_steps": 2, "peak_lr": 1e-3f32, "min_lr": 1e-3f32 / 10.0},
         "eval_every": 0, "eval_batches": 8, "separator": "<|endoftext|>", "seed": outcome.seed, "exit_entropy": 0.0,
         "train_precision": "fp32", "sharding": "replicated", "world_size": 1, "stages": 0, "strict_updates": false, "checkpoint_every": 0,
+        "budget": {"max_tokens": null, "max_seconds": null},
     });
     assert_eq!(resolved, &expected, "{resolved:#}");
     let mut before = planned.resolved.clone();
@@ -424,6 +442,39 @@ fn a_pretraining_run_with_every_default_reports_each_effective_setting_and_its_c
     assert_eq!(tokens["corpus"], serde_json::json!(outcome.tokens));
     assert_eq!(report["work"]["steps"].as_u64(), Some(2));
     assert_eq!(outcome.step_work.len(), 2);
+}
+
+/// A clock the test owns: every reading is ten seconds after the one before, so the run's seconds are known exactly
+/// whatever the machine's speed.
+#[derive(Debug, Default)]
+struct TenSecondsAReading(std::sync::atomic::AtomicU64);
+
+impl brain::RunClock for TenSecondsAReading {
+    fn now_secs(&self) -> f64 {
+        10.0 * self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as f64
+    }
+}
+
+/// A budget of forwarded tokens or of seconds stops the run at the first step boundary past it, completed and
+/// exported, and the report states the limit, what was used and the overshoot.
+#[brain_testutil::test]
+fn a_pretraining_budget_stops_at_the_step_boundary_past_it_and_records_the_overshoot() {
+    let dir = TempDir::new("pretrain-budget");
+    write_corpus(&dir.join("corpus.jsonl"), 200, 0);
+    let made = init("qwen3", &dir.join("corpus.jsonl"), &dir.join("base"), 7).unwrap();
+    let run = |out: &str| Pretrain::from_pretrained(made.checkpoint.to_str().unwrap()).corpus(dir.join("corpus.jsonl")).steps(10).batch(2).block(32).seed(3).device(crate::chat_fixture::cpu()).out_dir(dir.join(out));
+    // Each step forwards 2 rows of 32 tokens: 192 after the third step, the first boundary past 150.
+    let tokens = run("tokens").max_tokens(150).run().unwrap();
+    assert_eq!((tokens.status, tokens.steps_completed), (FineTuneStatus::Completed, 3));
+    assert!(tokens.checkpoint.is_some(), "a run its budget stopped is exported");
+    assert_eq!(tokens.report()["budget"]["stopped"], serde_json::json!({"limit": "max_tokens", "step": 3, "max": 150, "used": 192, "overshoot": 42}));
+    // The loop starts at the clock's first reading (0 s); the steps end at 10, 20 and 30 s.
+    let seconds = run("seconds").max_seconds(25.0).clock(std::sync::Arc::new(TenSecondsAReading::default())).run().unwrap();
+    assert_eq!((seconds.status, seconds.steps_completed), (FineTuneStatus::Completed, 3));
+    assert_eq!(seconds.report()["budget"]["stopped"], serde_json::json!({"limit": "max_seconds", "step": 3, "max": 25.0, "used": 30.0, "overshoot": 5.0}));
+    assert_eq!(seconds.report()["resolved"]["budget"], serde_json::json!({"max_tokens": null, "max_seconds": 25.0}));
+    let refused = run("refused").max_tokens(0).run().unwrap_err().to_string();
+    assert!(refused.contains("max_tokens must be at least 1"), "{refused}");
 }
 
 /// Pretraining and a chat fine-tune weigh the exit-distribution entropy into the objective of a family with exit

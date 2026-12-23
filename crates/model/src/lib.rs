@@ -204,7 +204,7 @@ impl DeviceGrads {
 
 pub use trainprec::{apply_train_precision, OptimizerParts, OptimizerState, ResidentRequest, StateSupport, TrainPrecision, TrainPrecisionSupport};
 pub use score::{example_rows, score_base, score_dataset, score_tuned, supervised_positions, ScoredSet};
-pub use runctl::{LedgerScope, RunLedger};
+pub use runctl::{Budget, BudgetStop, LedgerScope, MonotonicClock, RunClock, RunLedger, Spent};
 pub use train::{cosine_lr, generate, FitOpts, LrSchedule, NativeSparse};
 
 /// Cross-entropy ignore index (masked target positions). The data loader emits

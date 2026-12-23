@@ -166,6 +166,13 @@ pub struct FitOpts {
     /// own state and ignores it; a run whose optimizer state lives off the model (the host optimizer of
     /// [`Self::optimizer`], ZeRO sharding) refuses it.
     pub initial_moments: Option<std::path::PathBuf>,
+    /// How much work the run may do before it stops at a step boundary, completed ([`crate::runctl::Budget`]):
+    /// unlimited by default. Not part of a run's arithmetic: a resumed run may be given another budget.
+    pub budget: crate::runctl::Budget,
+    /// The clock the run's seconds ([`crate::runctl::RunLedger::seconds`], [`Self::budget`]'s `max_seconds`) are
+    /// counted by; `None` is the system's monotonic clock. A test hands the run a clock it owns. Not part of a run's
+    /// arithmetic.
+    pub clock: Option<std::sync::Arc<dyn crate::runctl::RunClock>>,
 }
 
 impl FitOpts {
@@ -239,7 +246,7 @@ impl FitOpts {
         if !(eps.is_finite() && eps > 0.0) {
             return Err(format!("adam eps must be finite and positive, got {eps}"));
         }
-        Ok(())
+        self.budget.validate()
     }
 }
 
@@ -284,6 +291,8 @@ impl Default for FitOpts {
             optimizer: None,
             schedule: None,
             initial_moments: None,
+            budget: crate::runctl::Budget::default(),
+            clock: None,
         }
     }
 }
@@ -2895,6 +2904,9 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
     let loop_clock = std::time::Instant::now();
     let mut time = LoopTime::default();
     let seconds_before = ledger.seconds;
+    let system_clock = crate::runctl::MonotonicClock::default();
+    let clock: &dyn crate::runctl::RunClock = opts.clock.as_deref().unwrap_or(&system_clock);
+    let clock_origin = clock.now_secs();
     for step in first_step..steps_end {
         // The schedule counts applied updates (AdamW's `t` counts the same), so a step that applies none does not
         // consume warmup or shorten the decay. A cooldown is a window of loop steps with its own end, so it is
@@ -3079,9 +3091,24 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         time.useful_tokens += work.useful_tokens;
         ledger.attempted = completed;
         ledger.applied = applied;
-        ledger.forwarded_tokens += work.computed_tokens;
-        ledger.loss_tokens += work.supervised_positions;
-        ledger.seconds = seconds_before + loop_clock.elapsed().as_secs_f64();
+        let (mut step_forwarded, mut step_loss) = (work.computed_tokens, work.supervised_positions);
+        let mut loop_seconds = (clock.now_secs() - clock_origin).max(0.0);
+        if let (Some(sync), true) = (&grad_sync, opts.budget.is_set()) {
+            // The ranks of a budgeted run stop after the same step: each counts the group's tokens and rank 0's seconds.
+            let local = crate::collective::Payload::f32(crate::collective::words_to_values(&[step_forwarded, step_loss, loop_seconds.to_bits()]));
+            let gathered = health.guarded(step + 1, "agreement on the run's budget", || pollster::block_on(sync.collective.all_gather(sync.rank, local)))?;
+            let words = crate::collective::values_to_words(&gathered.data).map_err(|e| std::io::Error::other(format!("the run's budget: {e}")))?;
+            step_forwarded = words.chunks(3).map(|w| w[0]).sum();
+            step_loss = words.chunks(3).map(|w| w[1]).sum();
+            loop_seconds = words.get(2).copied().map_or(loop_seconds, f64::from_bits);
+            ledger.scope = crate::runctl::LedgerScope::Run;
+        }
+        ledger.forwarded_tokens += step_forwarded;
+        ledger.loss_tokens += step_loss;
+        ledger.seconds = seconds_before + loop_seconds;
+        if ledger.budget_stop.is_none() {
+            ledger.budget_stop = opts.budget.reached(&ledger, completed);
+        }
 
         let last = step + 1 == opts.steps;
         let cooled = selection.cooldown.is_some_and(|c| c.ends_at(step));
@@ -3227,7 +3254,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         time.checkpoint_secs += saving.elapsed().as_secs_f64();
         // An objective fed while the run goes on waits here for the next step's records, after this step's state is
         // safe, so what it trained is durable however long the wait.
-        let next = match (keep_going, completed < opts.steps) {
+        let next = match (keep_going, completed < opts.steps && ledger.budget_stop.is_none()) {
             (false, _) => crate::objective::Supply::Stopped,
             (true, true) => {
                 let waiting = std::time::Instant::now();
@@ -3248,6 +3275,10 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
                 interrupted = completed < opts.steps;
                 break;
             }
+        }
+        if let Some(stop) = &ledger.budget_stop {
+            eprintln!("stopping at step {completed}: the run's budget is spent ({})", stop.to_json());
+            break;
         }
     }
 

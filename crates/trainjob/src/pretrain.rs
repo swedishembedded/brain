@@ -66,6 +66,7 @@ pub fn spec() -> ActionSpec {
         .param(crate::parallel::cards_param("one rank of the run, sharded as `sharding` says", "every pretraining run; a resumable run resumes on the cards and sharding it began on"))
         .param(crate::parallel::job_param("its sharding is the run's", ""))
         .param(crate::parallel::sharding_param())
+        .param(ParamSpec::new("budget", ParamType::Str, "JSON document of the run's budget, {\"max_tokens\"?: N, \"max_seconds\"?: S}: the run stops, completed, after the step at which the tokens its forward passes computed (over every rank) or the seconds in its training loop reach the limit, and the report's budget.stopped states the limit, what was used and the overshoot. Counted over the whole run, a resumed run's earlier steps included"))
         .param(ParamSpec::new("validate_only", ParamType::Bool, "check the request against the base and its architecture's trainer (train_precision, stages of the plan, lr, warmup, block against the model's positions, the separator, exit_entropy, arch, cards and sharding, the memory each card needs) and answer with what the run would train with, without training: host work that takes no card. A setting the run would refuse is refused the same way, at submission").default(json!(false)))
         .input(BlobSpec::new("dataset", Media::Bytes, "the training corpus (JSONL)"))
         .input(BlobSpec::new("held_out", Media::Bytes, "the held-out corpus (JSONL)"))
@@ -106,7 +107,30 @@ pub struct Params {
     pub cards: u32,
     pub job: Option<String>,
     pub sharding: Option<String>,
+    pub budget: Option<String>,
     pub validate_only: bool,
+}
+
+/// The longest `budget` document accepted, in bytes.
+pub const MAX_BUDGET_DOCUMENT_BYTES: usize = 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BudgetDoc {
+    max_tokens: Option<u64>,
+    max_seconds: Option<f64>,
+}
+
+/// The `budget` document `text`, checked: a bounded document with no unknown field and limits a run can be held to.
+fn budget_of(text: Option<&str>) -> Result<brain::Budget, String> {
+    let Some(text) = text else { return Ok(brain::Budget::default()) };
+    if text.len() > MAX_BUDGET_DOCUMENT_BYTES {
+        return Err(format!("{ACTION}: budget: the document is {} bytes; at most {MAX_BUDGET_DOCUMENT_BYTES} are accepted", text.len()));
+    }
+    let doc: BudgetDoc = serde_json::from_str(text).map_err(|e| format!("{ACTION}: budget: {e}"))?;
+    let budget = brain::Budget { max_tokens: doc.max_tokens, max_seconds: doc.max_seconds };
+    budget.validate().map_err(|e| format!("{ACTION}: {e}"))?;
+    Ok(budget)
 }
 
 /// A request that passed the spec and every check that needs no file and no device.
@@ -160,6 +184,7 @@ impl Request {
         }
         check_resume(ACTION, params.resume_key.as_deref(), params.checkpoint_every)?;
         train_precision_of(ACTION, params.train_precision.as_deref())?;
+        budget_of(params.budget.as_deref())?;
         let spread = crate::parallel::Spread::parse(ACTION, params.cards, params.job.as_deref(), params.seed, true)?;
         let sharding = spread.sharding(ACTION, params.sharding.as_deref())?;
         check_attached(&data, inv)?;
@@ -205,6 +230,13 @@ impl Request {
         }
         if let Some(precision) = train_precision_of(ACTION, p.train_precision.as_deref())? {
             run = run.train_precision(precision);
+        }
+        let budget = budget_of(p.budget.as_deref())?;
+        if let Some(tokens) = budget.max_tokens {
+            run = run.max_tokens(tokens);
+        }
+        if let Some(seconds) = budget.max_seconds {
+            run = run.max_seconds(seconds);
         }
         if let Some(arch) = &p.arch {
             run = run.arch(arch.as_str());
