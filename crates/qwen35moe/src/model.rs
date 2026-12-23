@@ -4431,6 +4431,26 @@ impl model::Model for Qwen35 {
     }
     /// The adapter sites, every routed expert's and the shared expert's
     /// projections: the linears a precision search places tiers on.
+    /// The embedding (tied when the config ties the head to it), the untied head, the mixers' and shared expert's
+    /// projections hidden matrices, every routed expert's matrices `expert`, each layer's router `router`, and the
+    /// other tensors (gains, convolution taps, decay and gate parameters) element-wise ([`crate::config::Qwen35Config::matrices`]);
+    /// refused for a LoRA build (it trains adapters) and a layer-streamed one (its own state updates its layers).
+    fn param_roles(&self) -> Result<Vec<model::roles::ParamInfo>, String> {
+        if self.cfg.lora.is_some() {
+            return Err("a LoRA build trains its adapters, not the manifest's tensors".into());
+        }
+        if self.streamed.is_some() {
+            return Err("a layer-streamed build updates its layers in its own streamed state".into());
+        }
+        let trained: std::collections::BTreeSet<String> = Qwen35::param_names(self).into_iter().collect();
+        let params: Vec<(String, usize)> = self.cfg.param_list().into_iter().filter(|(n, _)| trained.contains(n)).collect();
+        let matrices = self.cfg.matrices();
+        let named: std::collections::BTreeSet<&str> = matrices.iter().map(|m| m.name.as_str()).collect();
+        let elementwise: Vec<String> = params.iter().map(|(n, _)| n.clone()).filter(|n| !named.contains(n.as_str()) && n != "tok.weight" && n != "lm_head.weight").collect();
+        let tied = self.cfg.tie_embeddings;
+        let names = model::roles::DecoderNames { embedding: "tok.weight", head: (!tied).then_some("lm_head.weight"), tied };
+        model::roles::decoder_roles(&params, &matrices, &elementwise, &names, self.cfg.d_model as usize)
+    }
     fn linear_sites(&self) -> Vec<model::adapter::LinearSite> {
         use model::adapter::{LinearSite, TargetSpec};
         let (d, ff, sff) = (self.cfg.d_model as usize, self.cfg.moe_intermediate_size as usize, self.cfg.shared_expert_intermediate_size as usize);

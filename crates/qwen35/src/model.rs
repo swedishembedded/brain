@@ -7730,6 +7730,25 @@ impl model::Model for Qwen35 {
     fn param_names(&self) -> Vec<String> {
         Qwen35::param_names(self)
     }
+    /// The embedding (tied when the config ties the head to it), the untied head, every linear of the manifest
+    /// (attention, gated delta-net and anchor-memory projections, MLP, the MTP block) a hidden matrix, and its other
+    /// tensors (gains, convolution taps, decay and gate parameters) element-wise; refused for a LoRA build (it trains
+    /// adapters) and a layer-streamed one (its own resident state updates its layers).
+    fn param_roles(&self) -> Result<Vec<model::roles::ParamInfo>, String> {
+        if self.cfg.lora.is_some() {
+            return Err("a LoRA build trains its adapters, not the manifest's tensors".into());
+        }
+        if self.resident.is_some() {
+            return Err("a layer-streamed build updates its layers in its own resident state".into());
+        }
+        let trained: std::collections::BTreeSet<String> = Qwen35::param_names(self).into_iter().collect();
+        let params: Vec<(String, usize)> = self.cfg.param_list().into_iter().filter(|(n, _)| trained.contains(n)).collect();
+        let matrices: Vec<model::roles::Matrix> = self.cfg.linears().into_iter().map(|(n, o, i)| model::roles::Matrix::hidden(n, o, i)).collect();
+        let elementwise: Vec<String> = self.cfg.plain_tensors().into_iter().map(|(n, _)| n).filter(|n| n != "tok.weight" && n != "lm_head.weight").collect();
+        let tied = self.cfg.tie_embeddings;
+        let names = model::roles::DecoderNames { embedding: "tok.weight", head: (!tied).then_some("lm_head.weight"), tied };
+        model::roles::decoder_roles(&params, &matrices, &elementwise, &names, self.cfg.d_model as usize)
+    }
     fn frozen_adapter_param_names(&self) -> Vec<String> {
         model::adapter::device::frozen_adapter_params(&self.ps)
     }

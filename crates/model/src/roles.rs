@@ -92,12 +92,35 @@ pub struct DecoderNames<'a> {
     pub tied: bool,
 }
 
+/// A matrix of a decoder's manifest: its name, `[out, in]` shape and role, one of [`ParamRole::HiddenMatrix`],
+/// [`ParamRole::Expert`] and [`ParamRole::Router`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Matrix {
+    pub name: String,
+    pub out: usize,
+    pub inn: usize,
+    pub role: ParamRole,
+}
+
+impl Matrix {
+    /// A dense hidden-layer matrix.
+    pub fn hidden(name: impl Into<String>, out: usize, inn: usize) -> Matrix {
+        Matrix { name: name.into(), out, inn, role: ParamRole::HiddenMatrix }
+    }
+}
+
 /// The roles of a decoder's trainable tensors `(name, numel)` in the model's order: the embedding (or tied
-/// embedding) and head as `names` declares them, every linear `(name, out, in)` of `linears` a hidden matrix,
-/// a name ending in `.bias` a bias, anything else one-dimensional a vector. A tensor none of these describes is
-/// refused by name rather than guessed.
-pub fn decoder_roles(params: &[(String, usize)], linears: &[(String, usize, usize)], names: &DecoderNames<'_>, width: usize) -> Result<Vec<ParamInfo>, String> {
-    let linear: std::collections::BTreeMap<&str, (usize, usize)> = linears.iter().map(|(name, out, inn)| (name.as_str(), (*out, *inn))).collect();
+/// embedding) and head as `names` declares them, every matrix of `matrices` in its declared role, every name of
+/// `elementwise` (tensors the manifest declares as element-wise state: gains, convolution taps, decay and gate
+/// parameters) a bias when it ends in `.bias` and a vector otherwise, and of the rest a name ending in `.bias` a bias
+/// and one ending in `.weight` of at most `width` values a vector. A tensor none of these describes, and a matrix
+/// declared in a role that is not a matrix's, is refused by name rather than guessed.
+pub fn decoder_roles(params: &[(String, usize)], matrices: &[Matrix], elementwise: &[String], names: &DecoderNames<'_>, width: usize) -> Result<Vec<ParamInfo>, String> {
+    if let Some(m) = matrices.iter().find(|m| !matches!(m.role, ParamRole::HiddenMatrix | ParamRole::Expert | ParamRole::Router)) {
+        return Err(format!("{}: declared a matrix in the role {}, which is not a matrix's", m.name, m.role.name()));
+    }
+    let matrix: std::collections::BTreeMap<&str, &Matrix> = matrices.iter().map(|m| (m.name.as_str(), m)).collect();
+    let elementwise: std::collections::BTreeSet<&str> = elementwise.iter().map(String::as_str).collect();
     params
         .iter()
         .map(|(name, numel)| {
@@ -105,14 +128,14 @@ pub fn decoder_roles(params: &[(String, usize)], linears: &[(String, usize, usiz
                 (if names.tied { ParamRole::Tied } else { ParamRole::Embedding }, vec![numel / width.max(1), width])
             } else if Some(name.as_str()) == names.head {
                 (ParamRole::Head, vec![numel / width.max(1), width])
-            } else if let Some(&(out, inn)) = linear.get(name.as_str()).filter(|(o, i)| o * i == *numel) {
-                (ParamRole::HiddenMatrix, vec![out, inn])
+            } else if let Some(m) = matrix.get(name.as_str()).filter(|m| m.out * m.inn == *numel) {
+                (m.role, vec![m.out, m.inn])
             } else if name.ends_with(".bias") {
                 (ParamRole::Bias, vec![*numel])
-            } else if name.ends_with(".weight") && *numel <= width {
+            } else if elementwise.contains(name.as_str()) || (name.ends_with(".weight") && *numel <= width) {
                 (ParamRole::Vector, vec![*numel])
             } else {
-                return Err(format!("{name}: {numel} values the manifest does not describe (not the embedding, head, a linear, a bias or a gain)"));
+                return Err(format!("{name}: {numel} values the manifest does not describe (not the embedding, head, a matrix, a bias or element-wise state)"));
             };
             Ok(ParamInfo { name: name.clone(), shape, role })
         })

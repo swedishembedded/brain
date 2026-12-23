@@ -480,6 +480,38 @@ impl Qwen35Config {
         }
         out
     }
+
+    /// The matrices of a full-parameter build, in [`Self::param_list`]'s order and each in its optimizer role: the
+    /// mixers' projections and the shared expert's hidden matrices, every routed expert's gate, up and down
+    /// [`model::roles::ParamRole::Expert`] matrices, and each layer's router. The shared-expert gate's `[1, d]` row is
+    /// element-wise (a matrix rule does not take a single row).
+    pub fn matrices(&self) -> Vec<model::roles::Matrix> {
+        use model::roles::{Matrix, ParamRole};
+        let d = self.d_model as usize;
+        let (ff, sff) = (self.moe_intermediate_size as usize, self.shared_expert_intermediate_size as usize);
+        let mut out = Vec::new();
+        for (l, ty) in self.layer_types().iter().enumerate() {
+            let p = |s: &str| format!("blocks.{l}.{s}");
+            let mixer = match ty {
+                LayerType::Linear => self.gdn_widths().params(&p("")),
+                LayerType::Full => self.gqa_widths().params(&p("")),
+            };
+            out.extend(mixer.into_iter().filter_map(|param| match param {
+                MixerParam::Linear { name, out, inp, .. } => Some(Matrix::hidden(name, out, inp)),
+                MixerParam::Plain { .. } => None,
+            }));
+            out.push(Matrix { name: p("mlp.router.weight"), out: self.n_experts as usize, inn: d, role: ParamRole::Router });
+            for e in 0..self.n_experts {
+                for (leaf, o, i) in [("gate.weight", ff, d), ("up.weight", ff, d), ("down.weight", d, ff)] {
+                    out.push(Matrix { name: format!("blocks.{l}.mlp.experts.{e}.{leaf}"), out: o, inn: i, role: ParamRole::Expert });
+                }
+            }
+            for (leaf, o, i) in [("gate.weight", sff, d), ("up.weight", sff, d), ("down.weight", d, sff)] {
+                out.push(Matrix::hidden(p(&format!("mlp.shared_expert.{leaf}")), o, i));
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]

@@ -43,6 +43,7 @@ pub mod acceptance;
 pub mod conformance;
 pub mod conformance_adapter;
 pub mod conformance_faults;
+pub mod conformance_roles;
 pub mod conformance_grad;
 pub mod conformance_head;
 pub mod conformance_trainable;

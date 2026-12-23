@@ -875,43 +875,67 @@ impl Qwen35Config {
     /// bank - this model has no MoE fields at all (HF's own
     /// `Qwen3_5TextConfig` deletes them from its base class).
     pub fn param_list(&self) -> Vec<(String, usize)> {
-        let d = self.d_model as usize;
-        let v = self.vocab as usize;
         // A linear `[out, in]` either as a plain trainable weight, or (LoRA on
         // a targeted leaf) as a frozen base + A[r,in] + B[out,r] adapters -
         // same shape as `qwen35moe::config::Qwen35Config::param_list`'s `lin`.
-        let lin = |out_v: &mut Vec<(String, usize)>, name: String, leaf: &str, o: usize, i: usize| {
-            let lora_here = self.lora.as_ref().is_some_and(|l| l.targets_leaf(leaf));
-            if lora_here {
-                out_v.push((name.clone(), o * i)); // frozen base
-                if let Some(l) = &self.lora {
-                    out_v.extend(l.param_list(&name, o, i));
+        let out = std::cell::RefCell::new(Vec::new());
+        self.walk(
+            &mut |name, leaf, o, i| {
+                let mut out = out.borrow_mut();
+                let lora_here = self.lora.as_ref().is_some_and(|l| l.targets_leaf(&leaf));
+                out.push((name.clone(), o * i)); // the weight, or a LoRA's frozen base
+                if let (true, Some(l)) = (lora_here, &self.lora) {
+                    out.extend(l.param_list(&name, o, i));
                 }
-            } else {
-                out_v.push((name, o * i));
-            }
-        };
-        let push_mixer = |out_v: &mut Vec<(String, usize)>, params: Vec<MixerParam>| {
+            },
+            &mut |name, numel| out.borrow_mut().push((name, numel)),
+        );
+        out.into_inner()
+    }
+
+    /// The linears of a full-parameter build, `(name, out, in)`, in [`Self::param_list`]'s order: what an optimizer
+    /// takes as matrices.
+    pub fn linears(&self) -> Vec<(String, usize, usize)> {
+        let mut out = Vec::new();
+        self.walk(&mut |name, _, o, i| out.push((name, o, i)), &mut |_, _| {});
+        out
+    }
+
+    /// The tensors that are not linears (the embedding, head, gains, convolution taps, decay and gate parameters),
+    /// `(name, numel)`, in [`Self::param_list`]'s order.
+    pub fn plain_tensors(&self) -> Vec<(String, usize)> {
+        let mut out = Vec::new();
+        self.walk(&mut |_, _, _, _| {}, &mut |name, numel| out.push((name, numel)));
+        out
+    }
+
+    /// Every tensor of the manifest in order, once: a linear to `linear(name, leaf, out, in)` (`leaf` its LoRA target
+    /// name), anything else to `plain(name, numel)`. The one walk [`Self::param_list`], [`Self::linears`] and
+    /// [`Self::plain_tensors`] read.
+    fn walk(&self, linear: &mut dyn FnMut(String, String, usize, usize), plain: &mut dyn FnMut(String, usize)) {
+        let d = self.d_model as usize;
+        let v = self.vocab as usize;
+        let push_mixer = |params: Vec<MixerParam>, linear: &mut dyn FnMut(String, String, usize, usize), plain: &mut dyn FnMut(String, usize)| {
             for param in params {
                 match param {
-                    MixerParam::Linear { name, leaf, out, inp } => lin(out_v, name, leaf, out, inp),
-                    MixerParam::Plain { name, numel } => out_v.push((name, numel)),
+                    MixerParam::Linear { name, leaf, out, inp } => linear(name, leaf.to_string(), out, inp),
+                    MixerParam::Plain { name, numel } => plain(name, numel),
                 }
             }
         };
-        let mut out: Vec<(String, usize)> = vec![("tok.weight".to_string(), v * d)];
+        plain("tok.weight".to_string(), v * d);
 
         let types = self.layer_types();
         let ff = self.intermediate_size as usize;
         for (l, ty) in types.iter().enumerate() {
             let p = |s: &str| format!("blocks.{l}.{s}");
-            out.push((p("ln1.weight"), d));
+            plain(p("ln1.weight"), d);
 
             let mixer = match ty {
                 LayerType::Linear => self.gdn_widths().params(&p("")),
                 LayerType::Full => self.gqa_widths().params(&p("")),
             };
-            push_mixer(&mut out, mixer);
+            push_mixer(mixer, linear, plain);
             if *ty == LayerType::Full {
                 // Never a quantized tier. The read-side linears are LoRA sites under their own
                 // `memory.` target names; the norms, the read gate and the admission scorer are plain.
@@ -919,22 +943,22 @@ impl Qwen35Config {
                 for (leaf, numel) in self.memory_leaves() {
                     let name = p(&format!("memory.{leaf}"));
                     match linears.iter().find(|(l, _, _)| *l == leaf) {
-                        Some(&(_, o, i)) => lin(&mut out, name, &format!("memory.{}", leaf.trim_end_matches(".weight")), o, i),
-                        None => out.push((name, numel)),
+                        Some(&(_, o, i)) => linear(name, format!("memory.{}", leaf.trim_end_matches(".weight")), o, i),
+                        None => plain(name, numel),
                     }
                 }
             }
 
-            out.push((p("ln2.weight"), d));
+            plain(p("ln2.weight"), d);
 
-            lin(&mut out, p("mlp.gate.weight"), "gate", ff, d);
-            lin(&mut out, p("mlp.up.weight"), "up", ff, d);
-            lin(&mut out, p("mlp.down.weight"), "down", d, ff);
+            linear(p("mlp.gate.weight"), "gate".into(), ff, d);
+            linear(p("mlp.up.weight"), "up".into(), ff, d);
+            linear(p("mlp.down.weight"), "down".into(), d, ff);
         }
 
-        out.push(("norm.weight".to_string(), d));
+        plain("norm.weight".to_string(), d);
         if !self.tie_embeddings {
-            out.push(("lm_head.weight".to_string(), v * d));
+            plain("lm_head.weight".to_string(), v * d);
         }
 
         // Multi-token prediction head - one extra FULL Gated-Attention
@@ -945,21 +969,20 @@ impl Qwen35Config {
         // - see `crate::import`'s module doc). `tok.weight`/`lm_head.weight`
         // are SHARED with the main head, not duplicated here.
         if self.mtp {
-            out.push(("mtp.pre_fc_norm_embedding.weight".to_string(), d));
-            out.push(("mtp.pre_fc_norm_hidden.weight".to_string(), d));
-            lin(&mut out, "mtp.fc_e.weight".to_string(), "fc_e", d, d);
-            lin(&mut out, "mtp.fc_h.weight".to_string(), "fc_h", d, d);
+            plain("mtp.pre_fc_norm_embedding.weight".to_string(), d);
+            plain("mtp.pre_fc_norm_hidden.weight".to_string(), d);
+            linear("mtp.fc_e.weight".to_string(), "fc_e".into(), d, d);
+            linear("mtp.fc_h.weight".to_string(), "fc_h".into(), d, d);
 
-            out.push(("mtp.layers.0.ln1.weight".to_string(), d));
-            push_mixer(&mut out, self.gqa_widths().params("mtp.layers.0."));
-            out.push(("mtp.layers.0.ln2.weight".to_string(), d));
-            lin(&mut out, "mtp.layers.0.mlp.gate.weight".to_string(), "gate", ff, d);
-            lin(&mut out, "mtp.layers.0.mlp.up.weight".to_string(), "up", ff, d);
-            lin(&mut out, "mtp.layers.0.mlp.down.weight".to_string(), "down", d, ff);
+            plain("mtp.layers.0.ln1.weight".to_string(), d);
+            push_mixer(self.gqa_widths().params("mtp.layers.0."), linear, plain);
+            plain("mtp.layers.0.ln2.weight".to_string(), d);
+            linear("mtp.layers.0.mlp.gate.weight".to_string(), "gate".into(), ff, d);
+            linear("mtp.layers.0.mlp.up.weight".to_string(), "up".into(), ff, d);
+            linear("mtp.layers.0.mlp.down.weight".to_string(), "down".into(), d, ff);
 
-            out.push(("mtp.norm.weight".to_string(), d));
+            plain("mtp.norm.weight".to_string(), d);
         }
-        out
     }
 }
 

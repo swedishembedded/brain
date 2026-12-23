@@ -5496,8 +5496,8 @@ impl model::Model for Qwen {
         let params: Vec<(String, usize)> = self.ps.trained_params().cloned().collect();
         let tied = self.cfg.tie_embeddings;
         let names = model::roles::DecoderNames { embedding: "tok.weight", head: (!tied).then_some("lm_head.weight"), tied };
-        let linears: Vec<(String, usize, usize)> = model::Model::linear_sites(self).into_iter().filter(|s| s.spec == model::adapter::TargetSpec::whole(s.spec.out, s.spec.inn)).map(|s| (s.name, s.spec.out, s.spec.inn)).collect();
-        model::roles::decoder_roles(&params, &linears, &names, self.cfg.d_model as usize)
+        let linears: Vec<model::roles::Matrix> = model::Model::linear_sites(self).into_iter().filter(|s| s.spec == model::adapter::TargetSpec::whole(s.spec.out, s.spec.inn)).map(|s| model::roles::Matrix::hidden(s.name, s.spec.out, s.spec.inn)).collect();
+        model::roles::decoder_roles(&params, &linears, &[], &names, self.cfg.d_model as usize)
     }
     fn frozen_adapter_param_names(&self) -> Vec<String> {
         model::adapter::device::frozen_adapter_params(&self.ps)

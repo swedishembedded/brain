@@ -93,6 +93,7 @@ mod model_smoke;
 mod mtp_convergence;
 mod objectives;
 mod param_list_matches_golden;
+mod param_roles;
 mod prefill_embeds;
 mod prefill_fusion;
 mod prefill_round_census;

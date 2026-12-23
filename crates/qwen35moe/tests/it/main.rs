@@ -27,6 +27,7 @@ mod model_i8_smoke;
 mod model_smoke;
 mod moe_diagnostics;
 mod optimizer_state;
+mod param_roles;
 mod prefill_round_census;
 mod real_decode_parity;
 mod real_tokenizer_chat;

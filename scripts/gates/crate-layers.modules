@@ -168,6 +168,7 @@ brain-model	acceptance	5
 brain-model	conformance	5
 brain-model	conformance_adapter	5
 brain-model	conformance_faults	5
+brain-model	conformance_roles	5
 brain-model	conformance_grad	5
 brain-model	conformance_head	5
 brain-model	conformance_trainable	5

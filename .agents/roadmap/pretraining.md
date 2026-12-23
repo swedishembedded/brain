@@ -136,6 +136,16 @@ Built (WP-05, `pt/optim`):
 - PT-B13 `OptimizerSpec::diagnostics_every`: per group weight, gradient, update and momentum norms, the
   update/weight ratio, non-finite gradient counts, and for matrices the effective rank and orthogonality residual
   of the update without its decoupled decay, with their seconds, in `StepReport::optimizer`.
+- PT-B11 roles for ouro, qwen35 and qwen35moe (2026-12-23): `roles::decoder_roles` takes `roles::Matrix`es (hidden,
+  expert or router, each `[out, in]`) and the manifest's element-wise tensors (gains, convolution taps, decay and gate
+  parameters); ouro declares its projections hidden and its exit gate's row and bias element-wise; qwen35 reads its
+  manifest's one walk (`Qwen35Config::{linears, plain_tensors}`, the walk `param_list` expands) so every gated
+  delta-net, attention, anchor-memory, MLP and MTP linear is a hidden matrix; qwen35moe declares each layer's router
+  `router`, every routed expert's gate/up/down `expert` and the shared expert hidden (`Qwen35Config::matrices`). A LoRA
+  or layer-streamed build refuses by name. Shared check `model::conformance_roles::check_param_roles` (roles cover
+  exactly the trained tensors, shapes hold their values, Muon on hidden and expert matrices with AdamW on the rest
+  lowers the loss) run by `ouro`, `qwen35` and `qwen35moe` `it::param_roles`; the SDK test now trains ouro with a
+  matrix rule instead of expecting a refusal.
 - Served and SDK: `Pretrain::optimizer`/`schedule` and the `pretrain` action's `optimizer` and `schedule` JSON
   documents (`docs/guides/training/served-training.md`); the report carries both with every default written out.
   Per-tensor resolved groups for the report's `resolved` belong with PT-B02.
@@ -338,8 +348,8 @@ WP-05 optimizers and schedules (B-007..B-011, B-010)
   arXiv:2410.01623); it needs its citation before a reference can be written, and is not invented here. The
   Monarch parameterization itself (`P1 L P2 R` layers in a model) is architecture work; `monarch_muon` updates
   a factor such a layer stores.
-- PT-B11 roles for the other trainable architectures: `Model::param_roles` is declared by qwen3 only; ouro,
-  qwen35, qwen35moe (router, expert) and huginn refuse a matrix rule or groups by name until they declare theirs.
+- PT-B11 roles for huginn (qwen3, ouro, qwen35 and qwen35moe declare theirs, see Built); a LoRA or layer-streamed
+  build of any family still declares none.
 - PT-B08 the layer-streamed resident build (`weights=`) and sharded optimizers run AdamW only and refuse a
   selected rule by name (the resident build's store tensors take the device AdamW, so a rule there would reach
   part of the model); a host optimizer state in a narrow format (it keeps f32) is refused likewise, and so are

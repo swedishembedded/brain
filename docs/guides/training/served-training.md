@@ -224,8 +224,9 @@ also the head, updated once); a matrix rule updates the hidden and expert matric
 model must be given a rule, for example `{"rule": "muon", "weight_decay": 0.1, "groups": [{"role": "tied", "rule":
 "adamw"}, {"role": "vector", "rule": "adamw", "weight_decay": 0}]}`. The update runs on the host. A rule the run
 cannot execute is refused before anything trains, never replaced: a matrix rule or groups for an architecture
-whose manifest declares no roles, a run that shards its optimizer, a resident (`weights=`) build or a non-default
-optimizer-state precision. With `diagnostics_every`, every N-th applied update measures per group the weight,
+whose manifest declares no roles (qwen3, ouro, qwen35 and qwen35moe declare theirs; qwen35moe's routers are
+`router` and its routed experts' matrices `expert`), a run that shards its optimizer, a resident (`weights=`) build or
+a non-default optimizer-state precision. With `diagnostics_every`, every N-th applied update measures per group the weight,
 gradient, update and momentum norms, the update/weight ratio, non-finite gradients, and for matrices the effective
 rank and orthogonality residual of the update.
 

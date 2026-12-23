@@ -414,18 +414,26 @@ fn every_document_gets_a_loss_and_a_gradient_utility_against_the_target() {
     assert!(measure(0).unwrap_err().to_string().contains("sketch_dim"));
 }
 
-/// Pretraining trains with the optimizer and schedule it names: Muon on qwen3's hidden matrices beside AdamW on its
-/// embedding, head and gains, under a warmup-stable-decay schedule, lowers the loss and reports both with every
-/// default written out; ouro, whose manifest declares no roles, refuses a matrix rule by name before training.
+/// Pretraining trains with the optimizer and schedule it names: Muon on each from-scratch architecture's hidden
+/// matrices beside AdamW on its embedding, head, gains, biases and routers, under a warmup-stable-decay schedule, lowers the
+/// loss and reports both with every default written out.
 #[brain_testutil::test]
 fn pretraining_trains_with_the_optimizer_and_schedule_it_names() {
-    let spec = brain::OptimizerSpec::from_json(&serde_json::json!({"rule": "muon", "weight_decay": 0.01, "diagnostics_every": 4, "groups": [
-        {"role": "embedding", "rule": "adamw", "lr_scale": 0.25},
-        {"role": "head", "rule": "adamw", "lr_scale": 0.25},
-        {"role": "vector", "rule": "adamw", "lr_scale": 0.25, "weight_decay": 0.0}]}))
-    .unwrap();
     let schedule = brain::Schedule::from_json(&serde_json::json!({"kind": "wsd", "warmup": 2, "stable": 4, "decay": 4})).unwrap();
     for arch in brain::from_scratch_architectures() {
+        let mut groups = vec![
+            serde_json::json!({"role": "embedding", "rule": "adamw", "lr_scale": 0.25}),
+            serde_json::json!({"role": "head", "rule": "adamw", "lr_scale": 0.25}),
+            serde_json::json!({"role": "vector", "rule": "adamw", "lr_scale": 0.25, "weight_decay": 0.0}),
+        ];
+        match arch {
+            // Its exit gate's bias.
+            "ouro" => groups.push(serde_json::json!({"role": "bias", "rule": "adamw", "lr_scale": 0.25, "weight_decay": 0.0})),
+            // Its routers (the routed experts' matrices take Muon with the hidden ones).
+            "qwen35moe" => groups.push(serde_json::json!({"role": "router", "rule": "adamw", "lr_scale": 0.25})),
+            _ => {}
+        }
+        let spec = brain::OptimizerSpec::from_json(&serde_json::json!({"rule": "muon", "weight_decay": 0.01, "diagnostics_every": 4, "groups": groups})).unwrap();
         let dir = TempDir::new(&format!("pretrain-optimizer-{arch}"));
         write_corpus(&dir.join("corpus.jsonl"), 300, 0);
         let made = init(arch, &dir.join("corpus.jsonl"), &dir.join("base"), 7).unwrap();
@@ -441,12 +449,7 @@ fn pretraining_trains_with_the_optimizer_and_schedule_it_names() {
             .device(crate::chat_fixture::cpu())
             .out_dir(dir.join("run"))
             .run();
-        if arch != "qwen3" {
-            let refused = run.unwrap_err().to_string();
-            assert!(refused.contains("muon/1") && refused.contains("declares no parameter roles"), "{arch}: {refused}");
-            continue;
-        }
-        let outcome = run.unwrap();
+        let outcome = run.unwrap_or_else(|e| panic!("{arch}: {e}"));
         assert_eq!((outcome.status, outcome.steps_completed), (FineTuneStatus::Completed, 10));
         assert!(outcome.final_loss.is_some_and(|l| l < outcome.initial_loss), "{arch}: {} -> {:?}", outcome.initial_loss, outcome.final_loss);
         assert_eq!(outcome.optimizer.as_ref(), Some(&spec.to_json()));

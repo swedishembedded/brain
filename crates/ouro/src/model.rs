@@ -1167,6 +1167,26 @@ impl model::Model for Ouro {
         self.cfg.param_list().into_iter().map(|(n, _)| n).collect()
     }
 
+    /// The embedding (tied when the config ties the head to it), the untied head, every attention and MLP projection
+    /// a hidden matrix, the norms' gains vectors, and the exit gate's `[1, d]` row and bias element-wise (a matrix
+    /// rule does not take a single row); refused for a layer-streamed build, whose layers its own state updates.
+    fn param_roles(&self) -> Result<Vec<model::roles::ParamInfo>, String> {
+        if self.streamed.is_some() {
+            return Err("a layer-streamed build updates its layers in its own streamed state".into());
+        }
+        let c = &self.cfg;
+        let (d, ff, hq, hkv) = (c.d_model as usize, c.d_ff as usize, c.q_dim() as usize, c.kv_dim() as usize);
+        let mut matrices = Vec::new();
+        for l in 0..c.n_layers as usize {
+            let p = |s: &str| format!("blocks.{l}.{s}");
+            for (name, out, inn) in [("attn.wq.weight", hq, d), ("attn.wk.weight", hkv, d), ("attn.wv.weight", hkv, d), ("attn.wo.weight", d, hq), ("mlp.gate.weight", ff, d), ("mlp.up.weight", ff, d), ("mlp.down.weight", d, ff)] {
+                matrices.push(model::roles::Matrix::hidden(p(name), out, inn));
+            }
+        }
+        let names = model::roles::DecoderNames { embedding: "tok.weight", head: (!c.tie_embeddings).then_some("lm_head.weight"), tied: c.tie_embeddings };
+        model::roles::decoder_roles(&c.param_list(), &matrices, &["gate.weight".to_string()], &names, d)
+    }
+
     fn read_weight(&self, name: &str) -> Vec<f32> {
         match &self.streamed {
             Some(stream) if stream.holds(name) => stream.read_weight(&self.gpu, name).unwrap_or_else(|e| panic!("ouro: reading {name}: {e}")),
