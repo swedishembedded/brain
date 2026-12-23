@@ -9,7 +9,7 @@
 
 //! The research options of a served model from nothing: `init_model` builds Ouro's cross-loop KV memory, qwen3's HiRes
 //! residual streams and a muP initialization from its `config` and `init` documents, and `pretrain` takes `loop_passes`, `head_skipping`,
-//! and `mup`, states each in `resolved` with what the base builds, and refuses an architecture that cannot
+//! `mup` and `pipetempo`, states each in `resolved` with what the base builds, and refuses an architecture that cannot
 //! run one by name at the door; a resumable run reshards onto another count of cards.
 
 use serde_json::{json, Value};
@@ -72,6 +72,9 @@ fn served_pretraining_takes_the_research_options_its_base_can_run() {
         ("local/looped", json!({"head_skipping": true}), "head skipping"),
         ("local/looped", json!({"mup": true}), "muP"),
         ("local/looped", json!({"loop_passes": 0}), "loop_passes"),
+        ("local/mup", json!({"stages": 2, "pipetempo": json!({"stage_lr": "sqrt"}).to_string()}), "cuts its model into none"),
+        ("local/mup", json!({"pipetempo": json!({"stage_lr": "fastest"}).to_string()}), "pipetempo"),
+        ("local/mup", json!({"pipetempo": json!({"stage_lr": "sqrt", "clip": -1.0}).to_string()}), "clip"),
     ] {
         let e = run_action(&rig, ACTION, &spec(), params(base, patch.clone()), &[], &Frames::default()).unwrap_err();
         assert!(e.contains(needle), "{patch}: {e}");

@@ -25,7 +25,7 @@ const TEMPLATE: &str = "{% for message in messages %}<|im_start|>{{ message.role
 
 /// The fixture tokenizer with its special tokens just above the letters instead of at the 151k mark, so the toy model's
 /// vocabulary is 32 rather than 151,936 (the CPU backend's backward through a head that wide costs seconds a step).
-fn write_small_tokenizer(dir: &Path) {
+pub(crate) fn write_small_tokenizer(dir: &Path) {
     let byte_encoder = data::bpe::bytes_to_unicode();
     let vocab: serde_json::Map<String, serde_json::Value> = (b'a'..=b'w').enumerate().map(|(id, b)| (byte_encoder[b as usize].to_string(), serde_json::json!(id as u32))).collect();
     let added = serde_json::json!([{"content": "<|endoftext|>", "id": 28}, {"content": "<|im_start|>", "id": 29}, {"content": "<|im_end|>", "id": 30}]);

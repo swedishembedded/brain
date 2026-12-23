@@ -74,6 +74,8 @@ pub fn spec() -> ActionSpec {
         .param(ParamSpec::new("head_skipping", ParamType::Bool, "skip the LM-head chunks that hold no supervised token in the forward and the backward: the loss and gradients are the unskipped ones up to the order of the head's weight-gradient sum, and each step frame's work states what was not computed. Part of the run's identity when on; an architecture whose model cannot skip (anything but qwen3) is refused by name"))
         .param(ParamSpec::new("loop_passes", ParamType::Int, "a looped architecture (ouro): train only the first this-many loops (loop forcing; the exit distribution over them, the last taking the remaining mass), the checkpoint keeping every loop its configuration declares. Part of the run's identity; refused by name for an architecture without loops, and when it exceeds the base's loops").min(1.0).max(f64::from(MAX_LOOP_PASSES)).step(1.0))
         .param(ParamSpec::new("mup", ParamType::Bool, "train a muP-initialized base (init_model with init.mup) with muP's learning rates: each tensor's rate is lr times the lr_scale its init.json records (the hidden matrices, routers and the head at base_width / width), applied as optimizer role groups (AdamW at weight_decay unless optimizer names a rule; one that already groups those roles is refused). Refused by name for a base not initialized with muP or with a tied embedding"))
+        .param(ParamSpec::new("stages", ParamType::Int, "cut the model into exactly this many pipeline stages on this server (omitted: the trainer lays the model out itself); an architecture whose trainer lays itself out refuses a count by name").min(1.0).max(f64::from(MAX_STAGES)).step(1.0))
+        .param(ParamSpec::new("pipetempo", ParamType::Str, "JSON document {\"stage_lr\": \"unscaled\" | \"sqrt\" | \"linear\", \"clip\"?: norm} selecting the experimental PipeTempo arm instead of the synchronous schedule (needs `stages` of two or more, by an architecture whose trainer cuts stages): each step is a segment of grad_accum micro-batches in which every stage updates its own weights on its own window (AdamW at weight_decay, the stage's rate lr times stage_lr's factor of its window, its window gradient clipped to clip on its own norm), with weight stashing and at most one update of staleness; never reported as the synchronous schedule (resolved.pipeline_schedule is null, resolved.pipetempo and every step frame's pipetempo name the arm and say experimental). A setting the arm does not run is refused by name. Part of the run's identity"))
         .param(ParamSpec::new("validate_only", ParamType::Bool, "check the request against the base and its architecture's trainer (train_precision, stages of the plan, lr, warmup, block against the model's positions, the separator, exit_entropy, arch, cards and sharding, the memory each card needs) and answer with what the run would train with, without training: host work that takes no card. A setting the run would refuse is refused the same way, at submission").default(json!(false)))
         .input(BlobSpec::new("dataset", Media::Bytes, "the training corpus (JSONL)"))
         .input(BlobSpec::new("held_out", Media::Bytes, "the held-out corpus (JSONL)"))
@@ -122,8 +124,36 @@ pub struct Params {
     pub head_skipping: Option<bool>,
     pub loop_passes: Option<u32>,
     pub mup: Option<bool>,
+    pub stages: Option<u32>,
+    pub pipetempo: Option<String>,
     pub validate_only: bool,
 }
+
+/// The longest `pipetempo` document accepted, in bytes.
+pub const MAX_PIPETEMPO_DOCUMENT_BYTES: usize = 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PipeTempoDoc {
+    stage_lr: brain::StageLr,
+    clip: Option<f32>,
+}
+
+/// The `pipetempo` document `text`, checked: bounded, no unknown field, a known stage rate rule and a positive clip.
+fn pipetempo_of(text: Option<&str>) -> Result<Option<(brain::StageLr, Option<f32>)>, String> {
+    let Some(text) = text else { return Ok(None) };
+    if text.len() > MAX_PIPETEMPO_DOCUMENT_BYTES {
+        return Err(format!("{ACTION}: pipetempo: the document is {} bytes; at most {MAX_PIPETEMPO_DOCUMENT_BYTES} are accepted", text.len()));
+    }
+    let doc: PipeTempoDoc = serde_json::from_str(text).map_err(|e| format!("{ACTION}: pipetempo: {e}"))?;
+    if doc.clip.is_some_and(|c| !(c.is_finite() && c > 0.0)) {
+        return Err(format!("{ACTION}: pipetempo: clip must be a positive finite norm"));
+    }
+    Ok(Some((doc.stage_lr, doc.clip)))
+}
+
+/// The most pipeline stages `stages` names.
+pub const MAX_STAGES: u32 = 64;
 
 /// The most loop passes `loop_passes` names: far beyond any looped model's configured loops.
 pub const MAX_LOOP_PASSES: u32 = 256;
@@ -260,6 +290,7 @@ impl Request {
             check_install_name(&milestone_name(name, params.steps))?;
         }
         let mixture = mixture_of(params.mixture.as_deref(), &params.mixture_exhaustion)?;
+        pipetempo_of(params.pipetempo.as_deref())?;
         let spread = crate::parallel::Spread::parse(ACTION, params.cards, params.job.as_deref(), params.seed, true)?;
         let sharding = spread.sharding(ACTION, params.sharding.as_deref())?;
         check_attached(&data, inv)?;
@@ -301,6 +332,7 @@ impl Request {
             .strict_updates(p.strict_updates)
             .head_skipping(p.head_skipping.unwrap_or(false))
             .mup(p.mup.unwrap_or(false))
+            .stages(p.stages.unwrap_or(0))
             .objectives(self.objectives.clone())
             .checkpoint_at(self.checkpoint_at.clone());
         if let Some((weights, exhaustion)) = &self.mixture {
@@ -324,6 +356,9 @@ impl Request {
         }
         if let Some(passes) = p.loop_passes {
             run = run.loop_passes(passes);
+        }
+        if let Some((stage_lr, clip)) = pipetempo_of(p.pipetempo.as_deref())? {
+            run = run.pipetempo(stage_lr, clip);
         }
         if let Some(schedule) = &p.pipeline_schedule {
             run = run.pipeline_schedule(brain::PipelineSchedule::parse(schedule).map_err(|e| format!("{ACTION}: pipeline_schedule: {e}"))?);

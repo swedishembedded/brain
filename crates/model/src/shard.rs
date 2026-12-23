@@ -1377,6 +1377,24 @@ impl<M: Shardable> PipelineModel<M> {
     }
 }
 
+impl<M: Shardable> crate::pipetempo::TempoPipeline for PipelineModel<M> {
+    fn tempo_start(&self, spec: crate::pipetempo::TempoSpec) -> Result<crate::pipetempo::TempoTrainer, String> {
+        crate::pipetempo::TempoTrainer::new(&self.pipe.borrow(), spec)
+    }
+    fn tempo_resume(&self, spec: crate::pipetempo::TempoSpec, path: &std::path::Path) -> std::io::Result<(crate::pipetempo::TempoTrainer, serde_json::Value)> {
+        crate::pipetempo::TempoTrainer::load_with(&self.pipe.borrow(), spec, path)
+    }
+    fn tempo_segment(&self, trainer: &mut crate::pipetempo::TempoTrainer, microbatches: &[crate::Batch], lr: f32) -> crate::pipetempo::TempoSegmentReport {
+        trainer.segment(&mut self.pipe.borrow_mut(), microbatches, lr)
+    }
+    fn tempo_save(&self, trainer: &crate::pipetempo::TempoTrainer, path: &std::path::Path, run: &serde_json::Value) -> std::io::Result<()> {
+        trainer.save_with(&self.pipe.borrow(), path, run)
+    }
+    fn tempo_stages(&self) -> usize {
+        self.pipe.borrow().n_stages()
+    }
+}
+
 impl<M: Shardable> Model for PipelineModel<M> {
     type Config = M::Config;
 
@@ -1428,6 +1446,9 @@ impl<M: Shardable> Model for PipelineModel<M> {
     }
     fn take_pipeline_step(&self) -> Option<PipelineStepReport> {
         self.pipe.borrow_mut().last_step.take()
+    }
+    fn tempo_pipeline(&self) -> Option<&dyn crate::pipetempo::TempoPipeline> {
+        Some(self)
     }
     fn token_objectives(&self) -> Option<&dyn TokenObjectives> {
         self.pipe.borrow().head_stage().token_objectives().is_some().then_some(self)

@@ -748,7 +748,7 @@ impl ChatFullFineTune {
         if let Some(config) = &policy_gradient {
             identity["policy_gradient"] = rl::objective::pg_settings::identity(config);
         }
-        let run = FullRun { chat: &chat, open: &open, tokenizer_dir: &model_dir, prepared_dir: &prepared_dir, out_dir, opts: &opts, set: &set, precision: &precision, resume_state: self.resume_state.as_deref(), checkpoint_every: self.checkpoint_every, identity, parallel: self.parallel.as_ref(), policy_gradient, stream: stream.cloned() };
+        let run = FullRun { chat: &chat, open: &open, tokenizer_dir: &model_dir, prepared_dir: &prepared_dir, out_dir, opts: &opts, set: &set, precision: &precision, resume_state: self.resume_state.as_deref(), checkpoint_every: self.checkpoint_every, identity, parallel: self.parallel.as_ref(), policy_gradient, stream: stream.cloned(), tempo: None };
         let trained = run.train_and_export(cancel, &mut on_progress, versions)?;
         let mut outcome = ChatFullFineTuneOutcome {
             status: trained.status,
@@ -839,6 +839,8 @@ pub(crate) struct FullRun<'a> {
     pub policy_gradient: Option<PolicyGradientConfig>,
     /// The policy gradient's records arrive while the run goes on, from this feed, instead of from `prepared_dir`.
     pub stream: Option<std::sync::Arc<rl::objective::stream_pg::RolloutFeed>>,
+    /// Train with the PipeTempo experiment arm's own driver instead of the synchronous fit loop.
+    pub tempo: Option<model::pipetempo::TempoSpec>,
 }
 
 /// Where a [`FullRun`] writes the versions it hands to its publisher: `step-<N>` checkpoint directories in it.
@@ -916,7 +918,7 @@ impl FullRun<'_> {
         // A sharded run's optimizer holds this rank's slice of the moments in host memory: the card is planned and
         // built with none beside the weights.
         let state = if self.opts.sharding.is_replicated() { optimizer_state_for(self.open, self.opts.block_size, self.set, self.precision)? } else { model::finetune::OptimizerState::HostOffload };
-        let job = crate::chat_trainer::FullJob { base: self.open, dir: self.prepared_dir, opts: self.opts, out: &tuned, state, policy_gradient: self.policy_gradient, stream: self.stream.clone() };
+        let job = crate::chat_trainer::FullJob { base: self.open, dir: self.prepared_dir, opts: self.opts, out: &tuned, state, policy_gradient: self.policy_gradient, stream: self.stream.clone(), tempo: self.tempo };
         let crate::chat_trainer::FullOutcome { report, policy_gradient } = (self.chat.full)(job, control).map_err(|e| match e.kind() {
             std::io::ErrorKind::InvalidData if self.resume_state.is_some_and(Path::exists) => Error::Backend(format!("the saved training state cannot be continued by this run: {e}")),
             _ => crate::error::training_error("training", e),

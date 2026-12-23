@@ -445,6 +445,12 @@ pub trait Model {
         None
     }
 
+    /// The pipeline of stages the PipeTempo experiment arm runs over ([`crate::pipetempo::TempoFit`]); `None` (the
+    /// default) for a model that is not cut into stages, which the arm refuses by name.
+    fn tempo_pipeline(&self) -> Option<&dyn pipetempo::TempoPipeline> {
+        None
+    }
+
     /// Whether [`Model::set_batch`] reads [`Batch::LmPacked`]: rows packed with several documents, attention, every
     /// state carried along the sequence and the positions reset at each document start. `false` (the default): a
     /// packing run ([`train::causal_lm_packed`]) refuses the model with [`training::Unsupported`] naming

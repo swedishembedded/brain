@@ -536,6 +536,7 @@ pub struct Pretrain {
     head_skipping: bool,
     loop_passes: Option<u32>,
     mup: bool,
+    tempo: Option<(model::pipetempo::StageLr, Option<f32>)>,
 }
 
 /// The milestones whose weights a pretraining run keeps ([`Pretrain::checkpoint_at`]).
@@ -717,6 +718,9 @@ pub struct PretrainOutcome {
     pub utility: Vec<(u32, crate::utility_fit::DocumentUtilityReport)>,
     /// The checkpoints kept at the run's milestones, by step ([`Pretrain::checkpoint_at`]); empty without milestones.
     pub checkpoints: Vec<MilestoneCheckpoint>,
+    /// What each segment this call trained did, by step, when the run is the PipeTempo experiment arm
+    /// ([`Pretrain::pipetempo`]); empty for every other run.
+    pub tempo: Vec<(u32, crate::TempoSegmentReport)>,
 }
 
 impl PretrainOutcome {
@@ -726,6 +730,8 @@ impl PretrainOutcome {
         let ledger = &self.ledger;
         let mut work = crate::finetune::work_json(&self.step_work);
         work["flops"] = self.operations.clone();
+        let segments: Vec<serde_json::Value> = self.tempo.iter().map(|(step, s)| serde_json::json!({"step": step, "segment": s.to_json()})).collect();
+        let tempo = (!segments.is_empty()).then(|| serde_json::json!({"experimental": true, "segments": segments}));
         serde_json::json!({
             "hardware": self.hardware,
             "status": match self.status { FineTuneStatus::Completed => "completed", FineTuneStatus::Cancelled => "cancelled" },
@@ -773,6 +779,8 @@ impl PretrainOutcome {
                 "stopped": ledger.budget_stop.map(|stop| stop.to_json()),
             },
             "checkpoints": self.checkpoints.iter().map(MilestoneCheckpoint::report).collect::<Vec<_>>(),
+            // The experimental arm's segments, never a synchronous schedule's steps; null for every other run.
+            "pipetempo": tempo,
         })
     }
 }
@@ -857,7 +865,34 @@ impl Pretrain {
             head_skipping: false,
             loop_passes: None,
             mup: false,
+            tempo: None,
         }
+    }
+
+    /// Train with the PipeTempo experiment arm instead of the synchronous schedule (arXiv:2612.17260,
+    /// [`model::pipetempo`]): over a model cut into [`Self::stages`] pipeline stages (two or more, by an architecture
+    /// whose trainer cuts stages), each step is a segment of [`Self::grad_accum`] micro-batches in which every stage
+    /// updates its own weights on its own window of backwards (host AdamW at the run's betas and [`Self::weight_decay`],
+    /// each stage's rate the run's times `stage_lr`'s factor of its window, each stage's window gradient clipped to
+    /// `clip` on its own norm when given), with weight stashing and at most one update of staleness. Its updates are
+    /// not the synchronous schedule's and are reported as the arm's: every step's progress carries its segment
+    /// ([`crate::FineTuneProgress::tempo`]), the resolved settings name `pipetempo` as experimental and no pipeline
+    /// schedule. The arm's state is saved at segment boundaries with the resume state, so a resumed run ends where the
+    /// uninterrupted one does. Every setting it does not run (a selected optimizer or schedule, objective terms, a
+    /// mixture, a data-parallel group, a precision other than fp32, evaluations, a budget, run control, a utility probe,
+    /// head skipping, loop forcing, an exit-entropy weight) is refused by name before anything is read. Part of the
+    /// run's resume identity.
+    pub fn pipetempo(mut self, stage_lr: crate::StageLr, clip: Option<f32>) -> Self {
+        self.tempo = Some((stage_lr, clip));
+        self
+    }
+
+    /// The PipeTempo arm's settings ([`Self::pipetempo`]): the run's AdamW betas and weight decay.
+    fn tempo_spec(&self) -> Option<model::pipetempo::TempoSpec> {
+        self.tempo.map(|(stage_lr, clip)| {
+            let adam = model::Adam::default();
+            model::pipetempo::TempoSpec { adam_beta1: adam.beta1, adam_beta2: adam.beta2, adam_eps: adam.eps, weight_decay: self.weight_decay, stage_lr, clip }
+        })
     }
 
     /// Skip the LM-head chunks that hold no supervised token in the forward and the backward (off by default): the
@@ -1208,6 +1243,23 @@ impl Pretrain {
             None => crate::study::arch_of_checkpoint(&model_dir).map_or("qwen3", |a| a.id),
         };
         let chat = chat_entry(arch)?;
+        if let Some((_, clip)) = self.tempo {
+            if !chat.pipelined {
+                return Err(Error::InvalidRequest(format!("Pretrain: PipeTempo (experimental) runs over pipeline stages, and the {} architecture's trainer cuts its model into none", chat.model)));
+            }
+            if self.stages < 2 {
+                return Err(Error::InvalidRequest("Pretrain: PipeTempo (experimental) runs over two or more pipeline stages; ask for them with stages".to_string()));
+            }
+            if self.pipeline_schedule != crate::PipelineSchedule::GPipe {
+                return Err(Error::InvalidRequest(format!("Pretrain: PipeTempo (experimental) runs its own order of micro-batches, not the {} schedule; name one of the two", self.pipeline_schedule.name())));
+            }
+            if self.parallel.is_some() {
+                return Err(Error::InvalidRequest("Pretrain: PipeTempo (experimental): a data-parallel group is not run by this arm; train it with the synchronous schedule".to_string()));
+            }
+            if clip.is_some_and(|c| !(c.is_finite() && c > 0.0)) {
+                return Err(Error::InvalidRequest("Pretrain: PipeTempo (experimental): clip must be a positive finite norm".to_string()));
+            }
+        }
         self.layout().check("Pretrain", &chat)?;
         if self.head_skipping && !chat.head_skipping {
             return Err(Error::InvalidRequest(format!("Pretrain: head skipping asked for, and the {} architecture's model has no selective LM-head chunks", chat.model)));
@@ -1295,6 +1347,9 @@ impl Pretrain {
             ..fit_opts(self.steps, self.block, self.lr, seed)
         });
         let opts = model::training_plan::ValidatedTrainingPlan::build(requested, &[]).map_err(|e| Error::InvalidRequest(format!("Pretrain: {e}")))?.into_opts();
+        if self.tempo.is_some() {
+            model::pipetempo::refuse_unrun(&opts).map_err(|e| Error::InvalidRequest(format!("Pretrain: {e}")))?;
+        }
         Ok((opts, exit_entropy))
     }
 
@@ -1357,7 +1412,9 @@ impl Pretrain {
             "sharding": opts.sharding,
             "world_size": self.parallel.as_ref().map_or(1, crate::DataParallel::world),
             "stages": opts.stages,
-            "pipeline_schedule": opts.pipeline_schedule.name(),
+            // The PipeTempo arm runs no synchronous schedule: it is named as the experimental arm it is.
+            "pipeline_schedule": if self.tempo.is_some() { serde_json::Value::Null } else { serde_json::json!(opts.pipeline_schedule.name()) },
+            "pipetempo": self.tempo_spec().map(|spec| serde_json::json!({"experimental": true, "spec": spec})),
             "strict_updates": opts.strict_updates,
             "checkpoint_every": self.checkpoint_every,
             "budget": {"max_tokens": opts.budget.max_tokens, "max_seconds": opts.budget.max_seconds},
@@ -1467,7 +1524,11 @@ impl Pretrain {
         if let Some(path) = &teacher {
             identity["teacher"] = serde_json::json!(crate::finetune::base_digest(path)?);
         }
-        let run = FullRun { chat, open, tokenizer_dir: model_dir, prepared_dir: &prepared, out_dir, opts: &opts, set: &set, precision: &self.precision, resume_state: self.resume_state.as_deref(), checkpoint_every: self.checkpoint_every, identity, parallel: self.parallel.as_ref(), policy_gradient: None, stream: None };
+        // The arm's updates are not the synchronous schedule's: a state of one is never continued by the other.
+        if let Some(spec) = self.tempo_spec() {
+            identity["pipetempo"] = serde_json::json!(spec);
+        }
+        let run = FullRun { chat, open, tokenizer_dir: model_dir, prepared_dir: &prepared, out_dir, opts: &opts, set: &set, precision: &self.precision, resume_state: self.resume_state.as_deref(), checkpoint_every: self.checkpoint_every, identity, parallel: self.parallel.as_ref(), policy_gradient: None, stream: None, tempo: self.tempo_spec() };
         let params = crate::full_finetune::param_count(open)?;
         let recompute = matches!(self.precision.activations, Some(model::saved::SavedPolicy::Recompute));
         let pricing = crate::work_ledger::Pricing::of(arch, open, self.block, params);
@@ -1475,8 +1536,12 @@ impl Pretrain {
         // Each step's priced work, its update counted when the run's applied count gained one over the step before (on
         // this call's first step, which has no step before it here, when every attempted update so far was applied).
         let mut applied_before: Option<u32> = None;
+        let mut segments = Vec::new();
         let mut on_step = |p: &FineTuneProgress| {
             terms.clone_from(&p.terms);
+            if let Some(segment) = &p.tempo {
+                segments.push((p.step, segment.clone()));
+            }
             let applied = match applied_before {
                 Some(before) => p.ledger.applied > before,
                 None => p.ledger.applied == p.ledger.attempted,
@@ -1555,6 +1620,7 @@ impl Pretrain {
             emulated_gemm: trained.report.emulated_gemm.clone(),
             utility: trained.report.utility.iter().map(|(step, r)| (*step, crate::utility_fit::DocumentUtilityReport::of(r.clone(), seed, self.block, self.batch))).collect(),
             checkpoints,
+            tempo: segments,
         })
     }
 }

@@ -338,6 +338,74 @@ impl PipelineStepReport {
     }
 }
 
+/// What one stage did in a segment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TempoStageReport {
+    pub interval: u64,
+    /// Local updates over the whole run, and in this segment.
+    pub version: u64,
+    pub updates: u64,
+    pub forwards: u64,
+    pub recomputes: u64,
+    pub backwards: u64,
+    /// Backwards that ran against a stashed (older) version.
+    pub stale_backwards: u64,
+    /// The largest and the mean staleness of this segment's backwards, in local updates.
+    pub max_staleness: u64,
+    pub mean_staleness: f64,
+    /// The most weight versions the stage held at once.
+    pub max_versions: usize,
+    /// Seconds of forwards and backwards (useful work), and of recomputed forwards, weight swaps and updates.
+    pub useful_seconds: f64,
+    pub overhead_seconds: f64,
+}
+
+/// What a segment did: its mean loss, each stage's report, and the modelled concurrent timeline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TempoSegmentReport {
+    pub microbatches: usize,
+    /// The mean of the micro-batches' losses, each computed by its forward with the weights it read.
+    pub loss: f32,
+    pub stages: Vec<TempoStageReport>,
+    /// The stages running concurrently under their measured mean op costs: makespan, busy and idle per stage.
+    pub modelled: Timeline,
+}
+
+impl TempoSegmentReport {
+    /// The share of the modelled stage-time spent on useful work (forwards and backwards), rather than on
+    /// recomputation, weight swaps, updates or idling.
+    pub fn useful_fraction(&self) -> f64 {
+        let total = self.modelled.makespan * self.stages.len() as f64;
+        if total <= 0.0 {
+            0.0
+        } else {
+            self.stages.iter().map(|s| s.useful_seconds).sum::<f64>() / total
+        }
+    }
+}
+
+impl TempoSegmentReport {
+    /// The segment as a progress frame states it: always named `pipetempo` and `experimental`, its micro-batches, mean
+    /// loss and useful fraction, the modelled makespan, and per stage its window, version, updates, op counts,
+    /// staleness and seconds.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "arm": "pipetempo",
+            "experimental": true,
+            "microbatches": self.microbatches,
+            "loss": self.loss,
+            "useful_fraction": self.useful_fraction(),
+            "modelled_makespan_s": self.modelled.makespan,
+            "stages": self.stages.iter().map(|s| serde_json::json!({
+                "interval": s.interval, "version": s.version, "updates": s.updates, "forwards": s.forwards,
+                "recomputes": s.recomputes, "backwards": s.backwards, "stale_backwards": s.stale_backwards,
+                "max_staleness": s.max_staleness, "mean_staleness": s.mean_staleness, "max_versions": s.max_versions,
+                "useful_s": s.useful_seconds, "overhead_s": s.overhead_seconds,
+            })).collect::<Vec<_>>(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

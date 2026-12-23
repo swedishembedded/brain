@@ -37,6 +37,7 @@ brain-model	{lsa, paged_sparse}	lsa drives paged_sparse's packed KV attention wh
 brain-model	{adapter, gdn_mixer, gdn_segment, gqa_mixer, lora, readout, serve, snapshot_prefix}	the serving side of the crate's two engines: serve, the adapters and lora, the mixers, readout and snapshot_prefix reach each other's records (split from the training side once IGNORE moved to the crate root)
 brain-model	{job, jobfault, objective, resident_ft, resident_shard, train, trainprec, zero}	the training side of the crate's two engines: train drives objective, trainprec, resident fine-tuning, ZeRO sharding and the distributed job modules, and each reaches train's records
 brain-model	{conformance, conformance_adapter, conformance_grad, conformance_head, conformance_trainable}	the conformance suite: conformance runs every check module, and each check builds its subject with conformance's Subject and builders
+brain-model	{pipetempo, shard}	shard's pipeline model offers itself to the PipeTempo arm (Model::tempo_pipeline) while the arm runs over shard's Pipeline of Shardable stages
 brain-model	{glu, moe}	moe's experts are glu blocks while glu's routed variant takes moe's ids and shape
 brain-modelopt	{measure, search, sensitivity, solve}	the four stages exchange their results (Assignment, Site, Choice, Progress) through the crate root that re-exports each stage
 brain-modelstore	{plan, recipe}	plan selects recipe's artifact recipes while recipe reports plan's PlanError and reads plan's revision and architecture helpers

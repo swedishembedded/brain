@@ -93,6 +93,9 @@ pub(crate) struct FullJob<'a> {
     pub policy_gradient: Option<PolicyGradientConfig>,
     /// The policy gradient's records arrive while the run goes on, from this feed, instead of from `dir`.
     pub stream: Option<std::sync::Arc<rl::objective::stream_pg::RolloutFeed>>,
+    /// Run the PipeTempo experiment arm's driver over the pipelined build instead of the shared fit loop
+    /// ([`model::pipetempo::TempoFit`]).
+    pub tempo: Option<model::pipetempo::TempoSpec>,
 }
 
 /// What [`FullJob`] produced.
@@ -324,7 +327,15 @@ impl ChatEntry {
 /// The supervised loss or the clipped policy gradient over the family's full-parameter build. A policy gradient the
 /// family does not declare ([`ChatTrainer::POLICY_GRADIENT`]) is refused by name before the base is opened.
 fn full<T: ChatTrainer>(job: FullJob<'_>, control: FitControl<'_>) -> std::io::Result<FullOutcome> {
-    let FullJob { base, dir, opts, out, state, policy_gradient, stream } = job;
+    let FullJob { base, dir, opts, out, state, policy_gradient, stream, tempo } = job;
+    if let Some(spec) = tempo {
+        if policy_gradient.is_some() || stream.is_some() {
+            return Err(unsupported::<T>("the PipeTempo arm over rollout records"));
+        }
+        let mut fit = model::pipetempo::TempoFit { dir, opts, spec, out: Some(out), control: Some(control) };
+        let (report, _) = model::finetune::fit_full_with::<T>(base, opts, state, out, &mut fit)?;
+        return Ok(FullOutcome { report, policy_gradient: None });
+    }
     let Some(config) = policy_gradient else {
         let report = model::finetune::fit_full::<T>(base, dir, opts, out, state, control)?;
         return Ok(FullOutcome { report, policy_gradient: None });

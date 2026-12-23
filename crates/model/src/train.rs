@@ -811,7 +811,7 @@ pub fn build_for<M: Model>(cfg: M::Config, opts: &FitOpts, init: &std::collectio
 /// model must provide [`crate::training::TokenObjectives`]; one that does not
 /// is refused in [`Objective::prepare`]. A dataset without weights takes the
 /// unweighted path unchanged.
-struct CausalLm {
+pub(crate) struct CausalLm {
     train: TokenDataset,
     val: TokenDataset,
     batch_cfg: BatchConfig,
@@ -861,10 +861,10 @@ struct CausalLm {
 /// One drawn training batch: its rows, their targets, and how many of the rows'
 /// tokens are real record tokens. A row is laid out in a `block_size` row and
 /// holds its example's tokens followed by padding, which is not useful.
-struct Drawn {
-    x: Vec<u32>,
-    y: Vec<i32>,
-    useful_tokens: u64,
+pub(crate) struct Drawn {
+    pub(crate) x: Vec<u32>,
+    pub(crate) y: Vec<i32>,
+    pub(crate) useful_tokens: u64,
     /// The example laid out in each row; `None` for a row of padding or of a stream that has no examples.
     picks: Vec<Option<usize>>,
     /// The loss weight of each position, aligned with `y`, when the run trains a weighted loss.
@@ -1276,7 +1276,7 @@ impl<M: Model> Objective<M> for CausalLm {
 }
 
 impl CausalLm {
-    fn new(train: TokenDataset, val: TokenDataset, batch_cfg: BatchConfig, itos: Option<Vec<char>>) -> CausalLm {
+    pub(crate) fn new(train: TokenDataset, val: TokenDataset, batch_cfg: BatchConfig, itos: Option<Vec<char>>) -> CausalLm {
         let rehearsal = train.champion_beta().or(val.champion_beta());
         // Rehearsal tokens leave the cross-entropy through the batch's weights, so a rehearsing run is a weighted one.
         let weighted = train.has_weights() || val.has_weights() || rehearsal.is_some();
@@ -1338,7 +1338,7 @@ impl CausalLm {
     /// This rank's next training batch: `batch_size` records of the stream that
     /// belong to its shard, or the next whole batch when the run is not
     /// sharded.
-    fn draw(&mut self, rng: &mut Rng) -> Drawn {
+    pub(crate) fn draw(&mut self, rng: &mut Rng) -> Drawn {
         if self.packer.is_some() {
             // A packed run is never sharded across more than one rank (`shard` refuses it).
             return self.draw_packed(rng);
@@ -1998,6 +1998,9 @@ pub struct StepReport {
     /// What a pipelined model's stages measured in this step ([`Model::take_pipeline_step`]); `None` for a model that
     /// is not a pipeline, or a step whose micro-batches did not run through the stages together.
     pub pipeline: Option<crate::PipelineStepReport>,
+    /// What the PipeTempo experiment arm's segment did, when the run is driven by it (the arm's own driver, `TempoFit`):
+    /// a segment of stage-local updates, never a synchronous step. `None` for every step of [`fit_controlled`].
+    pub tempo: Option<crate::pipesched::TempoSegmentReport>,
 }
 
 /// What a caller controls about a [`fit_controlled`] run beyond [`FitOpts`].
@@ -2235,7 +2238,7 @@ fn load_initial_moments<M: Model>(model: &M, path: &Path) -> std::io::Result<()>
 /// saved state must agree with to be continued. Rates are compared by their
 /// bits: a decimal round trip through JSON is not guaranteed to give the
 /// same `f32` back, and "the same rate" here means the same bits.
-fn schedule_fingerprint(opts: &FitOpts) -> serde_json::Value {
+pub(crate) fn schedule_fingerprint(opts: &FitOpts) -> serde_json::Value {
     let mut fingerprint = serde_json::json!({
         "steps": opts.steps,
         "batch_size": opts.batch_size,
@@ -3453,7 +3456,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         let keep_going = match control.on_step.as_mut() {
             Some(on_step) => {
                 time.elapsed_secs = loop_clock.elapsed().as_secs_f64();
-                on_step(&StepReport { step: completed, steps: opts.steps, loss, lr, grad_norm, eval_loss: step_eval, work, metrics: obj.metrics(), time, exposure: obj.exposure(), terms: model.objective_reports(), optimizer: diagnostics, ledger: ledger.clone(), pipeline: model.take_pipeline_step() })
+                on_step(&StepReport { step: completed, steps: opts.steps, loss, lr, grad_norm, eval_loss: step_eval, work, metrics: obj.metrics(), time, exposure: obj.exposure(), terms: model.objective_reports(), optimizer: diagnostics, ledger: ledger.clone(), pipeline: model.take_pipeline_step(), tempo: None })
             }
             None => true,
         };

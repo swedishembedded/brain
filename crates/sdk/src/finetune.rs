@@ -1748,12 +1748,16 @@ pub struct FineTuneProgress {
     /// What the run has done in total as of this step, those steps before a resume included: steps attempted,
     /// applied and skipped for non-finite values, tokens forwarded and supervised ([`model::RunLedger`]).
     pub ledger: model::RunLedger,
+    /// What the segment did when the run is the PipeTempo experiment arm ([`crate::Pretrain::pipetempo`]): its stages'
+    /// local updates, staleness and versions. Such a step is a segment of stage-local updates, never a synchronous
+    /// step; `None` for every other run.
+    pub tempo: Option<crate::TempoSegmentReport>,
 }
 
 impl FineTuneProgress {
     /// The progress of the optimiser step `s` just completed.
     pub(crate) fn of(s: &model::StepReport) -> FineTuneProgress {
-        FineTuneProgress { step: s.step, steps: s.steps, loss: s.loss, lr: s.lr, grad_norm: s.grad_norm, eval_loss: s.eval_loss, metrics: s.metrics.iter().map(|(name, value)| (name.to_string(), *value)).collect(), work: s.work, flops: None, pipeline: s.pipeline.clone(), time: s.time, terms: s.terms.clone(), ledger: s.ledger.clone() }
+        FineTuneProgress { step: s.step, steps: s.steps, loss: s.loss, lr: s.lr, grad_norm: s.grad_norm, eval_loss: s.eval_loss, metrics: s.metrics.iter().map(|(name, value)| (name.to_string(), *value)).collect(), work: s.work, flops: None, pipeline: s.pipeline.clone(), time: s.time, terms: s.terms.clone(), ledger: s.ledger.clone(), tempo: s.tempo.clone() }
     }
 }
 

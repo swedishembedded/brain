@@ -196,7 +196,16 @@ distribution over them; the checkpoint keeps every loop; Ouro) and `mup` (a base
 trains with the learning-rate scale its `init.json` records for each tensor, the hidden matrices, routers and head at
 `base_width / width`, applied as optimizer role groups; refused for a base not initialized with muP, a tied embedding
 or an `optimizer` that already groups those roles), each refused by name for an architecture that cannot run it and
-part of the run's identity, and
+part of the run's identity, `stages` (cut the model into exactly that many pipeline stages on this server; an
+architecture whose trainer lays itself out refuses a count), `pipetempo` (`{"stage_lr": "unscaled" | "sqrt" |
+"linear", "clip"?: norm}`: the experimental PipeTempo arm instead of the synchronous schedule, over two or more
+`stages` whose tensors no two stages share: each step is a segment of `grad_accum` micro-batches in which every stage
+updates its own weights on its own window of backwards, AdamW at `weight_decay`, the stage's rate `lr` times
+`stage_lr`'s factor of its window, its window gradient clipped to `clip` on its own norm, with weight stashing and at
+most one update of staleness; its updates are not the synchronous schedule's, so `resolved.pipeline_schedule` is null,
+`resolved.pipetempo` names the arm with `experimental: true`, every step frame carries the segment under `pipetempo`
+(each stage's window, version, updates, op counts, staleness and seconds) and the report lists them; a setting the arm
+does not run is refused by name; part of the run's identity), and
 `validate_only`, which answers with what the run would train with (`arch`, `separator`, `exit_entropy`,
 `train_precision`, `cards`, `sharding`, `device_bytes`) without training. A precision or stage count the
 architecture's trainer does not run is refused at submission. The report adds `parallel`, as `full_train`'s does.

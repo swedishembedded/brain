@@ -495,6 +495,7 @@ fn a_pretraining_run_with_every_default_reports_each_effective_setting_and_its_c
         "budget": {"max_tokens": null, "max_seconds": null}, "mixture": null,
         "checkpoint_at": {"steps": [], "tokens": [], "score": false},
         "head_skipping": false, "loop_passes": null, "mup": null, "build": {"hires_outer_width": null, "attention_scale": "inv_sqrt_head_dim"},
+        "pipetempo": null,
     });
     assert_eq!(resolved, &expected, "{resolved:#}");
     let mut before = planned.resolved.clone();

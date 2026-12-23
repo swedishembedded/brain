@@ -589,6 +589,21 @@ Done (WP-02 token data, data part of WP-09):
   in a fresh pipeline ends bit-identical to the uninterrupted six). No numerical equivalence to the synchronous
   schedule is claimed or tested.
 
+- PT-B25 PipeTempo as a run (2026-12-23, `pt/switches`): `model::pipetempo::TempoFit`, a `ModelFit` driver of its own
+  (not a `pipeline_schedule` arm: the fit loop's step is one synchronous update, a segment is not), over
+  `Model::tempo_pipeline` (`PipelineModel` implements `TempoPipeline`): each step a segment of `grad_accum` micro-batches
+  drawn by the causal-LM objective's own document-window epochs (`CausalLm::draw`, positioned by records drawn), at the
+  run's warmup-cosine rate; one `StepReport` per segment with `tempo: Some(TempoSegmentReport)` (`pipeline: None`); the
+  arm's state saved at segment boundaries into the run's state path with a run record (`TempoTrainer::save_with`:
+  identity, fingerprint, spec, segments), refused when another run's; `refuse_unrun` names every setting it does not run.
+  `Pretrain::pipetempo(stage_lr, clip)` (stages >= 2 of a trainer that cuts stages, refused by name otherwise, in the
+  identity), served `pipetempo` and `stages`; reported as the arm (`resolved.pipeline_schedule` null,
+  `resolved.pipetempo.experimental`, `FineTuneProgress::tempo`, the step frame's `pipetempo`, `PretrainOutcome::tempo`).
+  Test: `sdk it::pretrain_pipetempo` (ricursive without the value residual in two CPU stages: four segments, windows
+  of one backward on both stages, stashed versions used on the first, staleness <= 1, versions <= 2; stopped after two and resumed ends on the uninterrupted weights; a synchronous
+  run refuses its state; stages 0, a selected optimizer, 1F1B, replicated embeddings and qwen3 refused by name),
+  `trainjob it::pretrain_research` door refusals. No equivalence to the synchronous schedule is claimed.
+
 - PT-B25 schedule selection through the fit loop (2026-12-23): `FitOpts::pipeline_schedule` (GPipe default, 1F1B;
   not part of the run identity, like `stages`) reaches the model through `Model::set_pipeline_schedule` (a model that
   is not a pipeline takes GPipe and refuses another by name; `PipelineModel` sets its stages'); `StepReport::pipeline`
@@ -653,12 +668,9 @@ WP-09 distributed (B-025..B-035, CPU part)
 
 WP-10 accounting (B-037..B-041)
 
-- PT-B25 open (schedule selection and per-step reports are built, below): PipeTempo through the same path. It is
-  not offered as a `FitOpts::pipeline_schedule` arm, deliberately: the fit loop's step is one synchronous update of the
-  whole model through its optimizer (one applied count, one resume state, one ledger entry per step), and PipeTempo's
-  is not (each stage updates on its own window with its own step count and stashed version, segments drain to
-  checkpoint); offering it there would report its segments as steps they are not. It needs a `ModelFit` driver of its
-  own, with the run's optimizer rules instead of its host AdamW; stages on separate cards or processes.
+- PT-B25 (rest, see Status) PipeTempo with the run's optimizer rules instead of its host AdamW, stages on separate
+  cards or processes, a family whose stages share a tensor (ricursive with the value residual, a tied head), and a
+  served end-to-end run (its door is tested; the SDK runs it).
 - PT-B26 (rest) Nestor's device path (a WGSL kernel) and the larger families opting in; gpt2 runs it on the host.
 - PT-B16 served run control: `POST /v1/jobs/{id}/control` (owner-scoped like cancel) delivering a `ControlUpdate`
   to the running pretrain's `RunControl`; then an orchestrator's mixture control applies within a run.

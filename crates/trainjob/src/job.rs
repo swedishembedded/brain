@@ -717,6 +717,10 @@ pub fn step_frame(progress: &brain::FineTuneProgress, seconds: f64) -> Value {
     if let Some(pipeline) = &progress.pipeline {
         frame["pipeline"] = pipeline.to_json();
     }
+    // A segment of the experimental PipeTempo arm, named as such, never as a synchronous step's schedule.
+    if let Some(tempo) = &progress.tempo {
+        frame["pipetempo"] = tempo.to_json();
+    }
     let pg: serde_json::Map<String, Value> = progress.metrics.iter().filter_map(|(name, value)| name.strip_prefix("pg_").map(|n| (n.to_string(), finite(*value)))).collect();
     if !pg.is_empty() {
         frame["pg"] = Value::Object(pg);
