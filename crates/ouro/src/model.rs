@@ -1466,6 +1466,23 @@ impl model::Model for Ouro {
         self.ps.read_grad(&self.gpu, name)
     }
 
+    /// Replace `name`'s gradient with the data-parallel reduction's: every trainable tensor of a resident build keeps
+    /// its gradient in the parameter store, which the shared loop's optimizer step then reads. A layer-streamed
+    /// build's layers keep none past their window, so a reduction there is refused by name.
+    fn write_grad(&self, name: &str, data: &[f32]) -> Result<(), String> {
+        if self.holds_streamed(name) {
+            return Err(format!("ouro: {name} streams through a layer window and keeps no gradient for a reduction"));
+        }
+        if !self.ps.params.iter().any(|(n, _)| n == name) {
+            return Err(format!("ouro: {name} is not a parameter of this model, so it has no gradient to reduce"));
+        }
+        if data.len() != self.ps.numel(name) {
+            return Err(format!("ouro: {name}: a reduced gradient of {} values for a tensor of {}", data.len(), self.ps.numel(name)));
+        }
+        self.ps.write_grad(&self.gpu, name, data);
+        Ok(())
+    }
+
     fn off_device_state(&self) -> Option<&dyn model::OffDeviceState> {
         self.streamed.as_ref().map(|_| self as &dyn model::OffDeviceState)
     }

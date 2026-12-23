@@ -408,6 +408,35 @@ fn pretraining_trains_as_data_parallel_ranks_and_refuses_a_precision_it_cannot_r
     assert!(stages.contains("2 stages asked for"), "{stages}");
 }
 
+/// ouro's looped trainer exposes its gradients to the data-parallel reduction: two in-process ranks, each on its own
+/// shard of the window stream, end with bit-identical weights and optimizer state, and those differ from one process
+/// training the whole stream.
+#[brain_testutil::test]
+fn ouro_pretrains_as_data_parallel_ranks_with_bit_identical_replicas() {
+    let dir = TempDir::new("pretrain-ouro-ranks");
+    write_corpus(&dir.join("corpus.jsonl"), 200, 0);
+    let made = init("ouro", &dir.join("corpus.jsonl"), &dir.join("base"), 7).unwrap();
+    let run = |out: &str| Pretrain::from_pretrained(made.checkpoint.to_str().unwrap()).corpus(dir.join("corpus.jsonl")).steps(2).batch(2).block(32).lr(5e-3).seed(3).device(crate::chat_fixture::cpu()).out_dir(dir.join(out));
+    let state = dir.join("ranks.state");
+    let outcomes: Vec<brain::PretrainOutcome> = std::thread::scope(|scope| {
+        let handles: Vec<_> = brain::DataParallel::in_process(2)
+            .unwrap()
+            .into_iter()
+            .map(|rank| {
+                let (run, state) = (&run, &state);
+                scope.spawn(move || run(&format!("rank{}", rank.rank())).resume_state(state).checkpoint_every(2).data_parallel(rank).run().expect("the ouro rank pretrains"))
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("a rank's thread")).collect()
+    });
+    for o in &outcomes {
+        assert_eq!((o.status, o.steps_completed, o.parallel.world_size), (FineTuneStatus::Completed, 2, 2));
+    }
+    assert_eq!(rank_state(&state, 0, 2), rank_state(&state, 1, 2), "the ouro ranks' weights and optimizer state are bit-identical");
+    let single = run("single").run().unwrap();
+    assert_ne!(single.weights_digest, outcomes[0].weights_digest, "the ranks trained on shards of the stream");
+}
+
 /// A run given nothing but its corpus reports every setting it trained with, defaults included, the same document
 /// `check` answers before it; the report counts the updates attempted and applied and the tokens forwarded and
 /// supervised, and carries the work of every step.

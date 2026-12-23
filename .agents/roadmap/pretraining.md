@@ -380,6 +380,12 @@ Done (WP-01, WP-10, run control):
   `sdk it from_scratch::a_pretraining_run_is_steered_through_its_control_handle`. Open: no served control action
   (an orchestrator steers an SDK run today; a served `pretrain` would need a control endpoint keyed by its run).
 
+- PT-B28 (2026-12-23): ouro's trainable model writes a reduced gradient back into its parameter store
+  (`Model::write_grad`; a layer-streamed build's layers, which keep no gradient past their window, refuse by name), so
+  its full-parameter trainer reduces through the shared loop's `reduce_grads_weighted` like qwen3's. Test:
+  `sdk it from_scratch::ouro_pretrains_as_data_parallel_ranks_with_bit_identical_replicas` (two in-process ranks:
+  weights and optimizer state bit-identical, different from one rank on the whole stream).
+
 PT-B26 Nestor in a family (done 2026-12-23): gpt2's trainer takes `Gpt::enable_nestor(gpt2::nestor::NestorRouting)`:
 each layer's forward submits the device steps up to its packed q|k|v, runs every `(sequence, head)` through
 `model::nestor::forward` on the host (`gpt2::nestor`), writes the context back and continues; the backward submits down
@@ -540,12 +546,6 @@ measured/calculated/estimated/unknown, phase seconds) and `hardware`; each step 
 (`StepWork`) and `updates`.
 
 ## Finish for release
-
-WP-01 one pretraining engine (B-001, B-021, B-038, B-040)
-
-- PT-B28 Data-parallel ouro: its trainable model exposes gradients to the reduction (`Model::read_grad`/`write_grad`),
-  or a trainer that cannot reduce declares it and `FullLayout::check` refuses a `data_parallel` run by name before
-  loading. Acceptance: two in-process ouro ranks pretrain to bit-identical state, or the refusal names ouro.
 
 WP-05 optimizers and schedules (B-007..B-011, B-010)
 - PT-B10 PreFira (scaled low-rank): no publication of that name was found (the nearest is Fira,
