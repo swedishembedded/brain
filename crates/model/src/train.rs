@@ -2225,10 +2225,6 @@ fn host_optimizer<M: Model>(model: &M, opts: &FitOpts, sharded: bool) -> std::io
     if !opts.precision.is_default() {
         return Err(refuse(format!("the host optimizer keeps f32 values and state; the training precision {:?} is not run with it", opts.precision)));
     }
-    if opts.objectives.has_heads() {
-        // The auxiliary heads step inside the model's own AdamW step, which the host optimizer replaces.
-        return Err(refuse("auxiliary objective terms with heads (multi_token, intermediate_head, hidden_align) are stepped by the model's AdamW; the host optimizer does not run them".into()));
-    }
     let names = model.param_names();
     let params = match (model.param_roles(), spec.needs_roles()) {
         (Ok(roles), _) => {
@@ -3002,6 +2998,11 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
                         match host.as_mut() {
                             Some(host) => {
                                 host_step = host.step(&ModelParams(&model), applied, lr, wd_factor, clip, scale)?;
+                                if opts.objectives.has_heads() {
+                                    // The auxiliary heads are not model tensors: they take their own AdamW at the run's
+                                    // rate and the spec's default decay, clipped on their own norm, as on the device path.
+                                    model.step_objective_heads(applied, lr, host.spec().rule.weight_decay() * wd_factor, opts.adam, clip, scale).map_err(std::io::Error::other)?;
+                                }
                                 gate.verify_committed(host_step.grad_norm, step + 1)?;
                             }
                             None => {

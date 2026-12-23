@@ -619,6 +619,15 @@ pub trait Model {
         Vec::new()
     }
 
+    /// One AdamW update `t` of the auxiliary objective heads alone (multi_token, intermediate_head, hidden_align), as
+    /// [`Self::adamw_step`] takes them after the model's own update: what a run whose model tensors a host optimizer
+    /// ([`optimizer::HostOptimizer`]) updates calls instead. The default refuses: a model that trains such heads steps
+    /// them here.
+    #[allow(clippy::too_many_arguments)] // adamw_step's arguments
+    fn step_objective_heads(&self, _t: u32, _lr: f32, _wd: f32, _adam: Adam, _clip: Option<f32>, _extra_scale: f32) -> Result<(), String> {
+        Err("this model steps no auxiliary objective heads outside its own optimizer step".into())
+    }
+
     /// Keep what `policy` names of the forward for the backward ([`saved::SavedPolicy`]): every layer's intermediates,
     /// or the residual between layers with each layer replayed before its backward. Called before the first forward
     /// (the fit loop applies the run's `activations=` precision). The default keeps everything and refuses any other

@@ -226,7 +226,9 @@ model must be given a rule, for example `{"rule": "muon", "weight_decay": 0.1, "
 cannot execute is refused before anything trains, never replaced: a matrix rule or groups for an architecture
 whose manifest declares no roles (qwen3, ouro, qwen35 and qwen35moe declare theirs; qwen35moe's routers are
 `router` and its routed experts' matrices `expert`), a run that shards its optimizer, a resident (`weights=`) build or
-a non-default optimizer-state precision. With `diagnostics_every`, every N-th applied update measures per group the weight,
+a non-default optimizer-state precision. Auxiliary objective heads (`multi_token`, `intermediate_head`,
+`hidden_align`) are not model tensors: under a host optimizer they keep their own AdamW at the run's rate and the
+spec's default weight decay, clipped on their own norm. With `diagnostics_every`, every N-th applied update measures per group the weight,
 gradient, update and momentum norms, the update/weight ratio, non-finite gradients, and for matrices the effective
 rank and orthogonality residual of the update.
 

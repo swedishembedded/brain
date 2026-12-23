@@ -5425,6 +5425,10 @@ impl model::Model for Qwen {
     fn objective_support(&self) -> model::objectives::ObjectiveSupport {
         self.objective_support_of()
     }
+    fn step_objective_heads(&self, t: u32, lr: f32, wd: f32, adam: model::Adam, clip: Option<f32>, extra_scale: f32) -> Result<(), String> {
+        self.objective_adamw_step(t, lr, wd, adam, clip, extra_scale);
+        Ok(())
+    }
     fn set_objectives(&mut self, spec: &model::objectives::ObjectiveSpec, teacher: Option<&std::path::Path>) -> Result<(), String> {
         self.set_objectives_from(spec, teacher)
     }

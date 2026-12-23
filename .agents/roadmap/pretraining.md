@@ -146,6 +146,11 @@ Built (WP-05, `pt/optim`):
   exactly the trained tensors, shapes hold their values, Muon on hidden and expert matrices with AdamW on the rest
   lowers the loss) run by `ouro`, `qwen35` and `qwen35moe` `it::param_roles`; the SDK test now trains ouro with a
   matrix rule instead of expecting a refusal.
+- PT-B08 auxiliary heads under the host optimizer (2026-12-23): `Model::step_objective_heads` steps the
+  multi_token/intermediate_head/hidden_align heads alone (their own AdamW at the run's rate and the spec's default
+  decay, clipped on their own norm, as on the device path); the fit loop calls it after the host step, so
+  `FitOpts::optimizer` no longer refuses terms with heads. Test `qwen3` `it::host_optimizer_heads` (Muon run with a
+  multi-token term: the head leaves its identity, the term is reported every step, the loss goes down).
 - Served and SDK: `Pretrain::optimizer`/`schedule` and the `pretrain` action's `optimizer` and `schedule` JSON
   documents (`docs/guides/training/served-training.md`); the report carries both with every default written out.
   Per-tensor resolved groups for the report's `resolved` belong with PT-B02.
@@ -352,8 +357,9 @@ WP-05 optimizers and schedules (B-007..B-011, B-010)
   build of any family still declares none.
 - PT-B08 the layer-streamed resident build (`weights=`) and sharded optimizers run AdamW only and refuse a
   selected rule by name (the resident build's store tensors take the device AdamW, so a rule there would reach
-  part of the model); a host optimizer state in a narrow format (it keeps f32) is refused likewise, and so are
-  auxiliary objective terms with heads (PT-B14), whose heads step inside the model's AdamW.
+  part of the model); a host optimizer state in a narrow format (it keeps f32) is refused likewise. Auxiliary
+  heads under a host optimizer take their own AdamW (built, below); a matrix rule for the heads themselves is not
+  offered.
 
 WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
 - PT-B16 Run control: a versioned control handle (sampling weights, learning-rate scale, checkpoint now,

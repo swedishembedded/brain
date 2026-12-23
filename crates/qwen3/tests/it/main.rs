@@ -58,6 +58,7 @@ mod head_tiled_backward;
 mod hf_export_roundtrip;
 mod hf_fixture;
 mod hf_shard_source_real;
+mod host_optimizer_heads;
 mod integration_qwen3;
 mod kv_offload_real;
 mod layer_streamed_full_ft;
