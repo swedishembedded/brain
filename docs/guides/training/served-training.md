@@ -231,7 +231,11 @@ whole run). The terms:
 A valid position is a supervised one (for `multi_token`, one whose token `k` ahead is in the row). Each term
 averages over its valid positions. The auxiliary heads train with the run's optimizer settings (their gradient
 clipped on its own norm), are dropped when their term's interval ends and are never written to the checkpoint; their weights and moments are part of the resume state, so a resumed run continues exactly.
-`distill` and `hidden_align` read `teacher`, a `<vendor>/<repo>` of the base's architecture (with the base's
+`ensemble_teachers` (a JSON array of further `<vendor>/<repo>` teachers of the base's architecture and vocabulary,
+at most 8 teachers in all) makes `distill` distil the mean of every teacher's distribution at its temperature,
+`tau log(mean_m softmax(z_m / tau))` standing for the teacher's logits in each distillation form (a top-K form takes
+the ensemble's top K); it needs `teacher` and a `distill` term, and is refused beside `hidden_align`, which aligns with
+one teacher's residual stream. `distill` and `hidden_align` read `teacher`, a `<vendor>/<repo>` of the base's architecture (with the base's
 vocabulary for `distill`), required exactly when such a term is given. A term the architecture's trainer cannot run
 (qwen3 runs them all; Ouro runs `z_loss`, `label_smoothing`, `multi_token` and `intermediate_head`: a head term is the expectation over each position's exit distribution of the term on every pass's logits, its gradient reaching the exit gates, and `intermediate_head` reads the final pass), a weight that is not positive, an empty interval or a layer, offset,
 temperature or top-K out of range is refused by name before training. `loss` and `eval_loss` stay the next-token

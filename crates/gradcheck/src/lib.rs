@@ -126,7 +126,7 @@ pub use projected_grad::check_projected_grad;
 /// `check_objectives_*` - the composable auxiliary objectives (`model::objectives`) checked on the whole objective,
 /// on an f64 oracle model and on a tiny qwen3.
 pub mod objectives;
-pub use objectives::{check_objectives_oracle, check_objectives_ouro, check_objectives_qwen3};
+pub use objectives::{check_objectives_oracle, check_objectives_oracle_ensemble, check_objectives_ouro, check_objectives_qwen3};
 pub mod timesfm3;
 pub use timesfm3::{check_timesfm3, check_timesfm3_lora, check_timesfm3_one_layer};
 

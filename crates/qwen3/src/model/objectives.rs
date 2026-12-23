@@ -21,6 +21,8 @@ use super::*;
 pub(super) struct ObjectiveRun {
     terms: ObjectiveTerms,
     teacher: Option<Box<Qwen>>,
+    /// The ensemble's further teachers ([`model::Model::set_objective_ensemble`]), forward-only like the first.
+    members: Vec<Box<Qwen>>,
     /// The gradient buffers the backward adds and clears: the final-norm hidden states' (when a head term is in the
     /// spec) and each residual layer's.
     hidden_grad: Option<DeviceBuffer>,
@@ -70,7 +72,7 @@ impl Qwen {
             residual_grads.push((layer, buf));
         }
         let terms = ObjectiveTerms::new(spec, shape, teacher.as_ref().map(|t| t.cfg.d_model), f64::from(self.cfg.rms_eps), 0x0b1e_c71e);
-        self.objectives = Some(RefCell::new(ObjectiveRun { terms, teacher: teacher.map(Box::new), hidden_grad, residual_grads, tokens: Vec::new(), targets: Vec::new(), head_grad: None, last_loss: 0.0 }));
+        self.objectives = Some(RefCell::new(ObjectiveRun { terms, teacher: teacher.map(Box::new), members: Vec::new(), hidden_grad, residual_grads, tokens: Vec::new(), targets: Vec::new(), head_grad: None, last_loss: 0.0 }));
         Ok(())
     }
 
@@ -88,6 +90,31 @@ impl Qwen {
             (None, false) => None,
         };
         self.set_objectives_with(spec, teacher)
+    }
+
+    /// The ensemble's further teachers, read like the first ([`Self::set_objectives_from`]): each of the base's vocabulary
+    /// (as the first teacher), built forward-only on this build's device.
+    pub(super) fn set_objective_members(&mut self, members: &[std::path::PathBuf]) -> Result<(), String> {
+        let vocab = self.cfg.vocab;
+        let t = self.t;
+        let built = members
+            .iter()
+            .map(|path| {
+                let path = path.to_str().ok_or_else(|| format!("{}: the teacher path is not UTF-8", path.display()))?;
+                let (cfg, init) = crate::open_checkpoint(path)?;
+                if cfg.vocab != vocab {
+                    return Err(format!("qwen3: the ensemble teacher {path} has a vocabulary of {}, the model {vocab}", cfg.vocab));
+                }
+                Ok(Box::new(Qwen::new_frozen_on(Some(&self.gpu), cfg, 1, t, &*init, Dtype::F32, GemmPrecision::Fp32Reference)))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let run = self.objectives.as_ref().ok_or("qwen3: an ensemble of teachers needs the objective terms set first")?;
+        let mut run = run.borrow_mut();
+        if run.teacher.is_none() {
+            return Err("qwen3: an ensemble of teachers needs a first teacher".into());
+        }
+        run.members = built;
+        Ok(())
     }
 
     /// Keep the batch's tokens and labels for the terms ([`Self::set_batch`] runs first).
@@ -111,7 +138,13 @@ impl Qwen {
         let (hidden, head) = if active && want_head { (widen(self.gpu.read(&self.xn_final, n * d)), widen(self.read_weight(self.cfg.head_weight()))) } else { (Vec::new(), Vec::new()) };
         let residuals: Vec<(usize, Vec<f64>)> = if active { layers.iter().map(|&l| (l, widen(self.gpu.read(&self.res[l], n * d)))).collect() } else { Vec::new() };
         let teacher = match (&run.teacher, active && (teacher_logits || !teacher_layers.is_empty())) {
-            (Some(t), true) => Some(t.teacher_outputs(&run.tokens, self.b as usize, teacher_logits, &teacher_layers)),
+            (Some(t), true) => {
+                let mut out = t.teacher_outputs(&run.tokens, self.b as usize, teacher_logits, &teacher_layers);
+                if teacher_logits {
+                    out.members = run.members.iter().filter_map(|m| m.teacher_outputs(&run.tokens, self.b as usize, true, &[]).logits).collect();
+                }
+                Some(out)
+            }
             _ => None,
         };
         let targets = std::mem::take(&mut run.targets);
@@ -184,7 +217,7 @@ impl Qwen {
     /// A teacher build's logits and residual states on `rows` rows of `tokens`, one row at a time.
     fn teacher_outputs(&self, tokens: &[u32], rows: usize, logits: bool, layers: &[usize]) -> TeacherOutputs {
         let (t, d, v) = (self.t as usize, self.cfg.d_model as usize, self.cfg.vocab as usize);
-        let mut out = TeacherOutputs { logits: logits.then(|| Vec::with_capacity(rows * t * v)), residuals: layers.iter().map(|&l| (l, Vec::with_capacity(rows * t * d))).collect() };
+        let mut out = TeacherOutputs { logits: logits.then(|| Vec::with_capacity(rows * t * v)), residuals: layers.iter().map(|&l| (l, Vec::with_capacity(rows * t * d))).collect(), members: Vec::new() };
         let ignore = vec![IGNORE; t];
         for row in tokens.chunks(t).take(rows) {
             self.set_batch(row, &ignore);

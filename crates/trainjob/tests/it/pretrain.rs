@@ -340,3 +340,44 @@ fn a_utility_probe_measures_the_candidates_as_the_run_trains() {
     assert!(work_is_clean(&rig.work_root));
     assert_reservation_returned(&rig);
 }
+
+/// `ensemble_teachers`: a distill term distils the mean of several teachers' distributions; an ensemble of the teacher
+/// with itself is that teacher, another member changes what is learned, and an ensemble the terms cannot read is
+/// refused at the door.
+#[test]
+fn a_distill_term_learns_from_an_ensemble_of_teachers() {
+    use trainjob::pretrain::{spec, ACTION};
+    let rig = rig_qwen3("pretrain-ensemble", 16 << 30);
+    let train = data_digest(&rig, &corpus(120)).hex();
+    let base = |patch: Value| {
+        let mut p = json!({"base": crate::support::BASE, "data": json!({"train": {"digest": train}}).to_string(), "steps": 3, "batch": 2, "block": 16, "lr": 5e-3, "seed": 3});
+        p.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+        p
+    };
+    // A second teacher: the toy base trained a little.
+    run_action(&rig, ACTION, &spec(), base(json!({"install_as": "other-teacher"})), &[], &Frames::default()).expect("the second teacher");
+    let distill = json!([{"term": {"distill": {"temperature": 2.0}}, "weight": 0.5}]).to_string();
+    let run = |patch: Value| run_action(&rig, ACTION, &spec(), base(patch), &[], &Frames::default());
+    let single = run(json!({"objectives": distill, "teacher": crate::support::BASE})).expect("one teacher").outputs;
+    let twice = run(json!({"objectives": distill, "teacher": crate::support::BASE, "ensemble_teachers": json!([crate::support::BASE]).to_string()})).expect("the teacher twice").outputs;
+    let mixed = run(json!({"objectives": distill, "teacher": crate::support::BASE, "ensemble_teachers": json!(["local/other-teacher"]).to_string()})).expect("two teachers").outputs;
+    let distilled = |out: &Value| out["terms"].as_array().unwrap().iter().find(|t| t["name"] == "distill").unwrap()["loss"].as_f64().unwrap();
+    assert!((distilled(&single) - distilled(&twice)).abs() <= 1e-5 * distilled(&single).abs().max(1.0), "the mean of one distribution is that distribution: {} against {}", distilled(&single), distilled(&twice));
+    assert!((distilled(&single) - distilled(&mixed)).abs() > 1e-6, "another teacher changes the target");
+    assert_eq!(mixed["resolved"]["ensemble_teachers"], json!(["local/other-teacher"]));
+
+    let align = json!([{"term": {"distill": {}}, "weight": 0.5}, {"term": {"hidden_align": {"layer": 1, "teacher_layer": 1}}, "weight": 0.5}]).to_string();
+    for (patch, needle) in [
+        (json!({"objectives": align, "teacher": crate::support::BASE, "ensemble_teachers": json!([crate::support::BASE]).to_string()}), "hidden_align"),
+        (json!({"objectives": distill, "ensemble_teachers": json!([crate::support::BASE]).to_string()}), "teacher"),
+        (json!({"objectives": distill, "teacher": crate::support::BASE, "ensemble_teachers": json!(["../../etc"]).to_string()}), "ensemble_teachers"),
+        (json!({"objectives": distill, "teacher": crate::support::BASE, "ensemble_teachers": json!(["nobody/nothing"]).to_string()}), "not in the model store"),
+        (json!({"objectives": distill, "teacher": crate::support::BASE, "ensemble_teachers": json!(vec![crate::support::BASE; 8]).to_string()}), "at most 8"),
+        (json!({"objectives": distill, "teacher": crate::support::BASE, "ensemble_teachers": "local/toy"}), "not a JSON array"),
+    ] {
+        let e = run(patch.clone()).unwrap_err();
+        assert!(e.contains(needle), "{patch}: {e}");
+    }
+    assert!(work_is_clean(&rig.work_root));
+    assert_reservation_returned(&rig);
+}

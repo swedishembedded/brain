@@ -16,7 +16,7 @@
 //! | `label_smoothing` | `U - CE`: weight `e` turns the label CE into `(1 - e) CE + e U` | the head |
 //! | `multi_token {offset}` | CE of token `t + offset` from `W P h_t` (`P` its own `[d, d]` head) | the head |
 //! | `intermediate_head {layer}` | CE of the next token from `W P rms(r_layer)` | a residual |
-//! | `distill {temperature, top_k, tail}` | `tau^2 KL(teacher || student)`, full or over the teacher's top K | a teacher |
+//! | `distill {temperature, top_k, tail}` | `tau^2 KL(teacher || student)`, full or over the teacher's top K | a teacher, or an ensemble (the mean of their distributions) |
 //! | `hidden_align {layer, teacher_layer, loss}` | MSE or `1 - cos` of `P r_layer` against the teacher's state | a teacher |
 //!
 //! `z` is a row of the final logits `h W^T` (`h` the final-norm hidden state, `W` the LM head), `r_layer` the
@@ -168,6 +168,28 @@ impl ObjectiveSpec {
         self.terms.iter().any(|t| matches!(t.term, TermKind::MultiToken { .. } | TermKind::IntermediateHead { .. } | TermKind::HiddenAlign { .. }))
     }
 
+    /// Whether the terms can distil from an ensemble of `members` further teachers beside the first: only `distill`
+    /// reads an ensemble (the mean of the teachers' distributions); a `hidden_align` term aligns with one teacher's
+    /// residual stream, which an ensemble has no single one of.
+    ///
+    /// # Errors
+    /// Further teachers without a `distill` term, or beside a `hidden_align` term, or more than [`MAX_ENSEMBLE`].
+    pub fn check_ensemble(&self, members: usize) -> Result<(), String> {
+        if members == 0 {
+            return Ok(());
+        }
+        if members + 1 > MAX_ENSEMBLE {
+            return Err(format!("an ensemble distils from at most {MAX_ENSEMBLE} teachers, not {}", members + 1));
+        }
+        if !self.terms.iter().any(|t| matches!(t.term, TermKind::Distill { .. })) {
+            return Err("an ensemble of teachers is read by a distill term, and none is given".into());
+        }
+        if self.terms.iter().any(|t| matches!(t.term, TermKind::HiddenAlign { .. })) {
+            return Err("hidden_align aligns with one teacher's residual stream, and an ensemble has none".into());
+        }
+        Ok(())
+    }
+
     /// The teacher's residual layers the terms read.
     pub fn teacher_layers(&self) -> Vec<usize> {
         let mut layers: Vec<usize> = self.terms.iter().filter_map(|t| if let TermKind::HiddenAlign { teacher_layer, .. } = t.term { Some(teacher_layer as usize) } else { None }).collect();
@@ -290,12 +312,19 @@ pub struct TermInputs<'a> {
     pub teacher: Option<&'a TeacherOutputs>,
 }
 
+/// The most teachers a distillation ensemble holds (each is a forward-only model beside the student).
+pub const MAX_ENSEMBLE: usize = 8;
+
 /// What a teacher computed on the micro-batch's tokens.
 #[derive(Clone, Debug, Default)]
 pub struct TeacherOutputs {
     /// `[rows * t, vocab]`, when a `distill` term is active.
     pub logits: Option<Vec<f64>>,
     pub residuals: Vec<(usize, Vec<f64>)>,
+    /// The logits of the ensemble's further teachers (`[rows * t, vocab]` each, beside [`Self::logits`]): a `distill`
+    /// term distils the mean of every teacher's distribution at its temperature
+    /// ([`crate::hostmath::objective::ensemble_logits`]). Empty for one teacher.
+    pub members: Vec<Vec<f64>>,
 }
 
 /// The gradients the active terms add to the trainer's backward, already weighted.
@@ -507,10 +536,19 @@ impl ObjectiveTerms {
                 TermKind::LabelSmoothing => logit_term(&|i, z| math::label_smoothing(z, x.targets[i] as usize), dh.expect("head term"), dw.expect("head term"), &mut cost),
                 TermKind::Distill { temperature, top_k, tail } => {
                     let teacher = x.teacher.and_then(|t| t.logits.as_ref()).expect("the trainer gathers the teacher's logits for an active distill term");
+                    let members = x.teacher.map_or(&[][..], |t| t.members.as_slice());
                     let (tau, top_k, tail) = (*temperature, *top_k, *tail);
                     logit_term(
                         &|i, z| {
-                            let t = &teacher[i * v..(i + 1) * v];
+                            let row = |l: &[f64]| l[i * v..(i + 1) * v].to_vec();
+                            let ensemble;
+                            let t: &[f64] = if members.is_empty() {
+                                &teacher[i * v..(i + 1) * v]
+                            } else {
+                                let rows: Vec<Vec<f64>> = std::iter::once(row(teacher)).chain(members.iter().map(|m| row(m))).collect();
+                                ensemble = math::ensemble_logits(&rows.iter().map(Vec::as_slice).collect::<Vec<_>>(), tau);
+                                &ensemble
+                            };
                             match top_k {
                                 None => math::kl_full(z, t, tau),
                                 Some(k) => math::kl_top_k(z, t, &math::top_k(t, k as usize), tau, tail),

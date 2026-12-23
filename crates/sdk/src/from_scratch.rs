@@ -513,6 +513,7 @@ pub struct Pretrain {
     exit_entropy: Option<f32>,
     objectives: crate::ObjectiveSpec,
     teacher: Option<String>,
+    ensemble: Vec<String>,
     utility: Option<UtilityProbeRequest>,
     seed: Option<u64>,
     out_dir: Option<PathBuf>,
@@ -843,6 +844,7 @@ impl Pretrain {
             exit_entropy: None,
             objectives: crate::ObjectiveSpec::default(),
             teacher: None,
+            ensemble: Vec::new(),
             utility: None,
             seed: None,
             out_dir: None,
@@ -1147,6 +1149,14 @@ impl Pretrain {
         self.teacher = Some(base.into());
         self
     }
+    /// Further teachers a `distill` term reads beside [`Self::teacher`]: it then distils the mean of every teacher's
+    /// distribution at its temperature (an ensemble of at most [`model::objectives::MAX_ENSEMBLE`] teachers, each of the
+    /// base's architecture and vocabulary). A `hidden_align` term reads one teacher and is refused beside an ensemble.
+    /// Part of the run's resume identity.
+    pub fn ensemble_teachers<S: Into<String>>(mut self, bases: impl IntoIterator<Item = S>) -> Self {
+        self.ensemble = bases.into_iter().map(Into::into).collect();
+        self
+    }
     /// The seed of the window draws (default a random draw, or the one a resumed state was saved with).
     pub fn seed(mut self, seed: u64) -> Self {
         self.seed = Some(seed);
@@ -1286,7 +1296,19 @@ impl Pretrain {
             (Some(_), false) => return Err(Error::InvalidRequest("Pretrain: a teacher was given but no objective term reads it".to_string())),
             (None, false) => None,
         };
-        Ok(PretrainBase { arch: arch.to_string(), chat, open, model_dir, teacher, build, mup })
+        if !self.ensemble.is_empty() && teacher.is_none() {
+            return Err(Error::InvalidRequest("Pretrain: an ensemble of teachers extends the teacher of a distill term; call .teacher(base) first".to_string()));
+        }
+        self.objectives.check_ensemble(self.ensemble.len()).map_err(|e| Error::InvalidRequest(format!("Pretrain: {e}")))?;
+        let ensemble = self
+            .ensemble
+            .iter()
+            .map(|named| {
+                let (weights, dir, _) = loader::model_dir::resolve_base(named, store_root.as_deref()).map_err(Error::ModelNotFound)?;
+                Ok((chat.checkpoint_path)(&weights, &dir))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(PretrainBase { arch: arch.to_string(), chat, open, model_dir, teacher, build, mup, ensemble })
     }
 
     /// The milestone steps, checked: within the run and at most [`MAX_MILESTONES`].
@@ -1339,6 +1361,7 @@ impl Pretrain {
             initial_probe_batches: 0,
             objectives: self.objectives.clone(),
             teacher: teacher.map(Path::to_path_buf),
+            teacher_ensemble: base.ensemble.clone(),
             optimizer,
             schedule: self.schedule.clone(),
             mixture: self.mixture.clone(),
@@ -1447,7 +1470,7 @@ impl Pretrain {
         }
         // Every check that needs no corpus and no weight comes first: a refused run reads and writes nothing.
         let base = self.resolve()?;
-        let PretrainBase { arch, chat, open, model_dir, teacher, .. } = &base;
+        let PretrainBase { arch, chat, open, model_dir, teacher, ensemble, .. } = &base;
         let milestones = self.milestone_steps()?;
         let milestones_dir = self.milestones_dir.clone().unwrap_or_else(|| out_dir.join("milestones"));
         let tok_path = model_dir.join("tokenizer.json");
@@ -1520,6 +1543,9 @@ impl Pretrain {
         // The same for the auxiliary terms and the teacher they read: absent without terms.
         if !self.objectives.terms.is_empty() {
             identity["objectives"] = serde_json::json!(self.objectives);
+        }
+        if !ensemble.is_empty() {
+            identity["teacher_ensemble"] = serde_json::json!(ensemble.iter().map(|p| crate::finetune::base_digest(p)).collect::<Result<Vec<_>>>()?);
         }
         if let Some(path) = &teacher {
             identity["teacher"] = serde_json::json!(crate::finetune::base_digest(path)?);
@@ -1735,6 +1761,8 @@ struct PretrainBase {
     /// The base's muP widths and the parameter roles whose rate muP scales, when the run trains with muP's learning
     /// rates ([`Pretrain::mup`]).
     mup: Option<(model::init_spec::Mup, Vec<model::roles::ParamRole>)>,
+    /// The further teachers of a distillation ensemble.
+    ensemble: Vec<PathBuf>,
 }
 
 /// The muP widths of the base whose files are in `model_dir`, read from its `init.json`, and the parameter roles whose

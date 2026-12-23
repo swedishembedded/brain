@@ -486,14 +486,21 @@ Served contract, integration pass (2026-12-23, `pt/served`):
   `Pretrain::utility_probe`; the report's `utility` lists each measurement with its step. Bounded at 256 candidates
   and 8 measurements. Test `trainjob` `it::pretrain::a_utility_probe_measures_the_candidates_as_the_run_trains`
   (steps 0, 2, 4; the probed run's weights equal the unprobed run's; refusals).
+- PT-B14 ensemble teacher (2026-12-23): `hostmath::objective::ensemble_logits` (`tau log(mean_m softmax(z_m /
+  tau))`, a log-sum-exp over members, whose softmax at `tau` is exactly the members' mean) stands for the teacher's
+  logits in every distillation form when `TeacherOutputs::members` is non-empty; `ObjectiveSpec::check_ensemble`
+  (needs `distill`, refuses `hidden_align`, at most `MAX_ENSEMBLE` = 8); `FitOpts::teacher_ensemble` through
+  `Model::set_objective_ensemble` (default refuses; qwen3 builds each member forward-only like the first teacher).
+  SDK `Pretrain::ensemble_teachers`, served `ensemble_teachers`. Tests: `model` `hostmath::objective::tests::
+  an_ensemble_is_one_teacher_*`, `gradcheck` `it::objectives_fd::the_total_objective_with_an_ensemble_teacher_*` (the
+  total objective with a three-teacher target, each distillation form, against f64 central differences to 1e-6),
+  `trainjob` `it::pretrain::a_distill_term_learns_from_an_ensemble_of_teachers` (the teacher twice is the teacher,
+  another member changes the target, refusals). Open: ouro and the other families opting in; a cached ensemble target.
 - Decided, not built here: a served run-control action (PT-B16) does not fit the action model: a control request
   must reach the one running job of its caller, and an action invocation carries no job id and is not owner-scoped;
   it belongs on the job surface as `POST /v1/jobs/{id}/control` (D-Bus `Control(id, update)`), resolved through
   `JobRegistry::get_owned` like cancel, delivering a `ControlUpdate` to the run's `RunControl` (the residency job
-  needs a per-job control channel). Until then an orchestrator applies a mixture per segment. Ensemble teacher
-  (mean of several teachers' distributions as the `distill` target) is tractable on CPU (the term's target is a
-  host distribution already) but `model::objectives` is being changed on `pt/objectives`; it is left to that
-  workstream. The `progress.json` an orchestrator's job launcher asks of a `brain train pretrain` worker (`{"step",
+  needs a per-job control channel). Until then an orchestrator applies a mixture per segment. The `progress.json` an orchestrator's job launcher asks of a `brain train pretrain` worker (`{"step",
   "seconds"}` beside commit manifests in an attempt directory) has no brain contract yet: the CLI run of an action has
   no attempt directory; open below.
 
@@ -690,7 +697,6 @@ WP-10 accounting (B-037..B-041)
   to the running pretrain's `RunControl`; then an orchestrator's mixture control applies within a run.
 - `brain train pretrain` (the CLI run of the action by a job launcher) writing `progress.json` (`{"step", "seconds"}`)
   beside the launcher's commit manifests in its attempt directory, with the contract of that directory defined.
-- Ensemble teacher for `distill` (mean of several teachers' distributions), after `pt/objectives` lands.
 
 ## Needs a GPU run or hardware
 

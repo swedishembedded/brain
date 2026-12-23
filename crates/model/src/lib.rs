@@ -659,6 +659,17 @@ pub trait Model {
         Err("this model's trainer runs no auxiliary objective terms".into())
     }
 
+    /// Distil from an ensemble: `members` further teacher checkpoints beside the one [`Self::set_objectives`] took, a
+    /// `distill` term then reading the mean of every teacher's distribution ([`objectives::TeacherOutputs::members`]).
+    /// Called after [`Self::set_objectives`] when a run names further teachers; the default refuses any.
+    fn set_objective_ensemble(&mut self, members: &[std::path::PathBuf]) -> Result<(), String> {
+        if members.is_empty() {
+            Ok(())
+        } else {
+            Err("this model's trainer distils from one teacher, not an ensemble".into())
+        }
+    }
+
     /// The auxiliary terms' reports for the latest optimizer step ([`objectives::TermReport`]); empty without terms.
     fn objective_reports(&self) -> Vec<objectives::TermReport> {
         Vec::new()

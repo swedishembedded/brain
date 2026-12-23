@@ -60,6 +60,7 @@ pub fn spec() -> ActionSpec {
         .param(exit_entropy_param(&brain::from_scratch::PRETRAIN_EXIT_ENTROPY.to_string()))
         .param(ParamSpec::new("objectives", ParamType::Str, "JSON array of auxiliary objective terms trained beside the next-token loss, each {\"term\": T, \"weight\": w, \"from\"?: first update, \"until\"?: first update past it} with T one of \"z_loss\", \"label_smoothing\", {\"multi_token\": {\"offset\": k}}, {\"intermediate_head\": {\"layer\": l}}, {\"distill\": {\"temperature\"?, \"top_k\"?, \"tail\"?: \"bucket\" | \"renormalize\"}}, {\"hidden_align\": {\"layer\": l, \"teacher_layer\": m, \"loss\"?: \"mse\" | \"cosine\"}}; a term the architecture's trainer cannot run is refused by name"))
         .param(ParamSpec::new("teacher", ParamType::Str, "the teacher a distill or hidden_align term reads, `<vendor>/<repo>` in the server's model store, of the base's architecture (required exactly when such a term is given)"))
+        .param(ParamSpec::new("ensemble_teachers", ParamType::Str, "JSON array of further teachers of a distill term beside teacher, each `<vendor>/<repo>` in the server's model store of the base's architecture and vocabulary: the term distils the mean of every teacher's distribution at its temperature (at most 8 teachers in all; refused beside a hidden_align term or without a distill term)"))
         .param(ParamSpec::new("optimizer", ParamType::Str, "JSON document naming the update rule and its parameter groups: {\"rule\": \"adamw\"|\"lion\"|\"sgd\"|\"adafactor\"|\"muon\"|\"hyperball\"|\"muon_gs\"|\"samuon\"|\"variance_adaptive_muon\"|\"monarch_muon\"|\"shampoo\"|\"soap\", ...constants, \"groups\"?: [{\"role\", \"rule\"?, \"lr_scale\"?, \"weight_decay\"?}], \"diagnostics_every\"?: N} (default: AdamW with weight_decay)"))
         .param(ParamSpec::new("schedule", ParamType::Str, "JSON document of the learning-rate (and optional weight-decay) schedule as factors of lr and weight_decay: {\"kind\": \"constant\"|\"linear\"|\"warmup_cosine\"|\"wsd\"|\"piecewise\"|\"cyclic\", \"unit\"?: \"steps\"|\"tokens\", ...fields, \"weight_decay\"?: {\"kind\": ...}} (default: warmup then cosine to min_lr)"))
         .param(train_precision_param())
@@ -113,6 +114,7 @@ pub struct Params {
     pub exit_entropy: Option<f32>,
     pub objectives: Option<String>,
     pub teacher: Option<String>,
+    pub ensemble_teachers: Option<String>,
     pub optimizer: Option<String>,
     pub schedule: Option<String>,
     pub train_precision: Option<String>,
@@ -305,6 +307,14 @@ pub fn milestone_name(install_as: &str, step: u32) -> String {
     format!("{install_as}-step-{step}")
 }
 
+/// The teachers of a run's objective terms, resolved in the model store: the one a term reads and the further teachers
+/// of a distillation ensemble.
+#[derive(Debug, Default)]
+pub struct Teachers {
+    pub first: Option<std::path::PathBuf>,
+    pub ensemble: Vec<std::path::PathBuf>,
+}
+
 /// A request that passed the spec and every check that needs no file and no device.
 #[derive(Debug)]
 pub struct Request {
@@ -323,6 +333,8 @@ pub struct Request {
     pub mixture: Option<DomainWeights>,
     /// The utility probe measured as the run trains.
     pub utility: Option<UtilityProbe>,
+    /// The further teachers of a distillation ensemble, by name.
+    pub ensemble: Vec<String>,
 }
 
 impl Request {
@@ -384,10 +396,28 @@ impl Request {
             (false, true) => return Err(format!("{ACTION}: a teacher was given but no objective term reads it")),
             _ => {}
         }
+        let ensemble: Vec<String> = match &params.ensemble_teachers {
+            Some(text) if text.len() > crate::request::MAX_DATA_DOCUMENT_BYTES => return Err(format!("{ACTION}: ensemble_teachers: the document is {} bytes; at most {} are accepted", text.len(), crate::request::MAX_DATA_DOCUMENT_BYTES)),
+            Some(text) => serde_json::from_str(text).map_err(|e| format!("{ACTION}: ensemble_teachers is not a JSON array of model names: {e}"))?,
+            None => Vec::new(),
+        };
+        if !ensemble.is_empty() && params.teacher.is_none() {
+            return Err(format!("{ACTION}: ensemble_teachers extends the teacher of a distill term, and no teacher is given"));
+        }
+        objectives.check_ensemble(ensemble.len()).map_err(|e| format!("{ACTION}: ensemble_teachers: {e}"))?;
+        for name in &ensemble {
+            brain_modelref::ModelRef::parse(name).map_err(|e| format!("{ACTION}: ensemble_teachers \"{name}\": {e}"))?;
+        }
         let document = |name: &str, text: &str| serde_json::from_str::<serde_json::Value>(text).map_err(|e| format!("{ACTION}: {name} is not a JSON document: {e}"));
         let optimizer = params.optimizer.as_deref().map(|t| document("optimizer", t).and_then(|v| brain::OptimizerSpec::from_json(&v).map_err(|e| format!("{ACTION}: {e}")))).transpose()?;
         let schedule = params.schedule.as_deref().map(|t| document("schedule", t).and_then(|v| brain::Schedule::from_json(&v).map_err(|e| format!("{ACTION}: {e}")))).transpose()?;
-        Ok(Request { params, data, objectives, optimizer, schedule, spread, sharding, checkpoint_at, mixture, utility })
+        Ok(Request { params, data, objectives, optimizer, schedule, spread, sharding, checkpoint_at, mixture, utility, ensemble })
+    }
+
+    /// The teacher and the ensemble's further teachers, resolved in the model store.
+    pub fn teachers(&self, env: &JobEnv) -> Result<Teachers, String> {
+        let resolve = |name: &str| job::resolve_model(env.models_dir.as_deref(), "teacher", name);
+        Ok(Teachers { first: self.params.teacher.as_deref().map(resolve).transpose()?, ensemble: self.ensemble.iter().map(|n| resolve(n)).collect::<Result<_, _>>()? })
     }
 
     /// Every digest the request names: its corpora's and its utility probe's.
@@ -398,8 +428,8 @@ impl Request {
     }
 
     /// The SDK run over the staged corpora, every setting applied.
-    pub fn pretrain(&self, base_dir: &std::path::Path, teacher_dir: Option<&std::path::Path>, staged: &job::Staged, out_dir: &std::path::Path) -> Result<brain::Pretrain, String> {
-        let mut run = self.settings(base_dir, teacher_dir)?.placed(true).corpus(&staged.train).out_dir(out_dir);
+    pub fn pretrain(&self, base_dir: &std::path::Path, teachers: &Teachers, staged: &job::Staged, out_dir: &std::path::Path) -> Result<brain::Pretrain, String> {
+        let mut run = self.settings(base_dir, teachers)?.placed(true).corpus(&staged.train).out_dir(out_dir);
         if let Some(path) = &staged.held_out {
             run = run.held_out(path);
         }
@@ -408,7 +438,7 @@ impl Request {
 
     /// The SDK run with every setting that does not depend on a staged corpus: what admission checks
     /// ([`brain::Pretrain::check`]) and what the run trains with.
-    pub fn settings(&self, base_dir: &std::path::Path, teacher_dir: Option<&std::path::Path>) -> Result<brain::Pretrain, String> {
+    pub fn settings(&self, base_dir: &std::path::Path, teachers: &Teachers) -> Result<brain::Pretrain, String> {
         let p = &self.params;
         let mut run = brain::Pretrain::from_pretrained(utf8(base_dir)?)
             .steps(p.steps)
@@ -426,8 +456,11 @@ impl Request {
         if let Some((weights, exhaustion)) = &self.mixture {
             run = run.mixture(weights.clone(), *exhaustion);
         }
-        if let Some(dir) = teacher_dir {
+        if let Some(dir) = &teachers.first {
             run = run.teacher(utf8(dir)?);
+        }
+        if !teachers.ensemble.is_empty() {
+            run = run.ensemble_teachers(teachers.ensemble.iter().map(|d| utf8(d).map(str::to_string)).collect::<Result<Vec<_>, _>>()?);
         }
         if let Some(precision) = train_precision_of(ACTION, p.train_precision.as_deref())? {
             run = run.train_precision(precision);
@@ -489,8 +522,7 @@ impl Request {
 /// and how it shards over its ranks with what each rank asks of a card of this server
 /// ([`brain::Pretrain::sharding_plan`]): what admission charges every claimed card and what the run trains with.
 pub fn plan(env: &JobEnv, request: &Request, base_dir: &std::path::Path) -> Result<(brain::PretrainPlan, brain::ShardingPlan), String> {
-    let teacher_dir = request.params.teacher.as_deref().map(|t| job::resolve_base(env.models_dir.as_deref(), t)).transpose()?;
-    let run = request.settings(base_dir, teacher_dir.as_deref())?;
+    let run = request.settings(base_dir, &request.teachers(env)?)?;
     let checked = run.check().map_err(|e| format!("{ACTION}: {e}"))?;
     let sharded = run.sharding_plan(request.spread.world(), env.largest_card_bytes, request.sharding).map_err(|e| format!("{ACTION}: {e}"))?;
     Ok((checked, sharded))
@@ -502,6 +534,7 @@ pub fn plan(env: &JobEnv, request: &Request, base_dir: &std::path::Path) -> Resu
 fn served_resolved(p: &Params, mut resolved: serde_json::Value) -> serde_json::Value {
     resolved["base"] = json!(p.base);
     resolved["teacher"] = json!(p.teacher);
+    resolved["ensemble_teachers"] = p.ensemble_teachers.as_deref().and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok()).unwrap_or_else(|| json!([]));
     resolved["cards"] = json!(p.cards);
     resolved["job"] = json!(p.job);
     resolved["mixture_exhaustion"] = json!(p.mixture_exhaustion);
@@ -580,7 +613,7 @@ pub fn run(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], progre
         None => None,
     };
     let base_dir = job::resolve_base(env.models_dir.as_deref(), &p.base)?;
-    let teacher_dir = p.teacher.as_deref().map(|t| job::resolve_base(env.models_dir.as_deref(), t)).transpose()?;
+    let teachers = request.teachers(env)?;
     let (_, sharded) = plan(env, &request, &base_dir)?;
     let work = Workdir::create(env)?;
     progress(Progress::event(0, p.steps, json!({"type": "stage", "stage": "staging the corpora", "phase": crate::observe::STAGING})));
@@ -592,7 +625,7 @@ pub fn run(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], progre
     }
     inv.cancel.check()?;
     let out_dir = work.path().join("run");
-    let mut run = request.pretrain(&base_dir, teacher_dir.as_deref(), &staged, &out_dir)?;
+    let mut run = request.pretrain(&base_dir, &teachers, &staged, &out_dir)?;
     if let Some(probe) = &request.utility {
         let candidates = work.path().join("utility-candidates.jsonl");
         let target = work.path().join("utility-target.jsonl");

@@ -5712,6 +5712,9 @@ impl model::Model for Qwen {
     fn set_objectives(&mut self, spec: &model::objectives::ObjectiveSpec, teacher: Option<&std::path::Path>) -> Result<(), String> {
         self.set_objectives_from(spec, teacher)
     }
+    fn set_objective_ensemble(&mut self, members: &[std::path::PathBuf]) -> Result<(), String> {
+        self.set_objective_members(members)
+    }
     fn objective_reports(&self) -> Vec<model::objectives::TermReport> {
         self.objective_reports_of()
     }

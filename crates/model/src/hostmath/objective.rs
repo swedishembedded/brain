@@ -69,6 +69,30 @@ pub fn kl_full(z: &[f64], teacher: &[f64], tau: f64) -> (f64, Vec<f64>) {
     (tau * tau * kl, (0..z.len()).map(|j| tau * (q[j] - p[j])).collect())
 }
 
+/// The logits of an ensemble of teachers at temperature `tau`: `tau log(mean_m softmax(z_m / tau))`, whose
+/// `softmax(. / tau)` is exactly the mean of the members' distributions, so every distillation form reads an ensemble
+/// as one teacher. Computed per token as a log-sum-exp over the members (no member's zero probability makes it
+/// infinite while another member's is not).
+pub fn ensemble_logits(members: &[&[f64]], tau: f64) -> Vec<f64> {
+    let v = members.first().map_or(0, |m| m.len());
+    let logp: Vec<Vec<f64>> = members
+        .iter()
+        .map(|z| {
+            let scaled: Vec<f64> = z.iter().map(|&x| x / tau).collect();
+            let (lse, _) = softmax(&scaled);
+            scaled.iter().map(|&s| s - lse).collect()
+        })
+        .collect();
+    let ln_m = (members.len() as f64).ln();
+    (0..v)
+        .map(|j| {
+            let top = logp.iter().map(|l| l[j]).fold(f64::NEG_INFINITY, f64::max);
+            let sum: f64 = logp.iter().map(|l| (l[j] - top).exp()).sum();
+            tau * (top + sum.ln() - ln_m)
+        })
+        .collect()
+}
+
 /// The teacher's `k` most probable tokens of a row of its logits, most probable first (ties to the lower id).
 pub fn top_k(teacher: &[f64], k: usize) -> Vec<usize> {
     let mut ids: Vec<usize> = (0..teacher.len()).collect();
@@ -228,6 +252,25 @@ mod tests {
         let (y, inv) = rms_normalize(&Z, 1e-6);
         let dy = T.to_vec();
         fd(&|x| rms_normalize(x, 1e-6).0.iter().zip(&dy).map(|(a, b)| a * b).sum(), &Z, &rms_normalize_backward(&y, inv, &dy));
+    }
+
+    #[test]
+    fn an_ensemble_is_one_teacher_whose_distribution_is_the_members_mean() {
+        let a = [1.0, -0.5, 2.0, 0.0];
+        let b = [-1.0, 3.0, 0.5, 0.25];
+        for tau in [0.5, 1.0, 2.0] {
+            let ens = ensemble_logits(&[&a, &b], tau);
+            let (_, p) = softmax(&ens.iter().map(|x| x / tau).collect::<Vec<_>>());
+            let (_, pa) = softmax(&a.iter().map(|x| x / tau).collect::<Vec<_>>());
+            let (_, pb) = softmax(&b.iter().map(|x| x / tau).collect::<Vec<_>>());
+            for j in 0..4 {
+                assert!((p[j] - 0.5 * (pa[j] + pb[j])).abs() < 1e-12, "tau {tau}, token {j}");
+            }
+        }
+        let one = ensemble_logits(&[&a, &a], 1.0);
+        let (_, p1) = softmax(&one);
+        let (_, pa) = softmax(&a);
+        assert!(p1.iter().zip(&pa).all(|(x, y)| (x - y).abs() < 1e-12), "an ensemble of one teacher twice is that teacher");
     }
 
     #[test]

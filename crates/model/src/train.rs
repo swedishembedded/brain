@@ -152,6 +152,10 @@ pub struct FitOpts {
     /// The checkpoint a `distill` or `hidden_align` term reads its teacher from (of the model's family); `None`
     /// without such a term. Part of a run's identity through the caller's digest of it.
     pub teacher: Option<std::path::PathBuf>,
+    /// Further teachers of a `distill` term beside [`Self::teacher`]: the term distils the mean of every teacher's
+    /// distribution ([`crate::Model::set_objective_ensemble`]). Empty (the default) distils from one teacher. Part of a
+    /// run's identity through the caller's digests of them.
+    pub teacher_ensemble: Vec<std::path::PathBuf>,
     /// Measure each candidate document's loss and gradient utility against a target ([`crate::utility`]) every
     /// [`crate::utility::UtilityProbe::every`] steps of the run, the first before the first step and the last on the
     /// final weights when the cadence lands on the end; the measurements are in [`FitReport::utility`]. `None` (the
@@ -324,6 +328,7 @@ impl Default for FitOpts {
             exit_entropy: 0.0,
             objectives: crate::objectives::ObjectiveSpec::default(),
             teacher: None,
+            teacher_ensemble: Vec::new(),
             utility: None,
             champion_beta: crate::kl::DEFAULT_CHAMPION_BETA,
             optimizer: None,
@@ -2893,6 +2898,9 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
             return Err(crate::training::Unsupported::of::<M>(crate::training::Capability::ObjectiveTerms).into());
         }
         model.set_objectives(&opts.objectives, opts.teacher.as_deref()).map_err(|why| std::io::Error::other(format!("{}: {why}", std::any::type_name::<M>())))?;
+        if !opts.teacher_ensemble.is_empty() {
+            opts.objectives.check_ensemble(opts.teacher_ensemble.len()).and_then(|()| model.set_objective_ensemble(&opts.teacher_ensemble)).map_err(|why| std::io::Error::other(format!("{}: {why}", std::any::type_name::<M>())))?;
+        }
     }
     // Off by default: the model is not asked, so a default run dispatches what it always did.
     if opts.head_skipping {

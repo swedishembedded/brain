@@ -179,11 +179,11 @@ struct Problem {
 }
 
 impl Problem {
-    fn new(rng: &mut Lcg) -> Problem {
+    fn new(rng: &mut Lcg, members: usize) -> Problem {
         let tokens: Vec<u32> = (0..N).map(|_| rng.next_u32() % V as u32).collect();
         // The last position of each row and one more unsupervised.
         let targets: Vec<u32> = (0..N).map(|i| if i % T == T - 1 || i == 2 { IGNORE } else { rng.next_u32() % V as u32 }).collect();
-        let teacher = TeacherOutputs { logits: Some((0..N * V).map(|_| 2.0 * f64::from(rng.signed())).collect()), residuals: vec![(1, (0..N * D_TEACHER).map(|_| f64::from(rng.signed())).collect())] };
+        let teacher = TeacherOutputs { logits: Some((0..N * V).map(|_| 2.0 * f64::from(rng.signed())).collect()), residuals: vec![(1, (0..N * D_TEACHER).map(|_| f64::from(rng.signed())).collect())], members: (0..members).map(|_| (0..N * V).map(|_| 2.0 * f64::from(rng.signed())).collect()).collect() };
         Problem { tokens, targets, teacher }
     }
 
@@ -205,9 +205,16 @@ pub type DirectionalCheck = (String, f64, f64);
 /// auxiliary head, the analytic directional derivative along `dirs` random directions and its f64 central
 /// difference.
 pub fn check_objectives_oracle(spec: &ObjectiveSpec, seed: u64) -> Vec<DirectionalCheck> {
+    check_objectives_oracle_ensemble(spec, seed, 0)
+}
+
+/// [`check_objectives_oracle`] with a distillation ensemble: the teacher and `members` further teachers of random
+/// logits, a `distill` term distilling the mean of their distributions ([`model::objectives::TeacherOutputs::members`]).
+pub fn check_objectives_oracle_ensemble(spec: &ObjectiveSpec, seed: u64, members: usize) -> Vec<DirectionalCheck> {
+    spec.check_ensemble(members).expect("a spec an ensemble runs");
     let mut rng = Lcg::new(seed);
     let model = Oracle::new(&mut rng);
-    let problem = Problem::new(&mut rng);
+    let problem = Problem::new(&mut rng, members);
     let shape = ModelShape { n_layers: LAYERS as u32, d_model: D as u32, vocab: V as u32, block: T as u32 };
     let teacher_shape = ModelShape { n_layers: 1, d_model: D_TEACHER as u32, vocab: V as u32, block: T as u32 };
     let support = model::objectives::ObjectiveSupport { head_terms: true, residual_terms: true, teacher: true };

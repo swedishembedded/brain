@@ -19,7 +19,7 @@
 //!   the gradient reaching the exit gates) and an intermediate head on the final pass, beside the exit-weighted loss,
 //!   pass the same directional check (the tolerance of `ouro_fd`), the gates' parameters included.
 
-use gradcheck::{check_objectives_oracle, check_objectives_ouro, check_objectives_qwen3};
+use gradcheck::{check_objectives_oracle, check_objectives_oracle_ensemble, check_objectives_ouro, check_objectives_qwen3};
 use model::objectives::ObjectiveSpec;
 
 fn spec(distill: &str) -> ObjectiveSpec {
@@ -53,6 +53,32 @@ fn the_total_objective_matches_f64_central_differences_on_the_oracle() {
         let scale = analytic.abs().max(numeric.abs()).max(1e-3);
         assert!((analytic - numeric).abs() <= 1e-6 * scale, "inactive terms: {name}: {analytic} vs {numeric}");
     }
+}
+
+/// The total objective with an ensemble teacher (the mean of three teachers' distributions as the distillation
+/// target, each form) matches f64 central differences on the oracle,
+/// and the ensemble is refused where it cannot be read.
+#[brain_testutil::test]
+fn the_total_objective_with_an_ensemble_teacher_matches_f64_central_differences() {
+    let ensemble = |distill: &str| {
+        let json = r#"[{"term": "z_loss", "weight": 0.05}, {"term": {"multi_token": {"offset": 2}}, "weight": 0.3},
+            {"term": {"intermediate_head": {"layer": 1}}, "weight": 0.4}, {"term": {"distill": DISTILL}, "weight": 0.5}]"#;
+        ObjectiveSpec::parse(&json.replace("DISTILL", distill)).unwrap()
+    };
+    for (k, distill) in DISTILL.iter().enumerate() {
+        for seed in [5u64, 31] {
+            let checks = check_objectives_oracle_ensemble(&ensemble(distill), seed ^ k as u64, 2);
+            assert_eq!(checks.len(), 7 + 2, "every parameter (7) and every auxiliary head (2) was checked");
+            for (name, analytic, numeric) in &checks {
+                let scale = analytic.abs().max(numeric.abs()).max(1e-3);
+                assert!((analytic - numeric).abs() <= 1e-6 * scale, "{distill}, seed {seed}: {name}: analytic {analytic} vs numeric {numeric}");
+                assert!(analytic.abs() > 1e-9, "{distill}, seed {seed}: {name}: the gradient is dead");
+            }
+        }
+    }
+    assert!(spec(DISTILL[0]).check_ensemble(1).unwrap_err().contains("hidden_align"), "hidden_align with an ensemble is refused");
+    assert!(ObjectiveSpec::parse(r#"[{"term": "z_loss", "weight": 1.0}]"#).unwrap().check_ensemble(1).unwrap_err().contains("distill"));
+    assert!(ensemble(DISTILL[0]).check_ensemble(8).unwrap_err().contains("at most 8"));
 }
 
 const ATOL: f32 = 4e-3;
