@@ -124,3 +124,30 @@ fn biases_norms_and_the_tied_table_match_element_by_element() {
         }
     }
 }
+
+/// HiRes residual streams (`QwenConfig::hires`): the stream, embedding, final norm and untied head 24 wide around a
+/// 16-wide decoder, each sublayer reading through a norm and `[16, 24]` projection and writing through a norm and
+/// `[24, 16]` projection. Every tensor directionally; each sublayer's read and write norms and projections, the
+/// final norm and the head entry by entry. (A HiRes build has no LoRA twin: it refuses LoRA.)
+#[brain_testutil::test]
+fn hires_streams_match_finite_differences() {
+    let cfg = QwenConfig { hires: Some(24), tie_embeddings: false, ..QwenConfig::tiny() };
+    let model = built(cfg, 13);
+    // The write norm divides each sublayer's output by its RMS, and a residual projection drawn at 0.02/sqrt(2L) makes
+    // that output small, so the loss is sharply curved along `wo`/`down` as a whole: a 5e-3 step along a +-1 direction
+    // of all of `blocks.0.attn.wo` misses by 1.48 (truncation error), while each of its entries differenced alone at
+    // 5e-3 agrees to 1.1e-3. The directional check therefore steps 1.25e-3, as the LoRA twins do.
+    assert_gate(&directional_check(&model, 1.25e-3, 4, 13 ^ 0x1234), "HiRes");
+    for name in [
+        "blocks.0.hires_attn.read_norm.weight",
+        "blocks.0.hires_attn.write_norm.weight",
+        "blocks.1.hires_mlp.read_norm.weight",
+        "blocks.1.hires_mlp.write_norm.weight",
+        "blocks.0.hires_mlp.write.weight",
+        "blocks.1.hires_attn.read.weight",
+        "blocks.0.attn.wo.weight",
+        "norm.weight",
+    ] {
+        assert_gate(&elementwise_check(&model, name, 5e-3), name);
+    }
+}

@@ -699,6 +699,7 @@ impl SynthSpec {
             lora: None,
             rope_scaling: None,
             attention_scale: Default::default(),
+            hires: Default::default(),
         }
     }
 

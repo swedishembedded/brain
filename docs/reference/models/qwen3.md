@@ -201,6 +201,26 @@ the decoder always recomputes each layer, so `keep` is refused by name.
 (`state=int8,master=f32,...`). The run reports every step and stops between
 steps when cancelled, writing the checkpoint with the steps that ran.
 
+### Research variants of the training graph
+
+Two configuration fields change the trained model; the training forward and
+backward implement them and the serving paths refuse a checkpoint that sets
+either, by name, until they do:
+
+- `attention_scale: "inv_head_dim"` (written by a from-scratch init under
+  muP, `attention_multiplier` in a `config.json`): attention at muP's
+  `1/head_dim` logit scale instead of `1/sqrt(head_dim)`.
+- `hires_outer_width: W` (brain-format checkpoints only): HiRes residual
+  streams. The residual stream, the embedding, the final norm and the head
+  are `W` wide; each attention and MLP sublayer keeps `d_model`, reading the
+  stream through an RMSNorm and a `[d_model, W]` projection
+  (`blocks.L.hires_attn.read*`, `blocks.L.hires_mlp.read*`) and writing back
+  through an RMSNorm on its output and a `[W, d_model]` projection
+  (`...write*`). A plain fp32 full build of the whole model only: LoRA,
+  quantized weights or boundaries, pipeline stages, resident builds,
+  auxiliary objectives, the cached decode, the paged engine and the
+  `transformers`, GGUF and NPU exports refuse it.
+
 ### LoRA adapters
 
 `lora_train` takes the chat dataset (`--dataset`, and optionally

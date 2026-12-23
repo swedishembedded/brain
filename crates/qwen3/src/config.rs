@@ -53,6 +53,13 @@ pub struct QwenConfig {
     /// the cached decode, the paged engine and the exports refuse it by name
     /// ([`Self::check_standard_attention`]).
     pub attention_scale: model::init_spec::AttentionScale,
+    /// Hierarchical residual streams ([`model::hires`]): `Some(outer)` carries the residual stream, the embedding,
+    /// the final norm and the head `outer` wide while every sublayer computes at `d_model`, reading the stream through
+    /// a norm and a `[d_model, outer]` projection and writing back through a norm on its output and an
+    /// `[outer, d_model]` projection. `None` is the one-width decoder. The training forward and backward implement
+    /// it; the cached decode, the paged engine, LoRA, quantized boundaries and tiers, pipeline stages and the exports
+    /// refuse it by name ([`Self::check_one_residual_width`]).
+    pub hires: Option<u32>,
 }
 
 /// A saved adapter of this family carries the `"qwen"` tag on its card ([`model::adapter::file::save_model_adapter`]).
@@ -87,6 +94,7 @@ impl QwenConfig {
             lora: None,
             rope_scaling: None,
             attention_scale: Default::default(),
+            hires: Default::default(),
         }
     }
 
@@ -130,6 +138,7 @@ impl QwenConfig {
             lora: None,
             rope_scaling: None,
             attention_scale: Default::default(),
+            hires: Default::default(),
         }
     }
 
@@ -155,6 +164,7 @@ impl QwenConfig {
             lora: None,
             rope_scaling: None,
             attention_scale: Default::default(),
+            hires: Default::default(),
         }
     }
 
@@ -180,6 +190,7 @@ impl QwenConfig {
             lora: None,
             rope_scaling: None,
             attention_scale: Default::default(),
+            hires: Default::default(),
         }
     }
 
@@ -206,6 +217,7 @@ impl QwenConfig {
             lora: None,
             rope_scaling: None,
             attention_scale: Default::default(),
+            hires: Default::default(),
         }
     }
 
@@ -237,6 +249,7 @@ impl QwenConfig {
             lora: None,
             rope_scaling: None,
             attention_scale: Default::default(),
+            hires: Default::default(),
         }
     }
 
@@ -301,7 +314,33 @@ impl QwenConfig {
         if self.attention_scale != model::init_spec::AttentionScale::default() {
             v["attention_scale"] = serde_json::to_value(self.attention_scale).expect("a unit enum serializes");
         }
+        if let Some(outer) = self.hires {
+            v["hires_outer_width"] = outer.into();
+        }
         v
+    }
+
+    /// The width of the residual stream, the embedding, the final norm and the head: [`Self::hires`]'s outer width,
+    /// else `d_model`.
+    pub fn residual_width(&self) -> u32 {
+        self.hires.unwrap_or(self.d_model)
+    }
+
+    /// HiRes's read/write shape ([`model::hires::Shape`]), when the config opts in.
+    pub fn hires_shape(&self) -> Option<model::hires::Shape> {
+        self.hires.map(|outer| model::hires::Shape { outer: outer as usize, inner: self.d_model as usize, eps: f64::from(self.rms_eps) })
+    }
+
+    /// Refuses a configuration whose `path` assumes one residual width: HiRes streams are implemented by the
+    /// training forward and backward only.
+    pub fn check_one_residual_width(&self, path: &str) -> Result<(), String> {
+        match self.hires {
+            None => Ok(()),
+            Some(outer) => Err(format!(
+                "{path}: this checkpoint carries HiRes residual streams ({outer} wide around a {}-wide model, `hires_outer_width`), which {path} does not implement; they are implemented by the training forward and backward only",
+                self.d_model
+            )),
+        }
     }
 
     /// The query factor the training forward applies after RoPE so the attention kernels' `1/sqrt(head_dim)`
@@ -319,6 +358,15 @@ impl QwenConfig {
             model::init_spec::AttentionScale::InvHeadDim => Err(format!(
                 "{path}: this checkpoint attends with muP's 1/head_dim logit scale (`attention_scale: inv_head_dim`), which {path} does not apply; it is applied by the training forward and backward only"
             )),
+        }
+    }
+
+    /// The `hires_outer_width` a brain checkpoint header declares (absent: one width), refusing a value that is not a
+    /// positive integer.
+    fn hires_of(c: &Value) -> Result<Option<u32>, String> {
+        match c.get("hires_outer_width") {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v.as_u64().filter(|&w| w > 0 && w <= u64::from(u32::MAX)).map(|w| Some(w as u32)).ok_or_else(|| format!("config: hires_outer_width {v} is not a positive width")),
         }
     }
 
@@ -364,6 +412,7 @@ impl QwenConfig {
     pub fn from_json_checked(c: &Value) -> Result<QwenConfig, String> {
         model::rope_scaling::RopeScaling::from_config(&c["rope_scaling"]).map_err(|e| format!("config: {e}"))?;
         Self::attention_scale_of(c)?;
+        Self::hires_of(c)?;
         let missing = Self::missing_shape_keys(c);
         if !missing.is_empty() {
             return Err(format!(
@@ -420,6 +469,7 @@ impl QwenConfig {
             rope_scaling,
             // Refused by `from_json_checked`; this unchecked reader panics on an unknown scale rather than run another.
             attention_scale: Self::attention_scale_of(c).unwrap_or_else(|e| panic!("qwen {e}")),
+            hires: Self::hires_of(c).unwrap_or_else(|e| panic!("qwen {e}")),
         }
         .with_defaults()
     }
@@ -445,6 +495,7 @@ impl QwenConfig {
             lora: None,
             rope_scaling: None,
             attention_scale: Default::default(),
+            hires: Default::default(),
         }
     }
 
@@ -471,7 +522,9 @@ impl QwenConfig {
         let hkv = self.kv_dim() as usize;
         let hd = self.head_dim as usize;
 
-        let mut out: Vec<(String, usize)> = vec![("tok.weight".to_string(), v * d)];
+        // The embedding, final norm and head are the residual stream's width.
+        let w = self.residual_width() as usize;
+        let mut out: Vec<(String, usize)> = vec![("tok.weight".to_string(), v * w)];
         // A linear `[out, in]` either as a plain trainable weight, or (LoRA on a
         // targeted leaf) as a frozen base + A[r,in] + B[out,r] adapters.
         let lin = |out_v: &mut Vec<(String, usize)>, name: String, leaf: &str, o: usize, i: usize| {
@@ -507,10 +560,14 @@ impl QwenConfig {
             lin(&mut out, p("mlp.gate.weight"), "gate", ff, d);
             lin(&mut out, p("mlp.up.weight"), "up", ff, d);
             lin(&mut out, p("mlp.down.weight"), "down", d, ff);
+            if let Some(shape) = self.hires_shape() {
+                out.extend(model::hires::param_list(&p("hires_attn."), shape));
+                out.extend(model::hires::param_list(&p("hires_mlp."), shape));
+            }
         }
-        out.push(("norm.weight".to_string(), d));
+        out.push(("norm.weight".to_string(), w));
         if !self.tie_embeddings {
-            out.push(("lm_head.weight".to_string(), v * d));
+            out.push(("lm_head.weight".to_string(), v * w));
         }
         out
     }

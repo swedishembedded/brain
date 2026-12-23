@@ -71,6 +71,7 @@ mod tests {
             lora: Some(LoraCfg::new(8, 16.0, crate::finetune::lora_targets())),
             rope_scaling: None,
             attention_scale: Default::default(),
+            hires: Default::default(),
         };
 
         // --- vision + merger weights (frozen; a fixed random tower) ---

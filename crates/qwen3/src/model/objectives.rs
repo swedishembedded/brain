@@ -38,7 +38,8 @@ impl Qwen {
     /// What a build can run: head terms where it computes its own head, residual terms on a whole-model training
     /// build with f32 layer boundaries, a teacher wherever it trains.
     pub(super) fn objective_support_of(&self) -> ObjectiveSupport {
-        let trains = !self.decode_only && !self.bwd_steps.steps.is_empty() && !self.trim_batch;
+        // The terms read the hidden states and residual stream at `d_model`: a HiRes build offers none.
+        let trains = !self.decode_only && !self.bwd_steps.steps.is_empty() && !self.trim_batch && self.cfg.hires.is_none();
         let head_terms = trains && self.shard.head && !self.external_head.get() && self.hidden_grad.is_none() && self.logit_scale.is_none();
         let residual_terms = trains && self.shard.is_whole(self.cfg.n_layers as usize) && self.res_saved.is_none();
         ObjectiveSupport { head_terms, residual_terms, teacher: trains }

@@ -39,6 +39,7 @@ fn seven_b() -> QwenConfig {
         lora: Some(qwen3::LoraCfg::attn(8, 16.0)),
         rope_scaling: None,
         attention_scale: Default::default(),
+        hires: Default::default(),
     }
 }
 

@@ -228,6 +228,7 @@ impl BatchedDecoder {
             rope_scaling: None,
             lora: None,
             attention_scale: Default::default(),
+            hires: Default::default(),
         };
         let mut mtp_map: HashMap<String, Vec<f32>> = HashMap::new();
         for (name, _) in crate::mtp::MtpModel::decoder_param_list(&mc) {

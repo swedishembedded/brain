@@ -334,6 +334,7 @@ mod tests {
                 lora: None,
                 rope_scaling: None,
                 attention_scale: Default::default(),
+                hires: Default::default(),
             },
             mrope_section: [4, 2, 2],
             image_token_id: 5,

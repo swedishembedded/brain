@@ -330,6 +330,7 @@ pub fn config_from_kv(kv: &ArchKv, mg: &MmapGguf) -> Result<QwenConfig, String> 
         lora: None,
         rope_scaling: rope_scaling(kv, mg)?,
         attention_scale: Default::default(),
+        hires: Default::default(),
     }
     .with_defaults())
 }

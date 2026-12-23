@@ -174,6 +174,7 @@ pub(crate) fn train(_: &Resolved, inv: &Invocation, progress: &mut dyn FnMut(Pro
         lora: None,
         rope_scaling: None,
         attention_scale: Default::default(),
+        hires: Default::default(),
     };
     if !cfg.n_heads.is_multiple_of(cfg.n_kv_heads) {
         return Err(format!("qwen train: heads ({}) must be a multiple of kv_heads ({})", cfg.n_heads, cfg.n_kv_heads));

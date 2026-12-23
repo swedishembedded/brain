@@ -243,6 +243,7 @@ fn kv_geometry_of_qwen3_8b(vocab: u32) -> QwenConfig {
         lora: None,
         rope_scaling: None,
         attention_scale: Default::default(),
+        hires: Default::default(),
     }
 }
 

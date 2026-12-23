@@ -205,6 +205,21 @@ pub fn trimmed_rows(last: u32, b: u32) -> u32 {
 
 /// The recorded forward and backward of one trimmed run length ([`Qwen::run_tape`]).
 type RunTapes = std::sync::Arc<(Tape, Tape)>;
+/// The scratch of HiRes streams ([`QwenConfig::hires`]), one layer's worth (the backward rebuilds each layer before
+/// differentiating it), index 0 for the attention sublayer and 1 for the MLP: the normed stream `xr = rmsnorm(x) g_read`
+/// `[n, outer]`, the sublayer input `u = R xr` `[n, inner]`, the normed output `yn = rmsnorm(y) g_write` `[n, inner]`,
+/// and the write `W yn` `[n, outer]` before its residual add; the backward's gradients of those.
+struct HiresBufs {
+    xr: [DeviceBuffer; 2],
+    u: [DeviceBuffer; 2],
+    yn: [DeviceBuffer; 2],
+    wout: DeviceBuffer,
+    d_yn: DeviceBuffer,
+    d_inner: DeviceBuffer,
+    d_xr: DeviceBuffer,
+    d_outer: DeviceBuffer,
+}
+
 /// A recorded run: rows, run length, and the LM-head chunks it computes when it skips some.
 type RunKey = (u32, u32, Option<model::head_ce::LiveChunks>);
 
@@ -858,6 +873,8 @@ pub struct Qwen {
     /// The forward and backward recorded for each trimmed run length met lately, newest last (at most
     /// [`RUN_TAPES`]); cleared whenever the full-length tapes are rebuilt.
     run_tapes: std::cell::RefCell<Vec<(RunKey, RunTapes)>>,
+    /// HiRes streams' scratch ([`QwenConfig::hires`]); `None` for a one-width decoder.
+    hires: Option<HiresBufs>,
     /// Head skipping is on ([`Self::enable_head_skipping`]).
     head_skip: bool,
     /// The current batch's live LM-head chunks when head skipping is on and the batch leaves a chunk unsupervised.
@@ -1469,8 +1486,27 @@ impl Qwen {
         );
         assert!(!(decode_only && train), "decode-only build is inference-only");
         if decode_only {
-            if let Err(e) = cfg.check_standard_attention("the cached decode") {
+            if let Err(e) = cfg.check_standard_attention("the cached decode").and(cfg.check_one_residual_width("the cached decode")) {
                 panic!("qwen3: {e}");
+            }
+        }
+        // HiRes streams run in a plain fp32 batched build of the whole model: every other path assumes one width.
+        if cfg.hires.is_some() {
+            let refuse = |path: &str| cfg.check_one_residual_width(path).unwrap_or_else(|e| panic!("qwen3: {e}"));
+            if cfg.lora.is_some() {
+                refuse("LoRA");
+            }
+            if tiers.quantizes_anything() {
+                refuse("a quantized weight tier");
+            }
+            if saved.boundary_format() != SavedFormat::F32 {
+                refuse("quantized boundary residuals");
+            }
+            if !shard.is_whole(cfg.n_layers as usize) {
+                refuse("a pipeline stage");
+            }
+            if resident.is_some() {
+                refuse("a resident full fine-tune");
             }
         }
         // This trainer always rebuilds a layer in the backward from its saved input (`build_backward_steps`):
@@ -1612,6 +1648,8 @@ impl Qwen {
         // KV cache below is the only allocation left that scales with ctx.
         let n = activation_rows(b, t, decode_only);
         let d = cfg.d_model as u64;
+        // The residual stream's width: `d` unless HiRes widens it (`QwenConfig::hires`).
+        let w = cfg.residual_width() as u64;
         let ff = cfg.d_ff as u64;
         let v = cfg.vocab as u64;
         let hq = cfg.q_dim() as u64;
@@ -1649,7 +1687,7 @@ impl Qwen {
         // else, one layer at a time, so two physical buffers alternating by
         // parity serve every index - the boundaries (`dres[start]`,
         // `dres[end]`) included, each still holding its final value when read.
-        let dres_pair = if train { [st(n * d), st(n * d)] } else { [st(1), st(1)] };
+        let dres_pair = if train { [st(n * w), st(n * w)] } else { [st(1), st(1)] };
         let res_saved = (saved.boundary_format() != SavedFormat::F32).then(|| {
             BoundaryStore::new(&gpu, saved.boundary_format(), cfg.n_layers as usize + 1, n as u32, d as u32).unwrap_or_else(|e| panic!("qwen: {e}"))
         });
@@ -1658,7 +1696,7 @@ impl Qwen {
             let live = i >= shard.start && i <= shard.end;
             res.push(match (&res_pair, live) {
                 (Some(pair), _) => pair[i % 2].clone(),
-                (None, true) => st(n * d),
+                (None, true) => st(n * w),
                 (None, false) => st(1),
             });
             // `dres[l]` is the gradient w.r.t. the residual entering layer
@@ -1698,7 +1736,7 @@ impl Qwen {
             v: st(n * hkv),
             probs: st(bht2),
             ctx: st(n * hq),
-            xmid: st(n * d),
+            xmid: st(n * w),
             xn2: st(n * d),
             gate_pre: st(n * ff),
             up: st(n * ff),
@@ -1729,7 +1767,7 @@ impl Qwen {
         // A packed table's rows are `d / 2` words, so it tiles (and, below
         // the binding limit, does not) by that width.
         let all_tables_i8 = shard_param_list(&cfg, &shard).iter().filter(|(n, _)| is_table(n)).all(|(n, _)| int8_table(n));
-        let vocab_tiles = block::vocab_tiles_on(&gpu, v, if half_tables { d / 2 } else if all_tables_i8 { d / 4 } else { d });
+        let vocab_tiles = block::vocab_tiles_on(&gpu, v, if half_tables { w / 2 } else if all_tables_i8 { w / 4 } else { w });
         // Backward scratch: read only by `build_backward_steps`/`backward`,
         // which never run unless `train`. The old gate here was
         // `decode_only` alone, so a batched forward-only build
@@ -1789,7 +1827,7 @@ impl Qwen {
             }
         } else if half_tables {
             for (name, _) in shard_param_list(&cfg, &shard).into_iter().filter(|(n, _)| is_table(n)) {
-                let built = model::ops::upload_from_source(&ops, src, &name, v as usize, d as usize, Dtype::BF16, &staging);
+                let built = model::ops::upload_from_source(&ops, src, &name, v as usize, w as usize, Dtype::BF16, &staging);
                 assert!(built.is_some(), "qwen: missing init weight {name}");
                 src.advise_drop(&name);
                 let Some(Weight::BF16 { w, .. }) = built else { unreachable!("a bf16 upload is a bf16 weight") };
@@ -1799,7 +1837,7 @@ impl Qwen {
 
         let mut tables_i8: HashMap<String, Weight> = HashMap::new();
         for (name, _) in shard_param_list(&cfg, &shard).into_iter().filter(|(n, _)| int8_table(n)) {
-            let built = model::ops::upload_from_source(&ops, src, &name, v as usize, d as usize, Dtype::I8, &staging).unwrap_or_else(|| panic!("qwen: missing init weight {name}"));
+            let built = model::ops::upload_from_source(&ops, src, &name, v as usize, w as usize, Dtype::I8, &staging).unwrap_or_else(|| panic!("qwen: missing init weight {name}"));
             src.advise_drop(&name);
             tables_i8.insert(name, built);
         }
@@ -1829,7 +1867,7 @@ impl Qwen {
         let head_ce = (shard.head && !decode_only).then(|| {
             let name = cfg.head_weight();
             let table = tables.get(name).unwrap_or_else(|| ps.w(name)).clone();
-            let head = if half_tables { Weight::BF16 { w: table, n: v as u32, k: d as u32 } } else { Weight::F32 { w: table, n: v as u32, k: d as u32 } };
+            let head = if half_tables { Weight::BF16 { w: table, n: v as u32, k: w as u32 } } else { Weight::F32 { w: table, n: v as u32, k: w as u32 } };
             let kernels = HeadKernels {
                 ce_value: CE_VALUE,
                 ce_value_stats_rows: Some(CE_VALUE_STATS_ROWS),
@@ -1842,9 +1880,10 @@ impl Qwen {
                 matmul_dw: MATMUL_DW,
                 matmul_dw_reg: Some(MATMUL_DW_REG),
             };
-            HeadCe::new(&ops, d as u32, v as u32, &head, HeadCeConfig { rows_per_chunk: head_rows as u32, tile_budget_words: None }, kernels)
+            HeadCe::new(&ops, w as u32, v as u32, &head, HeadCeConfig { rows_per_chunk: head_rows as u32, tile_budget_words: None }, kernels)
                 .unwrap_or_else(|e| panic!("qwen: LM head: {e}"))
         });
+        let cfg_hires = cfg.hires;
         let projection = projection::requested(&full.precision).zip(resident_ft.as_ref()).map(|(settings, ft)| {
             let seed = resident.and_then(|plan| plan.cfg.seed).expect("a projected build was checked to carry the run's seed");
             projection::ProjectionRun::new(settings, &cfg, &shard, ft, seed)
@@ -1893,15 +1932,16 @@ impl Qwen {
             kmask: if decode_only { st(1) } else { st(t as u64) },
             kmask_on: Cell::new(false),
             coop: gpu.caps().workgroup_reductions,
-            xn_final: hd_v(n * d),
+            xn_final: hd_v(n * w),
             head_ce,
             dec_logits: std::cell::RefCell::new(None),
             ce_buf: hd_or_dummy(n),
             dres,
             vocab_tiles,
-            d_xn: bwd(n * d),
+            // The head's input gradient (residual width) and the layers' normed-input gradient share it.
+            d_xn: bwd(n * d.max(w)),
             d_tmp: bwd(n * d),
-            dxmid: bwd(n * d),
+            dxmid: bwd(n * w),
             d_ctx: bwd(n * hq),
             d_scores: bwd(if flash.is_some() { 1 } else { bht2 }),
             d_q: bwd(n * hq),
@@ -1921,6 +1961,16 @@ impl Qwen {
             argmax_out: std::sync::OnceLock::new(),
             t_run: Cell::new(t),
             run_tapes: Default::default(),
+            hires: cfg_hires.map(|_| HiresBufs {
+                xr: [st(n * w), st(n * w)],
+                u: [st(n * d), st(n * d)],
+                yn: [st(n * d), st(n * d)],
+                wout: st(n * w),
+                d_yn: bwd(n * d),
+                d_inner: bwd(n * d),
+                d_xr: bwd(n * w),
+                d_outer: bwd(n * w),
+            }),
             head_skip: false,
             live: Default::default(),
             b_run: Cell::new(b),
@@ -2172,7 +2222,7 @@ impl Qwen {
         } else {
             1
         };
-        self.cfg.d_model as u64 / packing
+        self.cfg.residual_width() as u64 / packing
     }
 
     /// Whether the int8 linears are read by the weight-only kernels (fp32 activations) rather than as int8 products
@@ -2666,7 +2716,7 @@ impl Qwen {
             self.ops.embed(&mut steps, table, &self.tokens, n, out);
             return steps;
         }
-        let d = self.cfg.d_model;
+        let d = self.cfg.residual_width();
         let dw = self.table_row_words("tok.weight");
         let kernel = if self.half_tables { self.gpu.kernel_index("embed_tile#emb=bf16").expect("qwen: kernel embed_tile#emb=bf16 is not registered") } else { EMBED_TILE };
         self.vocab_tiles()
@@ -2725,7 +2775,7 @@ impl Qwen {
     /// plain f32 - see `linear_kernel`'s own note on why the head was
     /// deliberately left off `Ops`.
     fn head_steps(&self, out: &DeviceBuffer, tiles: &[(u32, u32)]) -> Vec<Step> {
-        let d = self.cfg.d_model;
+        let d = self.cfg.residual_width();
         let head = self.cfg.head_weight();
         let dw = self.table_row_words(head);
         let gemv = if self.coop { self.gpu.kernel_index("matmul_gemv") } else { None };
@@ -2845,7 +2895,7 @@ impl Qwen {
              (activations sized for n=1, no logits buffer) - use step/prefill/step_embed instead"
         );
         let n = b_use * t_use;
-        let d = self.cfg.d_model;
+        let d = self.cfg.residual_width();
         let mut s: Vec<Step> = Vec::new();
 
         // Token embedding, tiled over vocab so each `tok.weight` binding stays
@@ -2857,7 +2907,7 @@ impl Qwen {
             // freshly-gathered residual stream with the projected image tokens.
             s.extend(self.splice.fwd(&self.gpu, SPLICE, &self.res[0], 0, n));
             if let Some(inj) = self.injection.as_ref().filter(|inj| inj.boundary == 0) {
-                let d = self.cfg.d_model;
+                let d = self.cfg.residual_width();
                 s.push(self.gpu.step(inj.kernel, &[&inj.plan, &inj.src, &self.res[0]], &[inj.rows, d], inj.rows * d));
             }
         }
@@ -2866,7 +2916,7 @@ impl Qwen {
         for l in self.shard.start..self.shard.end {
             self.layer_fwd_steps(&mut tape.steps, l, b_use, t_use, false, Attend::Causal);
             if let Some(inj) = self.injection.as_ref().filter(|inj| inj.boundary == l + 1) {
-                let d = self.cfg.d_model;
+                let d = self.cfg.residual_width();
                 tape.steps.push(self.gpu.step(inj.kernel, &[&inj.plan, &inj.src, &self.res[l + 1]], &[inj.rows, d], inj.rows * d));
             }
             self.round_trip_boundary(&mut tape.steps, l + 1, n);
@@ -2922,7 +2972,15 @@ impl Qwen {
         let emulate = matches!(attend, Attend::Causal);
         // --- attention --- (projections stay here: they carry LoRA/bias;
         // norms/RoPE/attention-core come from the shared block builders)
-        s.push(self.rms_step(&self.res[l], self.w(&p("ln1.weight")), &lb.xn1, d, n));
+        // HiRes reads the sublayer's input out of the wider stream; the one-width decoder reads the stream itself.
+        let attn_in = match &self.hires {
+            Some(h) => {
+                self.hires_read_steps(s, l, 0, &self.res[l], n);
+                &h.u[0]
+            }
+            None => &self.res[l],
+        };
+        s.push(self.rms_step(attn_in, self.w(&p("ln1.weight")), &lb.xn1, d, n));
         // xn1 quantized once (`Ops::act`), shared by q/k/v; on an all-fp32
         // model `ops_act` is a no-op.
         let act1 = self.ops_act(s, &lb.xn1, n, d);
@@ -3020,9 +3078,21 @@ impl Qwen {
         let act_o = self.ops_act(s, &lb.ctx, n, hq);
         self.linear_fwd(s, emulate, &act_o, &p("attn.wo.weight"), &self.proj);
         self.lora_fwd(s, "wo", &lb.ctx, &p("attn.wo.weight"), &self.proj, n, hq, d, recompute);
-        s.push(self.gpu.step(ADD2, &[&self.res[l], &self.proj, &lb.xmid], &[n * d], n * d));
+        let mlp_in = match &self.hires {
+            Some(h) => {
+                let wd = c.residual_width();
+                self.hires_write_steps(s, l, 0, &self.proj, n);
+                s.push(self.gpu.step(ADD2, &[&self.res[l], &h.wout, &lb.xmid], &[n * wd], n * wd));
+                self.hires_read_steps(s, l, 1, &lb.xmid, n);
+                &h.u[1]
+            }
+            None => {
+                s.push(self.gpu.step(ADD2, &[&self.res[l], &self.proj, &lb.xmid], &[n * d], n * d));
+                &lb.xmid
+            }
+        };
         // --- SwiGLU MLP ---
-        s.push(self.rms_step(&lb.xmid, self.w(&p("ln2.weight")), &lb.xn2, d, n));
+        s.push(self.rms_step(mlp_in, self.w(&p("ln2.weight")), &lb.xn2, d, n));
         // xn2 quantized once, shared by gate/up.
         let act2 = self.ops_act(s, &lb.xn2, n, d);
         self.linear_fwd(s, emulate, &act2, &p("mlp.gate.weight"), &lb.gate_pre);
@@ -3030,13 +3100,24 @@ impl Qwen {
         self.linear_fwd(s, emulate, &act2, &p("mlp.up.weight"), &lb.up);
         self.lora_fwd(s, "up", &lb.xn2, &p("mlp.up.weight"), &lb.up, n, d, ff, recompute);
         s.push(block::swiglu_fwd(&self.gpu, &ids, &lb.gate_pre, &lb.up, &lb.h, n * ff));
-        if recompute {
+        // A recompute stops here, before the down projection, unless HiRes's write needs its output normed.
+        if recompute && self.hires.is_none() {
             return;
         }
         let act_h = self.ops_act(s, &lb.h, n, ff);
         self.linear_fwd(s, emulate, &act_h, &p("mlp.down.weight"), &self.mlp_out);
         self.lora_fwd(s, "down", &lb.h, &p("mlp.down.weight"), &self.mlp_out, n, ff, d, false);
-        s.push(self.gpu.step(ADD2, &[&lb.xmid, &self.mlp_out, &self.res[l + 1]], &[n * d], n * d));
+        match &self.hires {
+            Some(h) => {
+                let wd = c.residual_width();
+                self.hires_write_steps(s, l, 1, &self.mlp_out, n);
+                if recompute {
+                    return;
+                }
+                s.push(self.gpu.step(ADD2, &[&lb.xmid, &h.wout, &self.res[l + 1]], &[n * wd], n * wd));
+            }
+            None => s.push(self.gpu.step(ADD2, &[&lb.xmid, &self.mlp_out, &self.res[l + 1]], &[n * d], n * d)),
+        }
         // DeepStack: add level `l`'s merged vision features into the image rows
         // of this layer's output (level i -> layer i), for l < n_levels. A
         // prefill chunk's rows are not the sequence the image rows index.
@@ -3047,6 +3128,54 @@ impl Qwen {
                 }
             }
         }
+    }
+
+    /// HiRes sublayer `i`'s (0 attention, 1 MLP) parameter `leaf` of layer `l`.
+    fn hires_param(l: usize, i: usize, leaf: &str) -> String {
+        format!("blocks.{l}.{}.{leaf}", if i == 0 { "hires_attn" } else { "hires_mlp" })
+    }
+
+    /// `out = x W^T` for a HiRes read or write projection `wname` (`[nout, k]`, fp32 in the parameter store).
+    #[allow(clippy::too_many_arguments)]
+    fn hires_linear(&self, s: &mut Vec<Step>, x: &DeviceBuffer, wname: &str, out: &DeviceBuffer, m: u32, k: u32, nout: u32) {
+        let w = Weight::dense_f32(self.w(wname).clone(), nout, k);
+        self.ops.matmul(s, &w, &self.ops.act_f32(x, 0, m, k), out, 0);
+    }
+
+    /// HiRes read of sublayer `i` of layer `l`: `u = R (rmsnorm(x) g_read)` from the stream `x` `[n, outer]`
+    /// ([`model::hires::read`]).
+    fn hires_read_steps(&self, s: &mut Vec<Step>, l: usize, i: usize, x: &DeviceBuffer, n: u32) {
+        let h = self.hires.as_ref().expect("a HiRes build");
+        let (outer, inner) = (self.cfg.residual_width(), self.cfg.d_model);
+        s.push(self.rms_step(x, self.w(&Self::hires_param(l, i, "read_norm.weight")), &h.xr[i], outer, n));
+        self.hires_linear(s, &h.xr[i], &Self::hires_param(l, i, "read.weight"), &h.u[i], n, outer, inner);
+    }
+
+    /// HiRes write of sublayer `i` of layer `l`: `wout = W (rmsnorm(y) g_write)` from its output `y` `[n, inner]`
+    /// ([`model::hires::write`]); the caller adds `wout` to the stream.
+    fn hires_write_steps(&self, s: &mut Vec<Step>, l: usize, i: usize, y: &DeviceBuffer, n: u32) {
+        let h = self.hires.as_ref().expect("a HiRes build");
+        let (outer, inner) = (self.cfg.residual_width(), self.cfg.d_model);
+        s.push(self.rms_step(y, self.w(&Self::hires_param(l, i, "write_norm.weight")), &h.yn[i], inner, n));
+        self.hires_linear(s, &h.yn[i], &Self::hires_param(l, i, "write.weight"), &h.wout, n, inner, outer);
+    }
+
+    /// The backward of [`Self::hires_write_steps`] (recomputed before it): from the stream gradient `d_out`
+    /// `[n, outer]`, `W`'s and the write norm's gradients and the sublayer output's gradient into `dy` `[n, inner]`.
+    fn hires_write_bwd(&self, s: &mut Vec<Step>, l: usize, i: usize, y: &DeviceBuffer, d_out: &DeviceBuffer, dy: &DeviceBuffer, n: u32) {
+        let h = self.hires.as_ref().expect("a HiRes build");
+        let (outer, inner) = (self.cfg.residual_width(), self.cfg.d_model);
+        self.proj_bwd(s, "hires", d_out, &h.yn[i], &Self::hires_param(l, i, "write.weight"), &h.d_yn, n, inner, outer, 0);
+        self.rmsnorm_bwd(s, y, &Self::hires_param(l, i, "write_norm.weight"), &h.d_yn, dy, inner, n);
+    }
+
+    /// The backward of [`Self::hires_read_steps`]: from the sublayer input's gradient `du` `[n, inner]`, `R`'s and
+    /// the read norm's gradients and the stream's share into `dx` `[n, outer]` (overwritten).
+    fn hires_read_bwd(&self, s: &mut Vec<Step>, l: usize, i: usize, x: &DeviceBuffer, du: &DeviceBuffer, dx: &DeviceBuffer, n: u32) {
+        let h = self.hires.as_ref().expect("a HiRes build");
+        let (outer, inner) = (self.cfg.residual_width(), self.cfg.d_model);
+        self.proj_bwd(s, "hires", du, &h.xr[i], &Self::hires_param(l, i, "read.weight"), &h.d_xr, n, outer, inner, 0);
+        self.rmsnorm_bwd(s, x, &Self::hires_param(l, i, "read_norm.weight"), &h.d_xr, dx, outer, n);
     }
 
     /// The chunked LM head (head stage of a batched build).
@@ -3266,7 +3395,7 @@ impl Qwen {
                 }
                 None => &self.d_xn,
             };
-            self.rmsnorm_bwd(&mut s, &self.res[last], "norm.weight", d_hidden, &self.dres[last], d, n);
+            self.rmsnorm_bwd(&mut s, &self.res[last], "norm.weight", d_hidden, &self.dres[last], c.residual_width(), n);
             self.residual_grad_steps(&mut s, last, n);
         }
 
@@ -3288,16 +3417,40 @@ impl Qwen {
             let lb = &self.layers[l];
             let p = |name: &str| format!("blocks.{l}.{name}");
 
-            // ---- SwiGLU MLP backward (input grad = dres[l+1]) ----
-            self.proj_bwd(&mut s, "down", &self.dres[l + 1], &lb.h, &p("mlp.down.weight"), &self.d_h, n, ff, d, 0);
+            // ---- SwiGLU MLP backward (input grad = dres[l+1]; under HiRes, through the MLP's write first) ----
+            let d_mlp_out = match &self.hires {
+                Some(h) => {
+                    self.hires_write_bwd(&mut s, l, 1, &self.mlp_out, &self.dres[l + 1], &h.d_inner, n);
+                    &h.d_inner
+                }
+                None => &self.dres[l + 1],
+            };
+            self.proj_bwd(&mut s, "down", d_mlp_out, &lb.h, &p("mlp.down.weight"), &self.d_h, n, ff, d, 0);
             s.extend(block::swiglu_bwd(&self.gpu, &ids, &lb.gate_pre, &lb.up, &self.d_h, &self.d_gate_pre, &self.d_up, n * ff));
             self.proj_bwd(&mut s, "up", &self.d_up, &lb.xn2, &p("mlp.up.weight"), &self.d_xn, n, d, ff, 0);
             self.proj_bwd(&mut s, "gate", &self.d_gate_pre, &lb.xn2, &p("mlp.gate.weight"), &self.d_xn, n, d, ff, 1);
-            self.rmsnorm_bwd(&mut s, &lb.xmid, &p("ln2.weight"), &self.d_xn, &self.d_tmp, d, n);
-            s.push(self.gpu.step(ADD2, &[&self.dres[l + 1], &self.d_tmp, &self.dxmid], &[n * d], n * d));
+            match &self.hires {
+                Some(h) => {
+                    let wd = c.residual_width();
+                    self.rmsnorm_bwd(&mut s, &h.u[1], &p("ln2.weight"), &self.d_xn, &self.d_tmp, d, n);
+                    self.hires_read_bwd(&mut s, l, 1, &lb.xmid, &self.d_tmp, &h.d_outer, n);
+                    s.push(self.gpu.step(ADD2, &[&self.dres[l + 1], &h.d_outer, &self.dxmid], &[n * wd], n * wd));
+                }
+                None => {
+                    self.rmsnorm_bwd(&mut s, &lb.xmid, &p("ln2.weight"), &self.d_xn, &self.d_tmp, d, n);
+                    s.push(self.gpu.step(ADD2, &[&self.dres[l + 1], &self.d_tmp, &self.dxmid], &[n * d], n * d));
+                }
+            }
 
-            // ---- attention backward (input grad = dxmid) ----
-            self.proj_bwd(&mut s, "wo", &self.dxmid, &lb.ctx, &p("attn.wo.weight"), &self.d_ctx, n, hq, d, 0);
+            // ---- attention backward (input grad = dxmid; under HiRes, through the attention's write first) ----
+            let d_proj = match &self.hires {
+                Some(h) => {
+                    self.hires_write_bwd(&mut s, l, 0, &self.proj, &self.dxmid, &h.d_inner, n);
+                    &h.d_inner
+                }
+                None => &self.dxmid,
+            };
+            self.proj_bwd(&mut s, "wo", d_proj, &lb.ctx, &p("attn.wo.weight"), &self.d_ctx, n, hq, d, 0);
             // The roped q/k live in q/k (QK-norm) or q_pre/k_pre (Qwen2).
             let (q_buf, k_buf): (&DeviceBuffer, &DeviceBuffer) =
                 if self.cfg.qk_norm { (&lb.q, &lb.k) } else { (&lb.q_pre, &lb.k_pre) };
@@ -3348,9 +3501,19 @@ impl Qwen {
             self.proj_bwd(&mut s, "wv", &self.d_v, &lb.xn1, &p("attn.wv.weight"), &self.d_xn, n, d, hkv, 0);
             self.proj_bwd(&mut s, "wk", dk_buf, &lb.xn1, &p("attn.wk.weight"), &self.d_xn, n, d, hkv, 1);
             self.proj_bwd(&mut s, "wq", dq_buf, &lb.xn1, &p("attn.wq.weight"), &self.d_xn, n, d, hq, 1);
-            // ln1 backward -> d_tmp ; dres[l] = dxmid + d_tmp
-            self.rmsnorm_bwd(&mut s, &self.res[l], &p("ln1.weight"), &self.d_xn, &self.d_tmp, d, n);
-            s.push(self.gpu.step(ADD2, &[&self.dxmid, &self.d_tmp, &self.dres[l]], &[n * d], n * d));
+            // ln1 backward -> d_tmp ; dres[l] = dxmid + d_tmp (under HiRes, d_tmp through the attention's read first)
+            match &self.hires {
+                Some(h) => {
+                    let wd = c.residual_width();
+                    self.rmsnorm_bwd(&mut s, &h.u[0], &p("ln1.weight"), &self.d_xn, &self.d_tmp, d, n);
+                    self.hires_read_bwd(&mut s, l, 0, &self.res[l], &self.d_tmp, &h.d_outer, n);
+                    s.push(self.gpu.step(ADD2, &[&self.dxmid, &h.d_outer, &self.dres[l]], &[n * wd], n * wd));
+                }
+                None => {
+                    self.rmsnorm_bwd(&mut s, &self.res[l], &p("ln1.weight"), &self.d_xn, &self.d_tmp, d, n);
+                    s.push(self.gpu.step(ADD2, &[&self.dxmid, &self.d_tmp, &self.dres[l]], &[n * d], n * d));
+                }
+            }
             self.residual_grad_steps(&mut s, l, n);
         }
 
@@ -3368,7 +3531,7 @@ impl Qwen {
         // only the embed stage, which owns the embedding rows and dres[0].
         if let Some((dw, grad)) = self.table_grad("tok.weight").filter(|_| self.shard.embed && !self.input_rows) {
             let ids = self.tok_uniq.as_ref().expect("a training build's embed stage keeps the distinct ids");
-            self.ops.embedding_grad(&mut s, &model::ops::EmbeddingGrad { tokens: &self.tokens, uniq: ids, n_uniq: n, d_x: &self.dres[0], n_rows: n, width: d, dw: &dw, grad });
+            self.ops.embedding_grad(&mut s, &model::ops::EmbeddingGrad { tokens: &self.tokens, uniq: ids, n_uniq: n, d_x: &self.dres[0], n_rows: n, width: c.residual_width(), dw: &dw, grad });
         }
         Tape { steps: s, ends }
     }
@@ -3468,7 +3631,7 @@ impl Qwen {
         }
         match self.tables.get(name) {
             Some(packed) => {
-                let n = (self.cfg.vocab as usize * self.cfg.d_model as usize).div_ceil(2);
+                let n = (self.cfg.vocab as usize * self.cfg.residual_width() as usize).div_ceil(2);
                 let words: Vec<u32> = self.gpu.read(packed, n).into_iter().map(f32::to_bits).collect();
                 words.iter().flat_map(|w| [f32::from_bits(w << 16), f32::from_bits(w & 0xffff_0000)]).collect()
             }
@@ -3507,7 +3670,7 @@ impl Qwen {
 
     /// Residual-stream element count at a stage boundary (`b·t·d_model`).
     fn res_numel(&self) -> usize {
-        (self.b * self.t) as usize * self.cfg.d_model as usize
+        (self.b * self.t) as usize * self.cfg.residual_width() as usize
     }
     /// Does this stage hold parameter `name` (weight buffer present)?
     pub fn has_param(&self, name: &str) -> bool {
@@ -3563,7 +3726,7 @@ impl Qwen {
     /// concatenated in this order and [`Self::read_d_img_embeds`] returns
     /// their gradient the same way. The runs must not overlap.
     pub fn enable_mm_splices(&mut self, regions: &[(u32, u32)]) {
-        self.splice = model::vlm::SpliceRuns::new(&self.gpu, regions, self.cfg.d_model);
+        self.splice = model::vlm::SpliceRuns::new(&self.gpu, regions, self.cfg.residual_width());
         // A decode-only build (`from_reader_decode`/`from_tensors_decode`) never
         // runs `forward()`/`backward()` (both assert `!self.decode_only`) - only
         // the incremental KV-cache decode path, which reads the state just set
@@ -3607,7 +3770,7 @@ impl Qwen {
     /// forward ([`Self::enable_input_rows`] builds only).
     pub fn write_input_rows(&self, rows: &[f32]) {
         assert!(self.input_rows, "Qwen::write_input_rows: call enable_input_rows first");
-        let (t, run, d) = (self.t as usize, self.run_len() as usize, self.cfg.d_model as usize);
+        let (t, run, d) = (self.t as usize, self.run_len() as usize, self.cfg.residual_width() as usize);
         assert_eq!(rows.len(), self.b as usize * t * d, "Qwen::write_input_rows: one [d_model] row per position of the [b, t] batch");
         if self.whole_block() {
             self.gpu.write_f32(&self.res[0], rows);
@@ -3658,7 +3821,7 @@ impl Qwen {
     pub fn forward_hidden(&self) -> Vec<f32> {
         assert!(self.external_head.get(), "Qwen::forward_hidden: call enable_external_head first");
         assert!(!self.decode_only, "Qwen::forward_hidden: batched forward called on a decode-only-built model");
-        let d = self.cfg.d_model as usize;
+        let d = self.cfg.residual_width() as usize;
         if self.whole_block() {
             self.submit_forward();
             return self.gpu.read(&self.xn_final, (self.b * self.t) as usize * d);
@@ -3680,7 +3843,7 @@ impl Qwen {
     pub fn backward_hidden(&self, d_hidden: &[f32]) {
         assert!(self.external_head.get(), "Qwen::backward_hidden: call enable_external_head first");
         assert!(!self.decode_only, "Qwen::backward_hidden: batched backward called on a decode-only-built model");
-        assert_eq!(d_hidden.len(), (self.b * self.t) as usize * self.cfg.d_model as usize, "one gradient row per hidden row");
+        assert_eq!(d_hidden.len(), (self.b * self.t) as usize * self.cfg.residual_width() as usize, "one gradient row per hidden row");
         self.gpu.write_f32(&self.d_xn, d_hidden);
         self.assert_trainable_state("backward");
         self.prepare_projection();
@@ -3911,7 +4074,7 @@ impl Qwen {
     /// computed rows and run length ([`Self::batch_run`], [`Self::run_len`]): row `r` of sequence `s` at `s·run + r`.
     pub fn final_hidden(&self) -> Vec<f32> {
         assert!(!self.decode_only, "Qwen::final_hidden: a decode-only build keeps no batched hidden states");
-        self.gpu.read(&self.xn_final, (self.batch_run() * self.run_len()) as usize * self.cfg.d_model as usize)
+        self.gpu.read(&self.xn_final, (self.batch_run() * self.run_len()) as usize * self.cfg.residual_width() as usize)
     }
 
     /// Add `grad` (a buffer of at least `b·t` `d_model`-wide rows on this device, at the batch's run layout as
@@ -3920,6 +4083,9 @@ impl Qwen {
     /// back, so both models train as one. Rebuilds the recorded backward.
     pub fn enable_hidden_grad(&mut self, grad: &DeviceBuffer) {
         assert!(self.shard.head && !self.external_head.get(), "Qwen::enable_hidden_grad: only the head stage of a build with its own head has a hidden gradient to add to");
+        if let Err(e) = self.cfg.check_one_residual_width("a second model's hidden gradient") {
+            panic!("qwen3: {e}");
+        }
         self.hidden_grad = Some(grad.clone());
         self.run_tapes.get_mut().clear();
         if !self.decode_only && !self.bwd_steps.steps.is_empty() {
@@ -3943,6 +4109,7 @@ impl Qwen {
         if self.bwd_steps.steps.is_empty() || !self.shard.is_whole(self.cfg.n_layers as usize) || self.res_saved.is_some() {
             return Err("Qwen::enable_residual_grad: needs a whole-model training build with fp32 boundaries".into());
         }
+        self.cfg.check_one_residual_width("a second model's residual gradient")?;
         if layer > self.cfg.n_layers as usize || self.residual_grads.iter().any(|(l, _)| *l == layer) {
             return Err(format!("Qwen::enable_residual_grad: layer {layer} is past the {} layers or already has a gradient", self.cfg.n_layers));
         }
@@ -3956,7 +4123,7 @@ impl Qwen {
     /// Steps adding the gradient another model sent for the residual stream entering `layer` into `dres[layer]`, and
     /// clearing it for the next batch ([`Self::enable_residual_grad`]).
     fn residual_grad_steps(&self, s: &mut Vec<Step>, layer: usize, n: u32) {
-        let d = self.cfg.d_model;
+        let d = self.cfg.residual_width();
         for (_, grad) in self.residual_grads.iter().filter(|(l, _)| *l == layer) {
             let add = self.gpu.kernel_index("add_inplace").expect("checked by enable_residual_grad");
             s.push(self.gpu.step(add, &[&self.dres[layer], grad], &[n * d], n * d));
@@ -4127,7 +4294,7 @@ impl Qwen {
     /// ([`Self::decode_steps`]) indexes the concatenated rows directly.
     pub fn enable_deepstack_runs(&mut self, runs: &[(u32, u32)], n_levels: u32) {
         let n_rows: u32 = runs.iter().map(|&(_, n)| n).sum();
-        let d = self.cfg.d_model as u64;
+        let d = self.cfg.residual_width() as u64;
         self.deepstack_bufs = (0..n_levels).map(|_| runs.iter().map(|&(_, n)| self.gpu.storage(n as u64 * d)).collect()).collect();
         self.deepstack_runs = runs.to_vec();
         self.deepstack.set(Some((n_rows, n_levels)));
@@ -4145,7 +4312,7 @@ impl Qwen {
     /// smaller request's rows as a prefix, and the rows past them are never
     /// read (decode indexes only the request's own rows).
     pub fn write_deepstack(&self, level: usize, data: &[f32]) {
-        let d = self.cfg.d_model as usize;
+        let d = self.cfg.residual_width() as usize;
         let capacity: usize = self.deepstack_runs.iter().map(|&(_, n)| n as usize * d).sum();
         assert!(
             data.len().is_multiple_of(d) && data.len() <= capacity,
@@ -4257,7 +4424,7 @@ impl Qwen {
         let ignore = vec![IGNORE; t_use as usize];
         self.set_batch(tokens, &ignore);
         self.body_tape(1, t_use).submit(&self.gpu);
-        self.gpu.read(&self.res[layer], (t_use * self.cfg.d_model) as usize)
+        self.gpu.read(&self.res[layer], (t_use * self.cfg.residual_width()) as usize)
     }
 
     /// [`Self::encode_hidden`]/[`Self::encode_hiddens`]'s path for a
@@ -4278,7 +4445,7 @@ impl Qwen {
     /// as the batched path's contract.
     fn encode_hidden_via_steps(&self, tokens: &[u32], layers: &[usize]) -> Vec<Vec<f32>> {
         self.reset_cache();
-        let d = self.cfg.d_model as usize;
+        let d = self.cfg.residual_width() as usize;
         let mut out: Vec<Vec<f32>> = layers.iter().map(|_| Vec::with_capacity(tokens.len() * d)).collect();
         for &tok in tokens {
             let pos = self.dec_pos.get();
@@ -4371,7 +4538,7 @@ impl Qwen {
         tape.submit(&self.gpu);
         layers
             .iter()
-            .map(|&l| self.gpu.read(&self.res[l], (t_use * self.cfg.d_model) as usize))
+            .map(|&l| self.gpu.read(&self.res[l], (t_use * self.cfg.residual_width()) as usize))
             .collect()
     }
 
@@ -4387,7 +4554,7 @@ impl Qwen {
         assert!(t_use <= self.t && self.b == 1, "qwen encode stage sized too small");
         assert_eq!(self.shard.embed, incoming.is_none(), "qwen encode stage: the embed stage gathers tokens, every other stage takes the previous stage's stream");
         assert!(!self.decode_only && self.res_saved.is_none(), "qwen encode stage: needs a batched build with fp32 boundaries");
-        let rows = (t_use * self.cfg.d_model) as usize;
+        let rows = (t_use * self.cfg.residual_width()) as usize;
         match incoming {
             None => self.set_batch(tokens, &vec![IGNORE; t_use as usize]),
             Some(stream) => {
@@ -4404,7 +4571,7 @@ impl Qwen {
     /// The decode KV cache, allocated on first use by a training build.
     fn kv_cache(&self) -> &KvCache {
         // Every cached path (decode steps, chunked prefill) attends through this cache, at 1/sqrt(head_dim).
-        if let Err(e) = self.cfg.check_standard_attention("the cached decode") {
+        if let Err(e) = self.cfg.check_standard_attention("the cached decode").and(self.cfg.check_one_residual_width("the cached decode")) {
             panic!("qwen3: {e}");
         }
         self.kv.get_or_init(|| KvCache::new(&self.gpu, self.cfg.n_layers, self.t as u64 * self.cfg.kv_dim() as u64))
@@ -5133,9 +5300,9 @@ impl Qwen {
         }
         for (name, numel) in self.cfg.param_list() {
             if self.tables.contains_key(&name) {
-                report.push(&name, vec![self.cfg.vocab as u64, self.cfg.d_model as u64], tier_format(Dtype::BF16), numel as u64 * 2);
+                report.push(&name, vec![self.cfg.vocab as u64, self.cfg.residual_width() as u64], tier_format(Dtype::BF16), numel as u64 * 2);
             } else if let Some(table) = self.tables_i8.get(&name) {
-                report.push(&name, vec![self.cfg.vocab as u64, self.cfg.d_model as u64], tier_format(Dtype::I8), table.resident_bytes());
+                report.push(&name, vec![self.cfg.vocab as u64, self.cfg.residual_width() as u64], tier_format(Dtype::I8), table.resident_bytes());
             } else if !self.weights.contains_key(&name) && self.ps.weight.contains_key(&name) {
                 report.push(&name, vec![numel as u64], tier_format(Dtype::F32), numel as u64 * 4);
             }
@@ -5602,8 +5769,17 @@ impl model::Model for Qwen {
         let params: Vec<(String, usize)> = self.ps.trained_params().cloned().collect();
         let tied = self.cfg.tie_embeddings;
         let names = model::roles::DecoderNames { embedding: "tok.weight", head: (!tied).then_some("lm_head.weight"), tied };
-        let linears: Vec<model::roles::Matrix> = model::Model::linear_sites(self).into_iter().filter(|s| s.spec == model::adapter::TargetSpec::whole(s.spec.out, s.spec.inn)).map(|s| model::roles::Matrix::hidden(s.name, s.spec.out, s.spec.inn)).collect();
-        model::roles::decoder_roles(&params, &linears, &[], &names, self.cfg.d_model as usize)
+        let mut linears: Vec<model::roles::Matrix> = model::Model::linear_sites(self).into_iter().filter(|s| s.spec == model::adapter::TargetSpec::whole(s.spec.out, s.spec.inn)).map(|s| model::roles::Matrix::hidden(s.name, s.spec.out, s.spec.inn)).collect();
+        // HiRes's read `[inner, outer]` and write `[outer, inner]` projections are hidden matrices too.
+        if let Some(h) = self.cfg.hires_shape() {
+            for l in 0..self.cfg.n_layers as usize {
+                for i in 0..2 {
+                    linears.push(model::roles::Matrix::hidden(Self::hires_param(l, i, "read.weight"), h.inner, h.outer));
+                    linears.push(model::roles::Matrix::hidden(Self::hires_param(l, i, "write.weight"), h.outer, h.inner));
+                }
+            }
+        }
+        model::roles::decoder_roles(&params, &linears, &[], &names, self.cfg.residual_width() as usize)
     }
     fn frozen_adapter_param_names(&self) -> Vec<String> {
         model::adapter::device::frozen_adapter_params(&self.ps)

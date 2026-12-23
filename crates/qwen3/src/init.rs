@@ -3,8 +3,8 @@
 
 //! Qwen weight initialization, through the shared [`model::init_spec::InitSpec`] (deterministic for a fixed seed).
 //! The default spec is this family's historical recipe, value for value:
-//! - RMSNorm gains (`*.weight` ending in `norm`/`ln`): 1.0
-//! - residual projections (`attn.wo.weight`, `mlp.down.weight`): Normal(0, 0.02/sqrt(2*L))
+//! - RMSNorm gains (`*.weight` ending in `norm`/`ln`, HiRes read and write norms): 1.0
+//! - residual projections (`attn.wo.weight`, `mlp.down.weight`, a HiRes `write.weight`): Normal(0, 0.02/sqrt(2*L))
 //! - other linear weights, biases and the embedding: Normal(0, 0.02)
 //! - LoRA `A`: Normal(0, 0.02); LoRA `B`: 0 (adapter starts as a no-op).
 
@@ -24,11 +24,14 @@ fn is_norm_gain(name: &str) -> bool {
         || name.ends_with("ln2.weight")
         || name.ends_with("q_norm.weight")
         || name.ends_with("k_norm.weight")
+        || name.ends_with("read_norm.weight")
+        || name.ends_with("write_norm.weight")
 }
 
 /// True for a residual-output projection (GPT-2 scaled init).
 fn is_residual_proj(name: &str) -> bool {
-    name.ends_with("attn.wo.weight") || name.ends_with("mlp.down.weight")
+    // A HiRes write projection adds the sublayer's output to the (wider) stream.
+    name.ends_with("attn.wo.weight") || name.ends_with("mlp.down.weight") || name.ends_with("write.weight")
 }
 
 /// Every parameter of `cfg` with its initialization role, in the model's declared order, and the tied head.

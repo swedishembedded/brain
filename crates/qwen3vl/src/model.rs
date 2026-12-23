@@ -1178,6 +1178,7 @@ mod tests {
             lora: None,
             rope_scaling: None,
             attention_scale: Default::default(),
+            hires: Default::default(),
         };
 
         // Vision + merger weights.
@@ -1304,6 +1305,7 @@ mod tests {
             lora: None,
             rope_scaling: None,
             attention_scale: Default::default(),
+            hires: Default::default(),
         };
 
         let (c, pv, mlp) = (vcfg.hidden as usize, vcfg.patch_vec_dim() as usize, vcfg.intermediate as usize);
@@ -1463,6 +1465,7 @@ mod tests {
             lora: None,
             rope_scaling: None,
             attention_scale: Default::default(),
+            hires: Default::default(),
         };
 
         let (c, pv, mlp) = (vcfg.hidden as usize, vcfg.patch_vec_dim() as usize, vcfg.intermediate as usize);
@@ -1598,6 +1601,7 @@ mod tests {
             lora: None,
             rope_scaling: None,
             attention_scale: Default::default(),
+            hires: Default::default(),
         };
 
         let (c, pv, mlp) = (vcfg.hidden as usize, vcfg.patch_vec_dim() as usize, vcfg.intermediate as usize);
@@ -1696,6 +1700,7 @@ mod tests {
             lora: None,
             rope_scaling: None,
             attention_scale: Default::default(),
+            hires: Default::default(),
         };
 
         let (c, pv, mlp) = (vcfg.hidden as usize, vcfg.patch_vec_dim() as usize, vcfg.intermediate as usize);
@@ -1804,6 +1809,7 @@ mod tests {
                 lora: None,
                 rope_scaling: None,
                 attention_scale: Default::default(),
+                hires: Default::default(),
             },
             rand_map(Rng::new(vision_seed), &vspecs),
             rand_map(
@@ -1851,6 +1857,7 @@ mod tests {
                     lora: None,
                     rope_scaling: None,
                     attention_scale: Default::default(),
+                    hires: Default::default(),
                 },
                 decoder_seed,
             ),
@@ -1942,6 +1949,7 @@ mod tests {
             lora: None,
             rope_scaling: None,
             attention_scale: Default::default(),
+            hires: Default::default(),
         };
 
         let (c, pv, mlp) = (vcfg.hidden as usize, vcfg.patch_vec_dim() as usize, vcfg.intermediate as usize);
@@ -2109,6 +2117,7 @@ mod tests {
             lora: None,
             rope_scaling: None,
             attention_scale: Default::default(),
+            hires: Default::default(),
         };
 
         let (c, pv, mlp) = (vcfg.hidden as usize, vcfg.patch_vec_dim() as usize, vcfg.intermediate as usize);
@@ -2267,6 +2276,7 @@ mod tests {
             lora: Some(qwen3::LoraCfg::attn(2, 4.0)),
             rope_scaling: None,
             attention_scale: Default::default(),
+            hires: Default::default(),
         };
 
         let (c, pv, mlp) = (vcfg.hidden as usize, vcfg.patch_vec_dim() as usize, vcfg.intermediate as usize);

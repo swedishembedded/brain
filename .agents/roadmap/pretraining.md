@@ -247,10 +247,8 @@ gradient entry against f64 central differences through a whole sublayer); MoLT o
 `forced(passes)` loop forcing), spec-tested. Ouro takes `loop_arrangement: "mirror"` (`OuroConfig::loop_arrangement`;
 the training forward and backward, the cached decode and the paged engine all read the plan): `ouro` `it::decode` holds
 the cached decode to the full forward for both arrangements (and the mirrored function differs), `gradcheck`
-`it::ouro_fd::ouro_mirrored_core_accumulates_every_pass` checks the shared stack's gradient. Open: no family opts into
-HiRes yet (qwen3's forward, recompute, quantized boundaries, LoRA, decode and serving paths all assume one residual
-width: the opt-in is outer-width residual buffers, the read/write linears around each sublayer in the tape and the
-backward, and a refusal in serving until the engine has them); Ouro's cross-loop KV memory and loop forcing are
+`it::ouro_fd::ouro_mirrored_core_accumulates_every_pass` checks the shared stack's gradient. Open: qwen3's HiRes opt-in
+covers training only (below); Ouro's cross-loop KV memory and loop forcing are
 training-side (below); LLAL: the temporary intermediate LM head is PT-B14's `intermediate_head` term (shared head, interval,
 removal), so no second head was written here: LLAL on an MoE layer is qwen35moe opting into `Model::set_objectives`
 (capability `ObjectiveTerms`).
@@ -281,6 +279,24 @@ passes, and the key and value projections entry by entry on sharpened queries an
 remembered keys' gradient fails it, mutation-checked). Open: the paged engine and cached decode reading the remembered
 pages; the memory visits run the materialized attention (`S^2 t^2` scores), not the flash kernels; a `Pretrain`/
 `full_train` switch.
+
+PT-B19 qwen3 opts into HiRes (done 2026-12-23): `QwenConfig::hires` (outer width; inner = `d_model`; brain header
+`hires_outer_width`, written only when set; a `config.json` naming it is refused) widens the residual stream, the
+embedding, the final norm and the head (`residual_width`); every layer adds `blocks.L.hires_{attn,mlp}.{read_norm,read,
+write_norm,write}` (`model::hires::param_list`) to `param_list`, drawn by the init (norms one, the write a residual
+projection) and declared as hidden matrices in `param_roles`. The forward tape reads each sublayer's input through the
+read norm and projection and writes its output through the write norm and projection before the residual add; the
+backward recomputes them (the MLP's down projection and write norm too) and differentiates write, sublayer, read in turn
+(`hires_{read,write}_{steps,bwd}`, the decoder's own `rms_step`/`rmsnorm_bwd`/`proj_bwd`). A one-width build dispatches
+what it did. Refused by name (`QwenConfig::check_one_residual_width`): the paged engine (`check_tiers`), the cached
+decode, LoRA, quantized tiers and boundaries, pipeline stages, resident builds, a second model's hidden or residual
+gradient and objective terms, the `transformers`, GGUF and NPU exports. Tests: `gradcheck`
+`it::decoder_variants_fd::hires_streams_match_finite_differences` (every tensor directionally at a 1.25e-3 step: the
+write norm makes the loss sharply curved along `wo` as a whole, a 5e-3 step misses by 1.48 while each entry alone
+agrees to 1.1e-3; read/write norms and projections, `wo` and the final norm entry by entry), `qwen3` `it::hires`
+(header round trip, tensor shapes, init, roles, AdamW lowers the loss, refusals). Open: the serving paths, LoRA, the
+exports and `Pretrain`/`init_model` (whose from-scratch checkpoint is a `transformers` directory, which cannot carry
+HiRes) taking it.
 
 PT-B26 Nestor (done 2026-12-23, component): `model::nestor`: per query its own coarse group, the `keep_coarse`
 earlier groups whose mean key scores highest and inside each the `keep_fine` best fine blocks (hard routing, ties to
@@ -467,8 +483,7 @@ WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
 
 WP-07 architecture (B-016..B-020)
 - PT-B18 (rest, see Status) `initial_moments` through `Pretrain` and the served action.
-- PT-B19 (rest, see Status) qwen3 opting into HiRes with a gradcheck; Ouro's memory and forcing in the paged engine
-  and as run parameters; LLAL on qwen35moe through PT-B14's `intermediate_head`.
+- PT-B19 (rest, see Status) HiRes and Ouro's memory and forcing in the serving engines and as run parameters; LLAL on qwen35moe through PT-B14's `intermediate_head`.
 
 WP-09 distributed (B-025..B-035, CPU part)
 - PT-B23 the fit loop's resharded resume (the mechanism, the ring, the generator state, the equivalence and the

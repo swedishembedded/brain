@@ -124,6 +124,7 @@ pub fn hf_config(cfg: &QwenConfig, dtype: HfDtype) -> Result<Value, String> {
     if cfg.lora.is_some() {
         return Err("export: a LoRA training configuration is not a checkpoint; export the base, and the adapter on its own".to_string());
     }
+    cfg.check_one_residual_width("the transformers export")?;
     let (class, model_type) = hf_class(cfg)?;
     let mut v = json!({
         "architectures": [class],
@@ -537,6 +538,7 @@ fn tokenizer_kv(dir: &Path, rows: u32) -> Result<Vec<(String, GgufValue)>, Strin
 pub fn export_gguf(src: &dyn TensorSource, cfg: &QwenConfig, path: &Path, opts: &GgufExport, keep_going: &mut dyn FnMut() -> bool) -> Result<(), String> {
     // A GGUF reader attends at 1/sqrt(head_dim): the format has no key for muP's scale.
     cfg.check_standard_attention("the GGUF export")?;
+    cfg.check_one_residual_width("the GGUF export")?;
     let tokenizer = tokenizer_kv(opts.tokenizer_dir, cfg.vocab)?;
     write_gguf(src, cfg, path, opts.dtype, opts.name, tokenizer, keep_going)
 }

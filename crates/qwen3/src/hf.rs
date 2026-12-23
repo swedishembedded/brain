@@ -58,6 +58,9 @@ struct HfDecoderConfig {
     /// checkpoint trained with muP's `1/head_dim` scale; the standard `1/sqrt(head_dim)` is also accepted, any
     /// other value refused.
     attention_multiplier: Option<f64>,
+    /// brain's HiRes outer width: a brain-format checkpoint's field, which no `transformers` class reads; refused
+    /// rather than dropped.
+    hires_outer_width: Option<serde_json::Value>,
 }
 
 /// The sequence length a freshly imported checkpoint is built for. Not
@@ -138,6 +141,9 @@ fn from_hf(c: HfDecoderConfig, arch_id: &str) -> Result<QwenConfig, String> {
     if let Some(act) = c.hidden_act.as_deref().filter(|a| *a != "silu") {
         return Err(format!("config.json: hidden_act {act:?} is not implemented (SwiGLU uses silu)"));
     }
+    if c.hires_outer_width.is_some() {
+        return Err("config.json: `hires_outer_width` (HiRes residual streams) is implemented for brain-format checkpoints only; no transformers class reads it".into());
+    }
     if c.use_sliding_window == Some(true) {
         return Err("config.json: `use_sliding_window: true` (windowed attention) is not implemented by this decoder".into());
     }
@@ -161,6 +167,7 @@ fn from_hf(c: HfDecoderConfig, arch_id: &str) -> Result<QwenConfig, String> {
         lora: None,
         rope_scaling,
         attention_scale: Default::default(),
+        hires: Default::default(),
     }
     .with_defaults();
     let attention_scale = match c.attention_multiplier {

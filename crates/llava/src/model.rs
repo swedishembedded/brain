@@ -188,6 +188,7 @@ mod tests {
             lora: None,
             rope_scaling: None,
             attention_scale: Default::default(),
+            hires: Default::default(),
         };
         let dweights = qwen3::init_weights(&dcfg, 3);
 
