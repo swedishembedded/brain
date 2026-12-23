@@ -331,7 +331,8 @@ impl AuxHead {
         } else {
             let mut rng = data::rng::Lcg::new(seed);
             let scale = 1.0 / (cols as f64).sqrt();
-            (0..rows * cols).map(|_| f64::from(rng.signed()) * scale).collect()
+            // f32-representable from the start, as every update leaves them, so the saved state holds them exactly.
+            (0..rows * cols).map(|_| f64::from((f64::from(rng.signed()) * scale) as f32)).collect()
         };
         AuxHead { rows, cols, weight, grad: vec![0.0; rows * cols], pending: vec![0.0; rows * cols], m: vec![0.0; rows * cols], v: vec![0.0; rows * cols] }
     }
@@ -590,6 +591,45 @@ impl ObjectiveTerms {
                 TermReport { name: t.spec.term.name(), weight: t.spec.weight, loss, contribution: t.spec.weight * loss, tokens: t.step.1, active: Self::active(&t.spec, self.update), from: t.spec.from, until: t.spec.until }
             })
             .collect()
+    }
+
+    /// Every live head's weights and AdamW moments as `<term name>.head.{w,m,v}`, in f32 (the weights are
+    /// f32-representable: initialized so and updated through f32), for the exact-resume state.
+    pub fn state_tensors(&self) -> Vec<(String, Vec<f32>)> {
+        let mut out = Vec::new();
+        for t in &self.terms {
+            if let Some(h) = &t.head {
+                let name = format!("{}.head", t.spec.term.name());
+                out.push((format!("{name}.w"), h.weight.iter().map(|&x| x as f32).collect()));
+                out.push((format!("{name}.m"), h.m.clone()));
+                out.push((format!("{name}.v"), h.v.clone()));
+            }
+        }
+        out
+    }
+
+    /// Put back [`Self::state_tensors`] for a run continuing with update `update`: a head whose interval ended before
+    /// it is dropped, every other must be in `tensors` with its shape, and nothing else may be.
+    pub fn restore_state(&mut self, update: u32, tensors: &[(String, Vec<f32>)]) -> Result<(), String> {
+        let mut used = 0;
+        for t in &mut self.terms {
+            if t.spec.until.is_some_and(|u| update >= u) {
+                t.head = None;
+                continue;
+            }
+            let Some(h) = t.head.as_mut() else { continue };
+            let name = format!("{}.head", t.spec.term.name());
+            let get = |part: &str| tensors.iter().find(|(n, _)| *n == format!("{name}.{part}")).map(|(_, v)| v).filter(|v| v.len() == h.rows * h.cols).ok_or_else(|| format!("the saved state has no {name}.{part} of {} values", h.rows * h.cols));
+            let (w, m, v) = (get("w")?, get("m")?, get("v")?);
+            h.weight = w.iter().map(|&x| f64::from(x)).collect();
+            h.m.clone_from(m);
+            h.v.clone_from(v);
+            used += 3;
+        }
+        if used != tensors.len() {
+            return Err(format!("the saved state holds {} auxiliary head tensors, this run's live heads {used}", tensors.len()));
+        }
+        Ok(())
     }
 
     /// The live auxiliary heads by name (`<term name>.head`) and shape `(rows, cols)`: what a gradient check perturbs.

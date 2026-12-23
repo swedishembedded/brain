@@ -723,3 +723,30 @@ fn an_emulated_gemm_run_reports_its_numerics_in_the_outcome() {
     let e = tune("ouro", Some("gemm=fwd:e4m3"), "ouro").unwrap_err().to_string();
     assert!(e.contains("ouro") && e.contains("'gemm'"), "{e}");
 }
+
+/// A pretraining run with auxiliary heads (PT-B14) stopped and continued from its saved state ends exactly where the
+/// uninterrupted run ends: the heads' weights and moments are part of the state, a head whose interval ends inside
+/// the run is dropped on both, and the term reports of the last step agree.
+#[brain_testutil::test]
+fn a_resumed_run_with_auxiliary_heads_ends_where_the_straight_run_ends() {
+    let dir = TempDir::new("objective-resume");
+    write_corpus(&dir.join("corpus.jsonl"), 200, 0);
+    write_corpus(&dir.join("held.jsonl"), 20, 300);
+    let made = init("qwen3", &dir.join("corpus.jsonl"), &dir.join("base"), 7).unwrap();
+    let spec = brain::ObjectiveSpec::parse(r#"[{"term": {"multi_token": {"offset": 2}}, "weight": 0.3}, {"term": {"intermediate_head": {"layer": 1}}, "weight": 0.2, "until": 3}]"#).unwrap();
+    let run = |out: &str| pretrain(&made.checkpoint, &dir, out, 6).objectives(spec.clone());
+    let straight = run("straight").run().unwrap();
+    let state = dir.join("pretrain.state");
+    let cancel = brain::CancelToken::armed();
+    let first = run("resumed").resume_state(&state).checkpoint_every(2).run_with(&cancel, |p| {
+        if p.step == 4 {
+            cancel.cancel();
+        }
+    });
+    assert_eq!(first.unwrap().status, FineTuneStatus::Cancelled);
+    let resumed = run("resumed").resume_state(&state).checkpoint_every(2).run().unwrap();
+    assert_eq!((resumed.status, resumed.resumed_at), (FineTuneStatus::Completed, Some(4)));
+    assert_eq!(resumed.weights_digest, straight.weights_digest, "the resumed run trains the same weights");
+    assert_eq!(resumed.terms, straight.terms, "and its heads, so the last step's terms agree");
+    assert!(resumed.terms.iter().any(|t| t.name == "intermediate_head@1" && !t.active));
+}

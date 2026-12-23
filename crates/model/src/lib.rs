@@ -643,6 +643,22 @@ pub trait Model {
         Err("this model steps no auxiliary objective heads outside its own optimizer step".into())
     }
 
+    /// The auxiliary objective heads' weights and AdamW moments by name ([`objectives::ObjectiveTerms::state_tensors`]),
+    /// saved with the exact-resume state; empty without heads.
+    fn objective_state(&self) -> Vec<(String, Vec<f32>)> {
+        Vec::new()
+    }
+
+    /// Put back what [`Model::objective_state`] saved, for a run continuing with update `update`. The default takes
+    /// nothing and refuses a state that holds heads.
+    fn restore_objective_state(&self, _update: u32, tensors: &[(String, Vec<f32>)]) -> Result<(), String> {
+        if tensors.is_empty() {
+            Ok(())
+        } else {
+            Err("the saved state holds auxiliary objective heads, and this model runs no objective terms".into())
+        }
+    }
+
     /// Keep what `policy` names of the forward for the backward ([`saved::SavedPolicy`]): every layer's intermediates,
     /// or the residual between layers with each layer replayed before its backward. Called before the first forward
     /// (the fit loop applies the run's `activations=` precision). The default keeps everything and refuses any other

@@ -72,8 +72,10 @@ gainless RMS norm, MSE/cosine alignment). Terms are weighted, active over `[from
 begin_update`), each reporting unweighted loss, weight, contribution, valid tokens and interval (`StepReport::terms`,
 `FineTuneProgress::terms`, `PretrainOutcome::terms`, the served frames and report). Multi-token, intermediate-head
 and alignment terms own `[d, d]` (or `[d_t, d_s]`) heads, identity-initialised, stepped with the run's AdamW after
-the model's (clipped on their own norm), dropped at `until`, never checkpointed; a resume of a run with heads is
-refused. A trainer opts in through `Model::{objective_support, set_objectives, objective_reports}` (capability
+the model's (clipped on their own norm), dropped at `until`, never checkpointed; their weights and moments are part of
+the exact-resume state (`Model::{objective_state, restore_objective_state}`, tensors `aux:<head>.{w,m,v}`; heads are
+f32-representable from initialization so the state holds them exactly), and a resumed run ends where the straight one
+does (`sdk/tests/it/from_scratch.rs::a_resumed_run_with_auxiliary_heads_ends_where_the_straight_run_ends`). A trainer opts in through `Model::{objective_support, set_objectives, objective_reports}` (capability
 `ObjectiveTerms`; a family without is refused by name before training): qwen3 reads its final hidden states, LM head
 and residual stream and adds the terms' gradients through `enable_hidden_grad`/`enable_residual_grad` and its head's
 gradient after the backward; a distill/hidden_align teacher is a forward-only qwen3 on the same device.
@@ -84,8 +86,12 @@ distillation form, plus the tiny-qwen3 directional check through the seams at th
 `model::objectives`/`hostmath::objective` unit tests (spec refusals, intervals, each term's gradient by FD),
 `sdk/tests/it/from_scratch.rs::pretraining_trains_auxiliary_objective_terms_and_reports_each` (qwen3 trains every
 term and reports it, ouro refused through the capability). Open: the terms run on the host over logits formed there
-(`rows x vocab x d` per logit term per step): a device path for real vocabularies; heads in the resume state; ouro
-and other families opting in; a cached top-K teacher instead of a live teacher forward.
+(`rows x vocab x d` per logit term per step): a device path for real vocabularies; a cached top-K teacher instead of
+a live teacher forward; other families opting in. Ouro does not opt in, for a reason that needs an owner decision: its
+loss is an exit-weighted mixture over looped passes, each with its own application of the head, so a head term needs a
+definition (per pass, or exit-weighted with its gradient also reaching the exit gates) and a residual term a choice of
+pass; ouro also has no per-token log-probabilities (`TokenObjectives`). It refuses through `Capability::ObjectiveTerms`
+until that is decided.
 
 PT-B15 per-document loss and gradient utility (done 2026-12-22): `model::utility`: `document_losses` (segment sums of
 `batch_token_logprobs`), `GradientSketch` (Rademacher `+-1/sqrt(k)` entries hashed from seed, parameter name,

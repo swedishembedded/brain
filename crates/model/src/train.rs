@@ -2351,6 +2351,10 @@ fn save_train_state<M: Model>(model: &M, path: &Path, step: u32, applied: u32, r
             tensors.push((format!("best:{name}"), vec![w.len() as u64], w.clone()));
         }
     }
+    // The auxiliary objective heads, which live outside the model's parameters ([`Model::objective_state`]).
+    for (name, values) in model.objective_state() {
+        tensors.push((format!("aux:{name}"), vec![values.len() as u64], values));
+    }
     let header = serde_json::json!({
         "format": TRAIN_STATE_FORMAT,
         "step": step,
@@ -2484,6 +2488,8 @@ fn load_train_state<M: Model>(model: &M, path: &Path, opts: &FitOpts, identity: 
     if let Some(host) = host {
         host.restore(&host_optimizer_path(path), applied)?;
     }
+    let aux: Vec<(String, Vec<f32>)> = st.tensors.iter().filter_map(|(k, v)| k.strip_prefix("aux:").map(|name| (name.to_string(), v.clone()))).collect();
+    model.restore_objective_state(applied + 1, &aux).map_err(invalid)?;
     if let Some((zero, coll)) = zero {
         zero.restore(coll, &off_device_dir(path), applied)?;
     } else if let Some(off) = model.off_device_state() {
@@ -2835,10 +2841,6 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         let sharded = zero.as_mut().zip(grad_sync.as_ref().map(|sync| sync.collective));
         let saved = load_train_state(&model, state, opts, &identity, sharded, host.as_mut())?;
         let step = saved.step;
-        // An auxiliary term's head lives outside the model and its saved state: resuming would restart it.
-        if step > 0 && opts.objectives.has_heads() {
-            return Err(std::io::Error::other(format!("{}: a run with auxiliary objective heads (multi_token, intermediate_head, hidden_align) cannot resume yet: their weights are not part of the saved state", state.display())));
-        }
         eprintln!("resuming at step {step} from {}", state.display());
         // The objective's stream position comes back before `begin`, which positions the loop's own shuffle.
         match (saved.cursor.as_ref(), obj.cursor().is_some()) {

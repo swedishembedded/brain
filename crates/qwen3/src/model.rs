@@ -5704,6 +5704,16 @@ impl model::Model for Qwen {
     fn objective_reports(&self) -> Vec<model::objectives::TermReport> {
         self.objective_reports_of()
     }
+    fn objective_state(&self) -> Vec<(String, Vec<f32>)> {
+        self.with_objective_terms(|t| t.state_tensors()).unwrap_or_default()
+    }
+    fn restore_objective_state(&self, update: u32, tensors: &[(String, Vec<f32>)]) -> Result<(), String> {
+        match self.with_objective_terms(|t| t.restore_state(update, tensors)) {
+            Some(restored) => restored,
+            None if tensors.is_empty() => Ok(()),
+            None => Err("the saved state holds auxiliary objective heads, and this run trains no objective terms".into()),
+        }
+    }
     fn poll_wait(&self) {
         Qwen::poll_wait(self)
     }

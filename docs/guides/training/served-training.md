@@ -204,7 +204,7 @@ whole run). The terms:
 
 A valid position is a supervised one (for `multi_token`, one whose token `k` ahead is in the row). Each term
 averages over its valid positions. The auxiliary heads train with the run's optimizer settings (their gradient
-clipped on its own norm), are dropped when their term's interval ends and are never written to the checkpoint, so a run with one cannot resume yet (refused).
+clipped on its own norm), are dropped when their term's interval ends and are never written to the checkpoint; their weights and moments are part of the resume state, so a resumed run continues exactly.
 `distill` and `hidden_align` read `teacher`, a `<vendor>/<repo>` of the base's architecture (with the base's
 vocabulary for `distill`), required exactly when such a term is given. A term the architecture's trainer cannot run
 (today the qwen3 family runs them all), a weight that is not positive, an empty interval or a layer, offset,
