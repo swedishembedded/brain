@@ -749,6 +749,8 @@ pub struct Qwen35 {
     /// `zero_grads(); forward(); backward();` sequencing every caller
     /// (`gradcheck`, a real training loop) already uses.
     train_acts: RefCell<Option<TrainActs>>,
+    /// Every training forward's routing while [`model::moe_diagnostics::MoeProbe::record_routing`] is on.
+    routing: RefCell<Option<Vec<model::moe_diagnostics::RoutedBatch>>>,
     /// CE-gradient uniform (`[n, vocab, IGNORE, count]`), written once per
     /// `backward()` call (`count` is only known after `set_batch`).
     /// Per-token objectives (weighted loss, logit scale) when opted into.
@@ -1587,6 +1589,7 @@ impl Qwen35 {
             ce_buf,
             head_ce,
             train_acts: RefCell::new(None),
+            routing: RefCell::new(None),
             objectives: Default::default(),
             dec_pos: Cell::new(0),
             dec_cap: t,
@@ -2734,6 +2737,10 @@ impl Qwen35 {
             let acts = self.layer_forward(l, n, &self.res[l], &self.res[l + 1]);
             if let Some(acts) = &acts {
                 tap(l, acts);
+                if let Some(rec) = self.routing.borrow_mut().as_mut() {
+                    let words = (n * self.cfg.n_experts) as usize;
+                    rec.push(model::moe_diagnostics::RoutedBatch { layer: l, experts: self.cfg.n_experts as usize, logits: g.read(&acts.moe.router_logits, words), gate: g.read(&acts.moe.gate, words) });
+                }
             }
             if let Some(over) = self.residual_override.as_ref().filter(|o| o.boundary == l + 1) {
                 g.submit(&[], &[over.replace_step(g, &self.res[l + 1])]);
@@ -4295,6 +4302,29 @@ impl model::OffDeviceState for Qwen35 {
     }
 }
 
+/// Every routed expert's three linears, no capacity limit (nothing is dropped), each layer of this stage.
+impl model::moe_diagnostics::MoeProbe for Qwen35 {
+    fn record_routing(&self, on: bool) {
+        *self.routing.borrow_mut() = on.then(Vec::new);
+    }
+
+    fn take_routing(&self) -> Vec<model::moe_diagnostics::RoutedBatch> {
+        self.routing.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    fn expert_tensors(&self, layer: usize, expert: usize) -> Vec<String> {
+        ["gate", "up", "down"].iter().map(|leaf| format!("blocks.{layer}.mlp.experts.{expert}.{leaf}.weight")).collect()
+    }
+
+    fn moe_layers(&self) -> Vec<(usize, usize)> {
+        (self.shard.start..self.shard.end).map(|l| (l, self.cfg.n_experts as usize)).collect()
+    }
+
+    fn expert_capacity(&self) -> Option<usize> {
+        None
+    }
+}
+
 impl model::Model for Qwen35 {
     fn optimizer_state(&mut self) -> Option<model::OptimizerState<'_>> {
         Some(model::OptimizerState { gpu: &self.gpu, store: &mut self.ps, optim: &self.opt })
@@ -4364,6 +4394,11 @@ impl model::Model for Qwen35 {
             None
         }
     }
+    /// A whole training build on the device: a layer-streamed one routes inside its window and is not observed.
+    fn moe_probe(&self) -> Option<&dyn model::moe_diagnostics::MoeProbe> {
+        (self.is_train && self.streamed.is_none()).then_some(self as &dyn model::moe_diagnostics::MoeProbe)
+    }
+
     fn edit_seams(&self) -> Option<&dyn model::editing::EditSeams> {
         Some(self)
     }

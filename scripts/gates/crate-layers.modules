@@ -149,6 +149,7 @@ brain-model	job	4
 brain-model	jobfault	4
 brain-model	logprobs	4
 brain-model	lora	4
+brain-model	moe_diagnostics	4
 brain-model	objective	4
 brain-model	readout	4
 brain-model	resident_ft	4

@@ -55,6 +55,8 @@ pub enum Capability {
     /// A frozen copy of the policy a run started from, to measure a reference under while the weights the run trains
     /// move: an adapter provides it by switching itself off, a run that trains the base's own weights has none.
     FrozenReference,
+    /// A trainer whose MoE routing and expert gradients can be observed ([`crate::moe_diagnostics::MoeProbe`]).
+    MoeDiagnostics,
 }
 
 impl Capability {
@@ -70,6 +72,7 @@ impl Capability {
             Capability::SparseTargets => "extra targets per position in its LM-head loss",
             Capability::FrozenReference => "a frozen reference policy beside weights trained in full",
             Capability::ObjectiveTerms => "auxiliary objective terms (z-loss, label smoothing, multi-token, intermediate heads, distillation, hidden-state alignment)",
+            Capability::MoeDiagnostics => "MoE routing diagnostics",
         }
     }
 }

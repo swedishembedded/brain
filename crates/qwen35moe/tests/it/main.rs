@@ -25,6 +25,7 @@ mod lora_real_weight_smoke;
 mod mixer_pins;
 mod model_i8_smoke;
 mod model_smoke;
+mod moe_diagnostics;
 mod optimizer_state;
 mod prefill_round_census;
 mod real_decode_parity;

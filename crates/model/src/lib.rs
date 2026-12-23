@@ -105,6 +105,7 @@ pub mod lut4;
 pub mod gated_residual;
 pub mod glu;
 pub mod moe;
+pub mod moe_diagnostics;
 pub mod moe_i8;
 pub mod moe_kq;
 pub mod objective;
@@ -434,6 +435,12 @@ pub trait Model {
     /// computed through ([`editing::EditSeams`]). `None` (the default) means
     /// the model offers none, and an edit refuses it by name.
     fn edit_seams(&self) -> Option<&dyn editing::EditSeams> {
+        None
+    }
+
+    /// The MoE routing and expert gradients a training run can observe ([`moe_diagnostics`]). `None` (the default)
+    /// for a model without experts or without the probe; [`moe_diagnostics::MoeDiagnostics`] refuses it by name.
+    fn moe_probe(&self) -> Option<&dyn moe_diagnostics::MoeProbe> {
         None
     }
 

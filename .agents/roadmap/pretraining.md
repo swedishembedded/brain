@@ -160,6 +160,16 @@ neither `init` nor an imported tokenizer yet; muP's attention scale `1/d` is not
 qwen35moe serving engine has no whole-sequence scoring pass (`score_continuation`): `sdk` `it::from_scratch_chat`
 scores it prefix by prefix (`PagedDecoder::hidden_at`).
 
+PT-B20 MoE diagnostics (done 2026-12-23): `model::moe_diagnostics` (`MoeProbe` through `Model::moe_probe`,
+`MoeDiagnostics<O>` wrapping any objective): per MoE layer router entropy (softmax of the recorded logits, f64), expert
+load from the gate the routing kernel wrote, inactive experts, per-expert gradient norm after the step's micro-steps,
+dropped tokens against the probe's capacity (qwen35moe has none: 0 by construction); scalars through
+`Objective::metrics` (`moe_router_entropy`, `moe_inactive_experts`, `moe_dropped_tokens`, `moe_load_max_share`,
+`moe_expert_grad_norm_{min,max}`), the whole step through `MoeDiagnostics::last`. qwen35moe records while asked (a
+host read of two `[tokens, experts]` buffers per layer per forward; a layer-streamed build offers no probe). Test:
+`qwen35moe` `it::moe_diagnostics` (a zero router: entropy `ln E`, the first `top_k` experts loaded, the rest
+inactive with an exactly zero gradient; a random router: entropy inside `(0, ln E)`, gradient zero iff unloaded).
+
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
 
@@ -257,8 +267,6 @@ WP-07 architecture (B-016..B-020)
 - PT-B19 Hierarchical residual streams (HiRes) as a shared component; looped prelude/core/coda options
   on `model::looped` with cross-loop KV memory (MoLT); temporary intermediate LM head for MoE (LLAL);
   each with forward/backward goldens and gradcheck.
-- PT-B20 MoE diagnostics: router entropy, expert load, per-expert gradient norm, inactive-expert detection
-  through `Objective::metrics`.
 
 WP-09 distributed (B-025..B-035, CPU part)
 - PT-B23 Checkpoint resharding between world sizes
