@@ -900,3 +900,46 @@ fn a_pretraining_run_measures_document_utility_periodically_without_changing_wha
     assert!(first.documents.iter().zip(&last.documents).any(|(a, b)| a.nll != b.nll), "the later measurement reads the trained weights");
     assert!(run("bad").utility_probe(dir.join("candidates.jsonl"), dir.join("target.jsonl"), 0, 64).run().is_err());
 }
+
+/// A pretraining run whose model tensors a host optimizer updates (an element-wise rule, and a matrix rule with
+/// parameter groups) stopped at a periodic save and continued ends bit-identical to the uninterrupted run, with the
+/// heads of auxiliary objective terms too: the save commits the host optimizer's own state, which a resume restores.
+#[brain_testutil::test]
+fn a_resumed_run_with_a_host_optimizer_ends_where_the_straight_run_ends() {
+    let dir = TempDir::new("host-optimizer-resume");
+    write_corpus(&dir.join("corpus.jsonl"), 200, 0);
+    write_corpus(&dir.join("held.jsonl"), 20, 300);
+    let made = init("qwen3", &dir.join("corpus.jsonl"), &dir.join("base"), 7).unwrap();
+    let groups = serde_json::json!([
+        {"role": "embedding", "rule": "adamw", "lr_scale": 0.25},
+        {"role": "head", "rule": "adamw", "lr_scale": 0.25},
+        {"role": "vector", "rule": "adamw", "lr_scale": 0.25, "weight_decay": 0.0}
+    ]);
+    let heads = brain::ObjectiveSpec::parse(r#"[{"term": {"multi_token": {"offset": 2}}, "weight": 0.3}]"#).unwrap();
+    let rules = [("lion", serde_json::json!({"rule": "lion"})), ("muon", serde_json::json!({"rule": "muon", "weight_decay": 0.01, "groups": groups}))];
+    for (name, rule) in rules {
+        for terms in [None, Some(&heads)] {
+            let tag = format!("{name}-{}", if terms.is_some() { "heads" } else { "plain" });
+            let run = |out: &str| {
+                let run = pretrain(&made.checkpoint, &dir, out, 6).optimizer(brain::OptimizerSpec::from_json(&rule).unwrap());
+                match terms {
+                    Some(spec) => run.objectives(spec.clone()),
+                    None => run,
+                }
+            };
+            let straight = run(&format!("straight-{tag}")).run().unwrap_or_else(|e| panic!("{tag}: {e}"));
+            let state = dir.join(format!("{tag}.state"));
+            let cancel = brain::CancelToken::armed();
+            let first = run(&format!("resumed-{tag}")).resume_state(&state).checkpoint_every(2).run_with(&cancel, |p| {
+                if p.step == 4 {
+                    cancel.cancel();
+                }
+            });
+            assert_eq!(first.unwrap_or_else(|e| panic!("{tag}: {e}")).status, FineTuneStatus::Cancelled, "{tag}");
+            let resumed = run(&format!("resumed-{tag}")).resume_state(&state).checkpoint_every(2).run().unwrap_or_else(|e| panic!("{tag}: {e}"));
+            assert_eq!((resumed.status, resumed.resumed_at), (FineTuneStatus::Completed, Some(4)), "{tag}");
+            assert_eq!(resumed.weights_digest, straight.weights_digest, "{tag}: the resumed run trains the same weights");
+            assert_eq!(resumed.terms, straight.terms, "{tag}: and the same heads");
+        }
+    }
+}

@@ -2381,6 +2381,12 @@ fn off_device_dir(path: &Path) -> std::path::PathBuf {
 /// this one. A run selecting on held-out loss saves its selection with it:
 /// the watch, the curve and the best parameters so far.
 #[allow(clippy::too_many_arguments)] // the run's position, as `load_train_state` reads it back
+/// The trained tensors `model`'s own optimizer does not hold on the device (`device` are those it does): what a run
+/// whose host optimizer updates every trained tensor saves the values of beside the device-held ones.
+fn host_only_params<M: Model>(model: &M, device: &[String]) -> Vec<String> {
+    model.param_names().into_iter().filter(|n| !device.contains(n)).collect()
+}
+
 fn save_train_state<M: Model>(model: &M, path: &Path, step: u32, applied: u32, rng: &Rng, opts: &FitOpts, identity: &serde_json::Value, selection: Option<&Selection>, cursor: Option<serde_json::Value>, zero: Option<&crate::zero::ZeroOptimizer>, host: Option<&mut crate::optimizer::HostOptimizer>, ledger: &crate::runctl::RunLedger) -> std::io::Result<()> {
     let names = model.optimized_params().ok_or_else(|| std::io::Error::other("exact resume: this model does not expose its optimizer state"))?;
     let mut tensors: Vec<(String, Vec<u64>, Vec<f32>)> = Vec::with_capacity(names.len() * 4);
@@ -2390,6 +2396,14 @@ fn save_train_state<M: Model>(model: &M, path: &Path, step: u32, applied: u32, r
         tensors.push((format!("w:{name}"), vec![w.len() as u64], w));
         tensors.push((format!("m:{name}"), vec![m.len() as u64], m));
         tensors.push((format!("v:{name}"), vec![v.len() as u64], v));
+    }
+    // A host optimizer updates tensors the model's own optimizer may hold off the device (an offloaded store that
+    // optimizer never steps): their values are saved here, their state in the host optimizer's own file.
+    if host.is_some() {
+        for name in host_only_params(model, &names) {
+            let w = model.read_weight(&name);
+            tensors.push((format!("w:{name}"), vec![w.len() as u64], w));
+        }
     }
     if let Some(held) = selection.and_then(|s| s.held.as_ref()) {
         for (name, w) in held {
@@ -2418,6 +2432,8 @@ fn save_train_state<M: Model>(model: &M, path: &Path, step: u32, applied: u32, r
     });
     // The off-device generation first: the resume file below names `applied`, so a crash between the two leaves
     // the previous resume file and a generation it does not use, never a file naming a state that is missing.
+    // A host optimizer's state is the run's optimizer state: the store's offload optimizer never stepped.
+    let host_owned = host.is_some();
     if let Some(host) = host {
         host.save(&host_optimizer_path(path), applied)?;
     }
@@ -2428,7 +2444,7 @@ fn save_train_state<M: Model>(model: &M, path: &Path, step: u32, applied: u32, r
         zero.prune(&dir, 2)?;
     } else if let Some(off) = model.off_device_state() {
         off.commit(&off_device_dir(path), applied)?;
-    } else if let Some(host) = model.optimizer_parts().filter(|p| !p.store.offload.is_empty()) {
+    } else if let Some(host) = model.optimizer_parts().filter(|p| !host_owned && !p.store.offload.is_empty()) {
         // The moments of an offloaded store live in its host optimizer: committed beside the resume file the same way.
         host.optim.host_commit(host.gpu, host.store, &optim::checkpoint::CheckpointDir::new(off_device_dir(path))?, applied)?;
     }
@@ -2519,9 +2535,17 @@ fn load_train_state<M: Model>(model: &M, path: &Path, opts: &FitOpts, identity: 
     };
     let rng = header.get("rng").and_then(|r| r.as_str()).and_then(|r| r.parse::<u64>().ok()).map(Rng::from_state).ok_or_else(|| invalid("no batch generator state".to_string()))?;
     let names = model.optimized_params().ok_or_else(|| std::io::Error::other("exact resume: this model does not expose its optimizer state"))?;
+    let host_only = if host.is_some() { host_only_params(model, &names) } else { Vec::new() };
     let saved = st.tensors.keys().filter(|k| k.starts_with("w:")).count();
-    if saved != names.len() {
-        return Err(invalid(format!("holds {saved} optimised parameters, this model has {}", names.len())));
+    if saved != names.len() + host_only.len() {
+        return Err(invalid(format!("holds {saved} optimised parameters, this model has {}", names.len() + host_only.len())));
+    }
+    for name in &host_only {
+        let w = st.tensors.get(&format!("w:{name}")).ok_or_else(|| invalid(format!("no w for {name}")))?;
+        if w.len() != model.read_weight(name).len() {
+            return Err(invalid(format!("{name} holds {} values, this model's has a different size", w.len())));
+        }
+        model.write_weight(name, w);
     }
     for name in &names {
         let get = |kind: &str| st.tensors.get(&format!("{kind}:{name}")).ok_or_else(|| invalid(format!("no {kind} for {name}")));
@@ -2532,6 +2556,7 @@ fn load_train_state<M: Model>(model: &M, path: &Path, opts: &FitOpts, identity: 
         model.write_weight(name, w);
         model.write_moments(name, m, v).map_err(std::io::Error::other)?;
     }
+    let host_owned = host.is_some();
     if let Some(host) = host {
         host.restore(&host_optimizer_path(path), applied)?;
     }
@@ -2546,7 +2571,7 @@ fn load_train_state<M: Model>(model: &M, path: &Path, opts: &FitOpts, identity: 
         return Err(invalid("a resharded resume reads a replicated or optimizer-sharded state; this run keeps its state off the device in a form a reshard does not read".to_string()));
     } else if let Some(off) = model.off_device_state() {
         off.restore(&off_device_dir(path), applied)?;
-    } else if let Some(host) = model.optimizer_parts().filter(|p| !p.store.offload.is_empty()) {
+    } else if let Some(host) = model.optimizer_parts().filter(|p| !host_owned && !p.store.offload.is_empty()) {
         let dir = off_device_dir(path);
         if !host.optim.host_restore_at(host.gpu, host.store, &optim::checkpoint::CheckpointDir::new(&dir)?, applied)? {
             return Err(invalid(format!("{}: no host optimizer state was committed at update {applied}", dir.display())));
