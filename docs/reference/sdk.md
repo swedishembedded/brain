@@ -539,6 +539,10 @@ estimated inner product of its gradient with the gradient of a target corpus, th
 the target loss and the measurement's cost (forwards, backwards, projected values, seconds). Any architecture with a
 full-parameter trainer runs it; no weight changes.
 
+A run under emulated low-precision GEMMs (`train_precision` `gemm=`, qwen3) reports each linear's numerics in
+`ChatFullFineTuneOutcome::emulated_gemm` (and the report's `emulated_gemm` lines), every low-precision line saying
+"emulated"; `PretrainOutcome::emulated_gemm` carries the same for a pretraining run's `train_precision`.
+
 ```rust,ignore
 let report = brain::DocumentUtility::from_pretrained("local/my-base")
     .corpus("candidates.jsonl")

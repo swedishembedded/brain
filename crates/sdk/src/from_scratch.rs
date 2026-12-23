@@ -587,7 +587,9 @@ pub struct PretrainOutcome {
     /// (`calculated`/`estimated`/`unknown`, an unknown figure `null`), with the comparison against 6ND.
     pub operations: serde_json::Value,
     /// The hardware and software the run ran on (backend, adapter, device capabilities, CPU, memory, OS, build).
-    pub hardware: serde_json::Value,
+    pub hardware: serde_json::Value,    /// Each linear's emulated low-precision GEMM numerics, every line saying "emulated"; `None` when every GEMM ran in
+    /// f32 (the run's `train_precision` names none).
+    pub emulated_gemm: Option<String>,
 }
 
 impl PretrainOutcome {
@@ -621,6 +623,7 @@ impl PretrainOutcome {
             "exit_entropy": self.exit_entropy,
             "objectives": self.objectives,
             "terms": self.terms,
+            "emulated_gemm": self.emulated_gemm.as_deref().map(|g| g.lines().collect::<Vec<_>>()),
             "corpus_revision": self.corpus_revision,
             "exposure": self.exposure.as_ref().map(|ledger| exposure_json(&ledger.totals)),
             "optimizer": self.optimizer,
@@ -1198,6 +1201,7 @@ impl Pretrain {
             step_work: trained.step_work,
             operations,
             hardware,
+            emulated_gemm: trained.report.emulated_gemm.clone(),
         })
     }
 }

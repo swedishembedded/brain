@@ -772,6 +772,7 @@ impl ChatFullFineTune {
             projection: precision.resident.and_then(|r| r.projection),
             policy_gradient: policy_gradient.zip(trained.policy_gradient).map(|(config, stats)| PolicyGradientOutcome { config, stats }),
             parallel: crate::data_parallel::ParallelReport::of(self.parallel.as_ref(), ran_on),
+            emulated_gemm: trained.report.emulated_gemm.clone(),
         };
         if trained.status != FineTuneStatus::Completed {
             return Ok(outcome);
@@ -1015,6 +1016,9 @@ pub struct ChatFullFineTuneOutcome {
     pub policy_gradient: Option<PolicyGradientOutcome>,
     /// How the run was spread over ranks, cards and servers, as it ran ([`crate::ParallelReport`]).
     pub parallel: crate::ParallelReport,
+    /// Each linear's emulated low-precision GEMM numerics (`train_precision` `gemm=`), every line saying "emulated";
+    /// `None` when every GEMM ran in f32.
+    pub emulated_gemm: Option<String>,
 }
 
 impl ChatFullFineTuneOutcome {
@@ -1045,6 +1049,9 @@ impl ChatFullFineTuneOutcome {
         });
         if let (Some(fields), Some(pg)) = (report.as_object_mut(), &self.policy_gradient) {
             fields.insert("policy_gradient".into(), pg.report_json());
+        }
+        if let (Some(fields), Some(gemm)) = (report.as_object_mut(), &self.emulated_gemm) {
+            fields.insert("emulated_gemm".into(), serde_json::json!(gemm.lines().collect::<Vec<_>>()));
         }
         report
     }

@@ -2118,6 +2118,9 @@ pub struct FitReport {
     /// What the run did in total: steps attempted, applied and skipped for non-finite values, tokens forwarded and
     /// supervised, seconds in the loop ([`crate::runctl::RunLedger`]).
     pub ledger: crate::runctl::RunLedger,
+    /// Each linear's emulated low-precision GEMM numerics the run trained with ([`crate::Model::emulated_gemm_report`],
+    /// every line says "emulated"); `None` when every GEMM ran in f32.
+    pub emulated_gemm: Option<String>,
 }
 
 /// The format tag of an exact-resume state file.
@@ -3399,7 +3402,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
     let kept_best = kept_best.then(|| selection.best_step.map(|step| KeptBest { step, eval_loss: selection.watch.best() })).flatten();
     // A run that took no step (resumed at its end) has no first step to take the estimate from: one probe.
     let initial = initial.unwrap_or_else(|| obj.loss_probe(&model, &mut rng.clone()));
-    let report = FitReport { initial_loss: initial, final_loss: last_train, steps_completed: completed, resumed_at, interrupted, evaluations: selection.evaluations, kept_best, stopped_early, applied_steps: applied, exposure: obj.exposure_ledger(), ledger };
+    let report = FitReport { emulated_gemm: model.emulated_gemm_report(), initial_loss: initial, final_loss: last_train, steps_completed: completed, resumed_at, interrupted, evaluations: selection.evaluations, kept_best, stopped_early, applied_steps: applied, exposure: obj.exposure_ledger(), ledger };
     Ok((report, model))
 }
 

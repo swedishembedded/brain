@@ -46,9 +46,12 @@ loop); the seeds are baked into the recorded steps, so a seeded recipe records i
 `Model::emulated_gemm_report` (each linear's numerics, "emulated"). Tests: `model/tests/it/lowprec.rs` (device
 passes equal the host emulation up to f32 summation order, staged operands bit-exact), `qwen3/tests/it/
 emulated_gemm.rs` (FP8 recipe keeps 100.0% and NVFP4+RHT16 99.4% of the f32 loss reduction in 40 steps on a tiny
-qwen3, both differ from f32, one seed one run, `gemm=off` bit-identical to the default build, refusals). Open:
-the SDK and served `train_precision` of `Pretrain` (PT-B01) carry `gemm` through once wired; the emulated report
-is not yet in the SDK outcome; the LM head and embedding are not emulated.
+qwen3, both differ from f32, one seed one run, `gemm=off` bit-identical to the default build, refusals). The
+numerics reach the outcome: `FitReport::emulated_gemm`, `ChatFullFineTuneOutcome::emulated_gemm` and its report's
+`emulated_gemm` lines (so the served `full_train` report), `PretrainOutcome::emulated_gemm` and the served `pretrain`
+report (`sdk/tests/it/from_scratch.rs::an_emulated_gemm_run_reports_its_numerics_in_the_outcome`). `Pretrain` reaches
+`gemm` through its `train_precision` (PT-B01) on the same path; no pretraining test runs `gemm` yet. Open: the LM
+head and embedding are not emulated.
 
 PT-B22 ReWY (done 2026-12-22): `model::gdn::gdn_chunk_bwd_with(GdnWyBackward::ReWy, ..)` takes the local WY backward
 through the triangular residual system `(I - attn0) R = Vb - Kbd S` of arXiv 2611.01940 (paper read 2026-12-22):

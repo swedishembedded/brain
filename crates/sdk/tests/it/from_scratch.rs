@@ -695,3 +695,31 @@ fn pretraining_trains_with_the_optimizer_and_schedule_it_names() {
         assert_eq!((&outcome.resolved["optimizer"]["spec"], &outcome.resolved["schedule"]["spec"]), (&spec.to_json(), outcome.schedule.as_ref().unwrap()), "resolved states the selected optimizer and schedule");
     }
 }
+
+/// A chat full fine-tune under emulated low-precision GEMMs (`train_precision` `gemm=`, PT-B21b) says so in its
+/// outcome and its report, line by line and "emulated" on every low-precision linear; the default run reports none;
+/// a family that runs only f32 GEMMs refuses `gemm` by name before anything trains.
+#[brain_testutil::test]
+fn an_emulated_gemm_run_reports_its_numerics_in_the_outcome() {
+    let dir = TempDir::new("emulated-gemm");
+    write_corpus(&dir.join("corpus.jsonl"), 200, 0);
+    write_tool_records(&dir.join("tools.jsonl"));
+    let qwen3 = init("qwen3", &dir.join("corpus.jsonl"), &dir.join("base-qwen3"), 7).unwrap();
+    let ouro = init("ouro", &dir.join("corpus.jsonl"), &dir.join("base-ouro"), 7).unwrap();
+    let tune = |arch: &str, precision: Option<&str>, out: &str| {
+        let made = if arch == "ouro" { &ouro } else { &qwen3 };
+        let run = ChatFullFineTune::from_pretrained(made.checkpoint.to_str().unwrap()).dataset(dir.join("tools.jsonl")).steps(1).seed(3).thinking(false).device(crate::chat_fixture::cpu()).out_dir(dir.join(out));
+        match precision {
+            Some(p) => run.train_precision(brain::TrainPrecision::parse(p).unwrap()).run(),
+            None => run.run(),
+        }
+    };
+    let emulated = tune("qwen3", Some("gemm=fwd:e4m3"), "fp8").unwrap();
+    let lines = emulated.emulated_gemm.clone().expect("the numerics are reported");
+    assert!(lines.contains("blocks.0.attn.wq.weight: fwd e4m3") && lines.contains("emulated") && lines.contains("lm_head and tok embedding: f32 GEMMs"), "{lines}");
+    let report = emulated.report();
+    assert!(report["emulated_gemm"].as_array().is_some_and(|l| l.iter().any(|x| x.as_str().is_some_and(|s| s.contains("emulated")))), "{report}");
+    assert!(tune("qwen3", None, "f32").unwrap().emulated_gemm.is_none());
+    let e = tune("ouro", Some("gemm=fwd:e4m3"), "ouro").unwrap_err().to_string();
+    assert!(e.contains("ouro") && e.contains("'gemm'"), "{e}");
+}
