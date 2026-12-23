@@ -255,17 +255,22 @@ fn std_of(v: &[f32]) -> f64 {
     (v.iter().map(|&x| (x as f64 - mean).powi(2)).sum::<f64>() / n).sqrt()
 }
 
-/// A declared initialization reaches the weights and the checkpoint's record: a truncated normal with muP width
-/// multipliers draws every tensor at the standard deviation the manifest states (within five standard errors of a
-/// sample std, `std / sqrt(2 n)` for a near-normal draw) and inside its bound, the seed fixes every byte, and an
-/// existing tokenizer is imported instead of learned (no corpus read, the same ids for the same special tokens).
+/// A declared initialization reaches the weights and the checkpoint's record: a truncated normal draws every tensor
+/// at the standard deviation the manifest states (within five standard errors of a sample std, `std / sqrt(2 n)` for a
+/// near-normal draw) and inside its bound, the seed fixes every byte, and an existing tokenizer is imported instead of
+/// learned (no corpus read, the same ids for the same special tokens). muP's width multipliers are recorded on qwen3,
+/// whose forward applies muP's 1/head_dim attention scale and whose configuration names it; ouro, whose forward does
+/// not, refuses muP by name.
 #[brain_testutil::test]
 fn an_initialization_spec_and_an_imported_tokenizer_reach_the_checkpoint() {
     let dir = TempDir::new("from-scratch-init-spec");
     write_corpus(&dir.join("corpus.jsonl"), 300, 0);
     // ouro: a brain-format checkpoint, whose tensors are read back under the names the manifest records.
     let learned = init("ouro", &dir.join("corpus.jsonl"), &dir.join("learned"), 7).unwrap();
-    let spec = InitSpec { distribution: InitDistribution::TruncatedNormal { cutoff: 2.0 }, mup: Some(Mup { base_width: 16, width: 32 }), ..InitSpec::default() };
+    // Ouro's forward has no muP attention scale, so ouro takes the spec without muP (and refuses muP by name, below);
+    // muP's multipliers are checked on qwen3, whose forward applies the 1/head_dim scale.
+    let spec = InitSpec { distribution: InitDistribution::TruncatedNormal { cutoff: 2.0 }, ..InitSpec::default() };
+    let mup = Mup { base_width: 16, width: 32 };
     let imported = |out: &str, seed: u64| {
         ModelInit::new("ouro")
             .config(tiny_config("ouro").unwrap())
@@ -284,7 +289,13 @@ fn an_initialization_spec_and_an_imported_tokenizer_reach_the_checkpoint() {
     assert_eq!(files(&made.checkpoint), files(&imported("again", 7).run().unwrap().checkpoint), "the seed fixes every byte");
     assert_ne!(files(&made.checkpoint), files(&imported("other", 8).run().unwrap().checkpoint));
 
-    let m = 2.0f32;
+    // The std each parameter is drawn at under width multiplier `m` (1 without muP).
+    let std_for = |name: &str, m: f32| match name {
+        "tok.weight" => 0.02,
+        "lm_head.weight" => 0.02 / m,
+        n if n.ends_with("attn.wo.weight") || n.ends_with("mlp.down.weight") => 0.02 / m.sqrt() / 2.0,
+        _ => 0.02 / m.sqrt(),
+    };
     let reader = checkpoint::weightio::WeightReader::open(made.checkpoint.join("model.brain.safetensors").to_str().unwrap()).unwrap();
     for p in &made.init.parameters {
         let v = reader.tensor(&p.name).unwrap_or_else(|| panic!("{}: not in the checkpoint", p.name));
@@ -297,12 +308,7 @@ fn an_initialization_spec_and_an_imported_tokenizer_reach_the_checkpoint() {
             assert!(v.iter().all(|&x| x == c), "{}: starts at {c}", p.name);
             continue;
         }
-        let want = match p.name.as_str() {
-            "tok.weight" => 0.02,
-            "lm_head.weight" => 0.02 / m,
-            n if n.ends_with("attn.wo.weight") || n.ends_with("mlp.down.weight") => 0.02 / m.sqrt() / 2.0,
-            _ => 0.02 / m.sqrt(),
-        };
+        let want = std_for(&p.name, 1.0);
         assert!((p.std - want).abs() < 1e-7, "{}: recorded std {} for {want}", p.name, p.std);
         assert_eq!(p.vocab_dependent, p.name == "tok.weight" || p.name == "lm_head.weight", "{}", p.name);
         if v.len() < 64 {
@@ -321,6 +327,30 @@ fn an_initialization_spec_and_an_imported_tokenizer_reach_the_checkpoint() {
     refused(imported("r1", 1).special_tokens(["<|nope|>"]).eos_token("<|nope|>"), "r1", "not a special token of the imported tokenizer");
     refused(imported("r2", 1).vocab_size(learned.vocab_size + 1), "r2", "is not the imported tokenizer's");
     refused(imported("r3", 1).init(InitSpec { std: -1.0, ..InitSpec::default() }), "r3", "std");
+    refused(imported("r4", 1).init(InitSpec { mup: Some(mup), ..spec.clone() }), "r4", "muP needs the 1/head_dim attention scale");
+
+    // muP on qwen3: each parameter is recorded at its muP std (width multiplier 2), and the configuration names the
+    // 1/head_dim attention scale the forward trains with.
+    let qwen = ModelInit::new("qwen3")
+        .config(tiny_config("qwen3").unwrap())
+        .tokenizer(learned.checkpoint.join("tokenizer.json"))
+        .special_tokens(SPECIALS)
+        .eos_token("<|im_end|>")
+        .chat_template(TEMPLATE)
+        .init(InitSpec { mup: Some(mup), ..spec.clone() })
+        .seed(7)
+        .out_dir(dir.join("qwen3-mup"))
+        .run()
+        .unwrap();
+    let mut drawn = 0;
+    for p in qwen.init.parameters.iter().filter(|p| !matches!(p.role, brain::InitRole::Ones | brain::InitRole::Zeros)) {
+        let want = std_for(&p.name, 2.0);
+        assert!((p.std - want).abs() < 1e-7, "qwen3 {}: recorded std {} for {want}", p.name, p.std);
+        drawn += 1;
+    }
+    assert!(drawn > 4, "every drawn parameter of qwen3 was checked ({drawn})");
+    let config: serde_json::Value = serde_json::from_slice(&std::fs::read(qwen.checkpoint.join("config.json")).unwrap()).unwrap();
+    assert_eq!(config["attention_multiplier"].as_f64(), Some(1.0 / 16.0), "the 1/head_dim scale of a 16-wide head");
 }
 
 /// What a rank's exact-resume generation after `step` steps holds of the model (a data-parallel rank keeps it under
