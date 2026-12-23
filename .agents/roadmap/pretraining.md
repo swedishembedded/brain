@@ -187,8 +187,12 @@ qwen35moe declare their growth dimensions (`qwen3::surgery::graph`, `qwen35::sur
 `qwen35moe::surgery::graph` over the brain-format checkpoint: MLP channels, qwen3's attention KV groups and layer
 stack, qwen35moe's `model::surgery::RoutedExperts`, the text vocabulary; the hybrid decoders declare no layer stack
 because a layer's mixer follows from its index), which `it::growth` grows; `Checkpoint::{read_brain, write_brain}`
-read and write the trainer's brain-format file. Open: the migration is not wired into a resumed run's on-disk state (a
-growth starts a new run identity).
+read and write the trainer's brain-format file. `OptimizerMigration::migrate_file` writes the grown model's moments
+(`brain-moments/1`, from a parent's saved training state or moments file) and `FitOpts::initial_moments` starts a fresh
+run from them (every optimised parameter at its size, nothing else; ignored by a resumed run, refused with the host
+optimizer or ZeRO): `model` `train::tests::a_fresh_run_starts_from_the_moments_file_it_names`, `modelopt`
+`it::growth::a_growth_migrates_the_parents_optimizer_state`. A growth is a new run identity: its own resume states
+follow as usual. Open: `Pretrain` and the served action do not take `initial_moments` yet.
 
 PT-B19 research components (done 2026-12-23, part): `model::hires` (outer stream `outer` wide, sublayer at `inner`:
 read RMSNorm + `R`, write RMSNorm on the output + `W`, generic over `Fp`; a hand-worked forward golden and every
@@ -305,7 +309,7 @@ WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
   eliminated work reported, not inferred.
 
 WP-07 architecture (B-016..B-020)
-- PT-B18 (rest, see Status) the migration applied to an on-disk resume state of a grown run.
+- PT-B18 (rest, see Status) `initial_moments` through `Pretrain` and the served action.
 - PT-B19 (rest, see Status) qwen3 opting into HiRes with a gradcheck; Ouro with cross-loop KV memory and loop
   forcing; LLAL on qwen35moe through PT-B14's `intermediate_head`.
 

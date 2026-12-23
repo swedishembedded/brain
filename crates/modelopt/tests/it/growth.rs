@@ -115,7 +115,7 @@ fn identity_layers_and_split_channels_preserve_the_function_and_copies_do_not() 
     let json = serde_json::to_string(&lineage).unwrap();
     assert_eq!(serde_json::from_str::<Lineage>(&json).unwrap(), lineage, "the lineage round-trips");
     // The grown checkpoint as the trainer's brain-format file, read back whole and declaring its grown graph.
-    let file = brain_testutil::Scratch::file("growth-wide", "safetensors");
+    let file = brain_testutil::Scratch::file("growth-wide", ".safetensors");
     wide.write_brain(file.path(), &checkpoint::st::ModelCard::new("brain/qwen3", "qwen3")).unwrap();
     let back = Checkpoint::read_brain(file.path()).unwrap();
     assert_eq!(back.tensors, wide.tensors);
@@ -248,6 +248,15 @@ fn a_growth_migrates_the_parents_optimizer_state() {
     assert!(pv.iter().any(|&x| x != 0.0), "the parent has trained moments");
     assert_eq!(child.read_moments("blocks.2.mlp.up.weight").unwrap(), (pm, pv), "kept layer 1 is layer 2 now");
     assert!(child.read_moments("blocks.1.mlp.up.weight").unwrap().1.iter().all(|&x| x == 0.0), "the inserted layer starts at zero");
+    // On disk: the parent's moments saved, migrated into the file a fresh run of the grown model starts from.
+    let (saved, moved) = (brain_testutil::Scratch::file("growth-parent-moments", ".safetensors"), brain_testutil::Scratch::file("growth-child-moments", ".safetensors"));
+    let parent_moments: model::train::Moments = QwenConfig::from_json(&base.config).param_list().into_iter().map(|(n, _)| (n.clone(), parent_model.read_moments(&n).unwrap())).collect();
+    model::train::write_moments_file(saved.path(), &parent_moments).unwrap();
+    g.optimizer.migrate_file(saved.path(), &grown, moved.path()).unwrap();
+    let on_disk = model::train::read_moments_file(moved.path()).unwrap();
+    assert_eq!(on_disk.len(), grown.len());
+    assert_eq!(on_disk["blocks.2.mlp.up.weight"], parent_moments["blocks.1.mlp.up.weight"]);
+    assert!(on_disk["blocks.1.mlp.up.weight"].1.iter().all(|&x| x == 0.0));
     let mut partial = g.optimizer.clone();
     partial.reset.clear();
     assert!(partial.apply(&grown, &|n| parent_model.read_moments(n), &mut |_, _, _| Ok(())).unwrap_err().contains("neither carried nor reset"));

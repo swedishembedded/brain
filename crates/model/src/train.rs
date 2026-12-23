@@ -160,6 +160,12 @@ pub struct FitOpts {
     /// [`Self::weight_decay`]. `None` (the default) is [`LrSchedule`] from [`Self::lr`], [`Self::min_lr`],
     /// [`Self::warmup`] and [`Self::decay_iters`] at a constant weight decay. Part of a run's identity when set.
     pub schedule: Option<crate::schedule::Schedule>,
+    /// A fresh run starts its AdamW moments from this file ([`MOMENTS_FORMAT`], [`write_moments_file`]) instead of
+    /// from zero: what a grown model continues a parent's optimizer state from (`modelopt::surgery::growth`). Every
+    /// optimised parameter must be in it at its size and nothing else may be. A resumed run takes its moments from its
+    /// own state and ignores it; a run whose optimizer state lives off the model (the host optimizer of
+    /// [`Self::optimizer`], ZeRO sharding) refuses it.
+    pub initial_moments: Option<std::path::PathBuf>,
 }
 
 impl FitOpts {
@@ -277,6 +283,7 @@ impl Default for FitOpts {
             champion_beta: crate::kl::DEFAULT_CHAMPION_BETA,
             optimizer: None,
             schedule: None,
+            initial_moments: None,
         }
     }
 }
@@ -2070,6 +2077,57 @@ pub struct FitReport {
 
 /// The format tag of an exact-resume state file.
 const TRAIN_STATE_FORMAT: &str = "brain-train-state/1";
+/// The format of a moments file ([`FitOpts::initial_moments`]): `m:<name>` and `v:<name>` per parameter.
+pub const MOMENTS_FORMAT: &str = "brain-moments/1";
+
+/// AdamW `(m, v)` moments by parameter name.
+pub type Moments = std::collections::BTreeMap<String, (Vec<f32>, Vec<f32>)>;
+
+/// Write `moments` as a [`MOMENTS_FORMAT`] file at `path`.
+pub fn write_moments_file(path: &Path, moments: &Moments) -> std::io::Result<()> {
+    let name = path.to_str().ok_or_else(|| std::io::Error::other(format!("{}: not a UTF-8 path", path.display())))?;
+    let tensors: Vec<(String, Vec<u64>, Vec<f32>)> = moments.iter().flat_map(|(n, (m, v))| [(format!("m:{n}"), vec![m.len() as u64], m.clone()), (format!("v:{n}"), vec![v.len() as u64], v.clone())]).collect();
+    checkpoint::st::save_safetensors(name, &tensors, &serde_json::json!({ "format": MOMENTS_FORMAT }), None)
+}
+
+/// The moments held by the file at `path`: a [`MOMENTS_FORMAT`] file, or a run's saved training state (its
+/// `m:`/`v:` tensors). A name with one moment and not the other is refused.
+pub fn read_moments_file(path: &Path) -> std::io::Result<Moments> {
+    let invalid = |why: String| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: {why}", path.display()));
+    let st = checkpoint::st::load_safetensors(path.to_str().ok_or_else(|| invalid("not a UTF-8 path".into()))?)?;
+    let format = st.config().get("format").and_then(|f| f.as_str()).map(str::to_string);
+    if format.as_deref() != Some(MOMENTS_FORMAT) && format.as_deref() != Some(TRAIN_STATE_FORMAT) {
+        return Err(invalid(format!("neither a {MOMENTS_FORMAT} file nor a {TRAIN_STATE_FORMAT} training state")));
+    }
+    let mut out = Moments::new();
+    for (key, m) in st.tensors.iter().filter_map(|(k, t)| k.strip_prefix("m:").map(|n| (n, t))) {
+        let v = st.tensors.get(&format!("v:{key}")).ok_or_else(|| invalid(format!("{key} has a first moment and no second")))?;
+        out.insert(key.to_string(), (m.clone(), v.clone()));
+    }
+    if let Some(orphan) = st.tensors.keys().filter_map(|k| k.strip_prefix("v:")).find(|n| !out.contains_key(*n)) {
+        return Err(invalid(format!("{orphan} has a second moment and no first")));
+    }
+    Ok(out)
+}
+
+/// Put the moments of the file at `path` into `model`: every optimised parameter at its size, no other name.
+fn load_initial_moments<M: Model>(model: &M, path: &Path) -> std::io::Result<()> {
+    let invalid = |why: String| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: {why}", path.display()));
+    let moments = read_moments_file(path)?;
+    let names = model.optimized_params().ok_or_else(|| std::io::Error::other("initial moments: this model does not expose its optimizer state"))?;
+    if let Some(extra) = moments.keys().find(|n| !names.contains(n)) {
+        return Err(invalid(format!("holds moments for {extra}, which this model does not optimise")));
+    }
+    for name in &names {
+        let (m, v) = moments.get(name).ok_or_else(|| invalid(format!("holds no moments for {name}")))?;
+        let len = model.read_weight(name).len();
+        if m.len() != len || v.len() != len {
+            return Err(invalid(format!("{name}: {} moments for {len} values", m.len())));
+        }
+        model.write_moments(name, m, v).map_err(|e| invalid(format!("{name}: {e}")))?;
+    }
+    Ok(())
+}
 
 /// Everything in [`FitOpts`] a step's arithmetic or batch depends on - what a
 /// saved state must agree with to be continued. Rates are compared by their
@@ -2753,6 +2811,12 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         }
     }
 
+    if let Some(path) = opts.initial_moments.as_deref().filter(|_| resumed_at.is_none()) {
+        if host.is_some() || zero.is_some() {
+            return Err(std::io::Error::other(format!("{}: initial moments go into the model's own AdamW state; this run keeps its optimizer state off the model (host optimizer or ZeRO sharding)", path.display())));
+        }
+        load_initial_moments(&model, path)?;
+    }
     obj.updates_applied(applied);
     obj.begin(opts.seed, u64::from(first_step) * u64::from(opts.grad_accum.max(1)) * opts.batch_size.max(1) as u64);
 
@@ -3834,6 +3898,23 @@ mod tests {
         let (report, _) = fit_controlled(model, Verdicts(script.into()), &opts, None, FitControl::default()).expect("fit");
         assert_eq!(lrs.borrow().len(), 2, "two of the four steps were applied");
         assert_eq!(report.steps_completed, 4, "a loop step counts as completed even when no update was applied");
+    }
+
+    /// A fresh run starts from the moments a file holds (a grown model continuing its parent's optimizer state); a
+    /// file missing a parameter is refused before any step.
+    #[test]
+    fn a_fresh_run_starts_from_the_moments_file_it_names() {
+        let scratch = brain_testutil::Scratch::file("brain-initial-moments", ".safetensors");
+        let file = scratch.path().to_path_buf();
+        write_moments_file(&file, &[("w".to_string(), (vec![5.0], vec![6.0]))].into_iter().collect()).unwrap();
+        let model = Recorder::new(RecorderCfg, 1, 1, &HashMap::new());
+        let opts = FitOpts { steps: 1, eval_interval: 0, initial_moments: Some(file.clone()), ..Default::default() };
+        let (_, model) = fit_controlled(model, Verdicts([StepVerdict::Skip("hold".into())].into()), &opts, None, FitControl::default()).expect("fit");
+        assert_eq!(*model.moments.borrow(), (vec![5.0], vec![6.0]), "no update was applied, so the moments are the file's");
+        write_moments_file(&file, &[("other".to_string(), (vec![5.0], vec![6.0]))].into_iter().collect()).unwrap();
+        let model = Recorder::new(RecorderCfg, 1, 1, &HashMap::new());
+        let e = fit_controlled(model, Verdicts([StepVerdict::Apply].into()), &opts, None, FitControl::default()).err().expect("refused").to_string();
+        assert!(e.contains("other"), "{e}");
     }
 
     /// The learning-rate schedule counts applied optimiser updates, the same count AdamW's bias correction uses: a

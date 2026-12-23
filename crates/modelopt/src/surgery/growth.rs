@@ -31,7 +31,8 @@
 //!
 //! **Optimizer state** ([`OptimizerMigration`]): a tensor whose values and shape are unchanged carries its moments
 //! under its new name; every new or reshaped tensor starts from zero moments, the step count unchanged.
-//! [`OptimizerMigration::apply`] moves a parent's moments onto the grown model by that rule.
+//! [`OptimizerMigration::apply`] moves a parent's moments onto the grown model by that rule, and
+//! [`OptimizerMigration::migrate_file`] does it from a saved training state to the file a grown run starts from.
 
 use std::collections::BTreeMap;
 
@@ -96,6 +97,19 @@ impl OptimizerMigration {
             write(name, &m, &v)?;
         }
         Ok(())
+    }
+
+    /// [`Self::apply`] on disk: the parent's moments from its saved training state (or a moments file) at `parent`,
+    /// the grown model's written to `out` as the file a fresh run of the grown model starts from
+    /// ([`model::FitOpts::initial_moments`]).
+    pub fn migrate_file(&self, parent: &std::path::Path, grown: &[(String, usize)], out: &std::path::Path) -> Result<(), String> {
+        let saved = model::train::read_moments_file(parent).map_err(|e| e.to_string())?;
+        let mut moved = model::train::Moments::new();
+        self.apply(grown, &|n| saved.get(n).cloned(), &mut |n, m, v| {
+            moved.insert(n.to_string(), (m.to_vec(), v.to_vec()));
+            Ok(())
+        })?;
+        model::train::write_moments_file(out, &moved).map_err(|e| format!("{}: {e}", out.display()))
     }
 }
 
