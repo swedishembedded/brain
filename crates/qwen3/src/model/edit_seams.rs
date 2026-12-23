@@ -116,7 +116,7 @@ impl EditSeams for Qwen {
             });
         }
         let mut out: Vec<Vec<f32>> = vec![Vec::new(); taps.len()];
-        let tape = if self.whole_block() { None } else { Some(self.run_tape(self.batch_run(), self.run_len())) };
+        let tape = if self.whole_block() { None } else { Some(self.run_tape(self.batch_run(), self.run_len(), None)) };
         let fwd = tape.as_ref().map_or(&self.fwd_steps, |t| &t.0);
         fwd.submit_hooked(&self.gpu, &mut |edge| {
             let SegmentEdge::After(seg) = edge else { return };

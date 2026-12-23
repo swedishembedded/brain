@@ -211,7 +211,7 @@ pub use train::{cosine_lr, generate, FitOpts, LrSchedule, NativeSparse};
 /// `-1` as `i32`; reinterpreted as `u32` that is exactly this value. Mirrors
 /// `gpt2::model::IGNORE` so the masked-CE path is identical across models.
 pub const IGNORE: u32 = 0xFFFF_FFFF;
-pub use train::{build_or_warm_start, StartKind, causal_lm, causal_lm_examples, causal_lm_mixture, causal_lm_packed, fit, fit_controlled, fit_controlled_sharded, fit_controlled_sync, fit_distributed, fit_from, fit_with, load_dataset, load_dataset_with_images, load_dataset_with_itos, load_rollout_dataset, Publication, Published, AdapterSnapshots, CheckpointIdentity, FitControl, FitReport, GradSync, LoopTime, StepReport, StepWork};
+pub use train::{build_or_warm_start, StartKind, causal_lm, causal_lm_examples, causal_lm_mixture, causal_lm_packed, fit, fit_controlled, fit_controlled_sharded, fit_controlled_sync, fit_distributed, fit_from, fit_with, load_dataset, load_dataset_with_images, load_dataset_with_itos, load_rollout_dataset, Publication, Published, AdapterSnapshots, CheckpointIdentity, FitControl, FitReport, GradSync, LoopTime, StepReport, StepWork, EliminatedWork};
 
 /// What a batch looks like for a given model. Decoder-LM and seq2seq differ in
 /// whether there is a separate source sequence; this enum keeps `set_batch`
@@ -400,6 +400,19 @@ pub trait Model {
     /// whole batch, which is what the step accounting
     /// ([`crate::StepWork`]) then assumes.
     fn computed_tokens(&self) -> Option<u64> {
+        None
+    }
+
+    /// Skip the LM-head chunks whose rows all carry IGNORE in the forward and the backward (training efficiency A6):
+    /// such a chunk adds nothing to the loss or any gradient, so the result is the unskipped one up to the order of the
+    /// head's weight-gradient sum. Off by default; a model that cannot skip refuses by name (the default).
+    fn enable_head_skipping(&mut self) -> Result<(), String> {
+        Err("head skipping: this model's LM head has no selective chunks".to_string())
+    }
+
+    /// The work the most recent [`Self::forward`] and [`Self::backward`] left out ([`crate::EliminatedWork`]), read
+    /// after the backward; `None` (the default) for a model that eliminates nothing.
+    fn eliminated_work(&self) -> Option<crate::EliminatedWork> {
         None
     }
 

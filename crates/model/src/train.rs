@@ -1097,6 +1097,7 @@ impl<M: Model> Objective<M> for CausalLm {
         let pass = std::time::Instant::now();
         model.backward();
         work.backward_secs = pass.elapsed().as_secs_f64();
+        work.eliminated = model.eliminated_work().unwrap_or_default();
         self.exposure.record(&self.train, &self.batch_cfg, work.computed_tokens, work.supervised_positions, &drawn.examples);
         self.work = Some(work);
         loss
@@ -1159,6 +1160,7 @@ impl<M: Model> Objective<M> for CausalLm {
             let pass = std::time::Instant::now();
             model.backward();
             work.backward_secs += pass.elapsed().as_secs_f64();
+            work.eliminated += model.eliminated_work().unwrap_or_default();
         }
         let examples: Vec<usize> = drawn.iter().flat_map(|d| d.examples.iter().copied()).collect();
         self.exposure.record(&self.train, &self.batch_cfg, work.computed_tokens, work.supervised_positions, &examples);
@@ -1836,6 +1838,30 @@ pub struct StepWork {
     /// The device memory after the step, with the peak of live bytes over the step: read from the model's device
     /// ([`Model::optimizer_parts`]) where its backend accounts for its allocations.
     pub device_memory: Option<gpu_core::MemoryUsage>,
+    /// Work the model's passes did not dispatch because it could not change the result
+    /// ([`Model::eliminated_work`], summed over the step's micro-batches): zero where the model eliminates nothing.
+    pub eliminated: EliminatedWork,
+}
+
+/// Work a model's passes left out because it could not change the loss or any gradient, priced from what was not
+/// dispatched (the skipped GEMMs' shapes), never inferred from how many positions were supervised. Today: the chunks of
+/// a chunked LM head whose rows all carry IGNORE ([`crate::head_ce::LiveChunks`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EliminatedWork {
+    /// Rows of the LM head computed in neither pass.
+    pub head_rows: u64,
+    /// FLOPs of the skipped forward GEMMs (`2 m n k` each).
+    pub forward_flops: u64,
+    /// FLOPs of the skipped backward GEMMs.
+    pub backward_flops: u64,
+}
+
+impl std::ops::AddAssign for EliminatedWork {
+    fn add_assign(&mut self, o: EliminatedWork) {
+        self.head_rows += o.head_rows;
+        self.forward_flops += o.forward_flops;
+        self.backward_flops += o.backward_flops;
+    }
 }
 
 impl StepWork {
@@ -3782,6 +3808,11 @@ mod tests {
         fn reads_packed_rows(&self) -> bool {
             self.reads_packed.get()
         }
+        /// Each pass leaves out one head row per supervised target, so the step's sum is observable.
+        fn eliminated_work(&self) -> Option<crate::EliminatedWork> {
+            let rows = self.targets.borrow().iter().filter(|&&t| t != IGNORE).count() as u64;
+            Some(crate::EliminatedWork { head_rows: rows, forward_flops: 2 * rows, backward_flops: 4 * rows })
+        }
         fn token_objectives(&self) -> Option<&dyn TokenObjectives> {
             Some(self)
         }
@@ -5223,6 +5254,22 @@ mod tests {
         let mut rng = Rng::new(data::rng::random_seed());
         Objective::<Recorder>::micro_steps(&mut obj, &model, &mut rng, 2);
         assert_eq!(*model.denominators.borrow(), vec![4.0, 4.0]);
+    }
+
+    /// The work a model reports eliminated is summed over a step's micro-batches into its `StepWork`, one micro-batch
+    /// or several.
+    #[test]
+    fn a_steps_work_sums_the_work_each_micro_batch_eliminated() {
+        let model = Recorder::new(RecorderCfg, 1, 8, &HashMap::new());
+        let mut rng = Rng::new(data::rng::random_seed());
+        let mut obj = examples_objective(&[3, 7], 8);
+        Objective::<Recorder>::begin(&mut obj, 1, 0);
+        Objective::<Recorder>::micro_steps(&mut obj, &model, &mut rng, 2);
+        let work = Objective::<Recorder>::step_work(&mut obj).unwrap();
+        assert_eq!(work.eliminated, crate::EliminatedWork { head_rows: 8, forward_flops: 16, backward_flops: 32 }, "2 + 6 supervised positions");
+        Objective::<Recorder>::micro_step(&mut obj, &model, &mut rng);
+        let one = Objective::<Recorder>::step_work(&mut obj).unwrap().eliminated.head_rows;
+        assert!(one == 2 || one == 6, "one micro-batch reports its own: {one}");
     }
 
     /// A run that asks for it sends each batch with the example in every row, training and held-out alike; the

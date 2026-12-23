@@ -171,7 +171,7 @@ errors and bounds for all three distributions with and without muP, seed determi
 `ChatTrainer` (no full trainer to pretrain with), so it cannot declare `FROM_SCRATCH`; the served `init_model` takes
 neither `init` nor an imported tokenizer yet;
 `model::gdn_mixer::init_params` (the qwen35 test filler) is uniform with half-width 0.02, not std 0.02 as its doc said
-(doc corrected, values kept because goldens depend on them); selective-head work skipping (A6) not started. The
+(doc corrected, values kept because goldens depend on them). The
 qwen35moe serving engine has no whole-sequence scoring pass (`score_continuation`): `sdk` `it::from_scratch_chat`
 scores it prefix by prefix (`PagedDecoder::hidden_at`).
 
@@ -189,6 +189,22 @@ every gradient, the query gradient at exactly a quarter; the scale changes the l
 `config.json` round trips; refusals), `gradcheck` `it::decoder_variants_fd` (muP variant, full and LoRA), `model`
 `init_spec::tests::mup_selects_the_inverse_head_dim_attention_scale`. Open: the paged engine and cached decode applying
 the scale (a query factor in their RoPE step) so a muP checkpoint can be served.
+
+PT-B17 selective LM-head work, training-efficiency A6 (done 2026-12-23): `model::head_ce::LiveChunks`
+(`HeadCe::live_chunks` over the labels as the forward lays them out) and `HeadCe::{forward_steps_live,
+backward_steps_live}` record only the chunks holding a supervised token; the caller clears the per-token loss and
+`d_hidden` (a skipped chunk's rows are not written). `HeadCe::eliminated_work` prices what was not dispatched (per
+skipped row `2 V d` FLOPs for the logits, and in the backward the recomputed logits when there is more than one chunk,
+the input gradient and a trained head's weight gradient; the elementwise softmax passes are not counted). Opt-in per
+model (`Model::enable_head_skipping`, refused by name by default); qwen3 records a run tape per live-chunk set, refuses
+an external head, extra targets, head groups, resident builds and builds without the chunked head, and reports through
+`Model::eliminated_work`, which the fit loop sums into `StepWork::eliminated` (the SDK's `step_work`/`work` records
+carry it). Tests: `qwen3` `it::head_skipping` (rule 2b step parity over the A2 records, 64-row chunks forced, full
+fine-tune: loss, log-probabilities, every gradient and post-step weight inside the old path's band, measured identical;
+the eliminated work equals the test's own count of all-IGNORE chunks priced per GEMM; the refusal), `model`
+`train::tests::a_steps_work_sums_the_work_each_micro_batch_eliminated`. Open: other families opting in (their heads use
+the same `HeadCe`); the trainers do not enable it by default (a `FitOpts`/`Pretrain` switch is not wired), and the
+overlapped (pipeline) micro-step path reports no eliminated work.
 
 PT-B20 MoE diagnostics (done 2026-12-23): `model::moe_diagnostics` (`MoeProbe` through `Model::moe_probe`,
 `MoeDiagnostics<O>` wrapping any objective): per MoE layer router entropy (softmax of the recorded logits, f64), expert
@@ -421,8 +437,7 @@ WP-05 optimizers and schedules (B-007..B-011, B-010)
 
 WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
 - PT-B17 (rest, see Status) huginn `FROM_SCRATCH` (needs a full `ChatTrainer`), `init`/tokenizer in the served
-  `init_model`; selective-head work skipped for rows with no supervised token (training-efficiency A6), with
-  eliminated work reported, not inferred.
+  `init_model`; selective-head skipping enabled from the trainers' options.
 
 WP-07 architecture (B-016..B-020)
 - PT-B18 (rest, see Status) `initial_moments` through `Pretrain` and the served action.

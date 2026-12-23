@@ -174,6 +174,37 @@ pub struct HeadBackward<'a> {
     pub forward_state_held: bool,
 }
 
+/// The chunks of a batch the head computes when it skips the ones whose rows all carry [`IGNORE`]
+/// ([`HeadCe::live_chunks`]): such a chunk adds nothing to the loss, the input gradient or the weight gradient, so a
+/// selective head records neither its forward nor its backward ([`HeadCe::forward_steps_live`],
+/// [`HeadCe::backward_steps_live`]). Its rows of the per-token loss and of `d_hidden` are not written: the caller
+/// clears both buffers before submitting a recording made with skipped chunks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveChunks {
+    n: u32,
+    live: Vec<(u32, u32)>,
+    skipped: Vec<(u32, u32)>,
+}
+
+impl LiveChunks {
+    /// The `(first token, tokens)` chunks computed.
+    pub fn live(&self) -> &[(u32, u32)] {
+        &self.live
+    }
+    /// The `(first token, tokens)` chunks left out.
+    pub fn skipped(&self) -> &[(u32, u32)] {
+        &self.skipped
+    }
+    /// Whether any chunk is left out.
+    pub fn skips_any(&self) -> bool {
+        !self.skipped.is_empty()
+    }
+    /// Tokens the chunks cover.
+    pub fn n(&self) -> u32 {
+        self.n
+    }
+}
+
 /// A trained head's weight gradient: `[V, d]` elements stored as `dtype` (a bf16 gradient is two elements per word).
 /// It never depends on the head's own tier: `dW = d_logits^T hidden` does not read the weight.
 #[derive(Clone, Copy)]
@@ -803,6 +834,30 @@ impl HeadCe {
         }
     }
 
+    /// The chunks of `labels` (one per token, as the forward lays them out) that hold at least one supervised token,
+    /// and the ones that hold none. A head with per-position groups computes every chunk.
+    #[must_use]
+    pub fn live_chunks(&self, labels: &[u32]) -> LiveChunks {
+        let n = u32::try_from(labels.len()).expect("HeadCe: more tokens than u32 counts");
+        let (live, skipped) = self
+            .chunks(n)
+            .into_iter()
+            .partition(|&(r0, rows)| self.grouped.is_some() || labels[r0 as usize..(r0 + rows) as usize].iter().any(|&l| l != IGNORE));
+        LiveChunks { n, live, skipped }
+    }
+
+    /// The work `live`'s skipped chunks would have dispatched: per row the logits GEMM in the forward (`2 V d` FLOPs),
+    /// and in the backward the recomputed logits (when the forward's could not be held: more than one chunk), the
+    /// input gradient and, for a trained head (`trains_head`), the weight gradient. The elementwise softmax passes
+    /// (`O(V)` per row) are not counted.
+    #[must_use]
+    pub fn eliminated_work(&self, live: &LiveChunks, trains_head: bool) -> crate::EliminatedWork {
+        let rows: u64 = live.skipped.iter().map(|&(_, r)| u64::from(r)).sum();
+        let per_row = 2 * u64::from(self.vocab) * u64::from(self.d);
+        let recomputed = u64::from(self.chunks(live.n).len() > 1);
+        crate::EliminatedWork { head_rows: rows, forward_flops: rows * per_row, backward_flops: rows * per_row * (recomputed + 1 + u64::from(trains_head)) }
+    }
+
     /// Steps leaving the per-token cross-entropy of `labels` in `nll` for every
     /// token (`0` at [`IGNORE`]), one chunk at a time. `hidden` is `[n, d]`,
     /// `labels` and `nll` are `[n]`.
@@ -836,7 +891,23 @@ impl HeadCe {
             self.grouped_forward_steps(ops, s, hidden, n, labels, nll, logit_scale);
             return;
         }
-        for (r0, rows) in self.chunks(n) {
+        self.forward_chunks(ops, s, hidden, n, &self.chunks(n), labels, nll, argmax, sparse, logit_scale);
+    }
+
+    /// [`Self::forward_steps`] over `live`'s chunks only: the rows of a skipped chunk keep what `nll` held, which the
+    /// caller clears ([`LiveChunks`]).
+    ///
+    /// # Panics
+    /// If `live` was made for another token count, or this head has per-position groups.
+    #[allow(clippy::too_many_arguments)]
+    pub fn forward_steps_live(&self, ops: &Ops, s: &mut Vec<Step>, hidden: &DeviceBuffer, labels: &DeviceBuffer, nll: &DeviceBuffer, live: &LiveChunks, logit_scale: f32) {
+        assert!(self.grouped.is_none(), "HeadCe: head groups compute every chunk");
+        self.forward_chunks(ops, s, hidden, live.n, &live.live, labels, nll, None, None, logit_scale);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn forward_chunks(&self, ops: &Ops, s: &mut Vec<Step>, hidden: &DeviceBuffer, n: u32, chunks: &[(u32, u32)], labels: &DeviceBuffer, nll: &DeviceBuffer, argmax: Option<ArgmaxOut<'_>>, sparse: Option<&SparseTargets>, logit_scale: f32) {
+        for &(r0, rows) in chunks {
             self.logits_steps(ops, s, hidden, r0, rows, logit_scale);
             s.push(self.ce_value_step(ops.gpu(), labels, nll, r0, rows));
             if let Some(a) = argmax {
@@ -911,11 +982,26 @@ impl HeadCe {
             self.grouped_backward_steps(ops, s, b);
             return;
         }
+        self.backward_chunks(ops, s, b, &self.chunks(b.n));
+    }
+
+    /// [`Self::backward_steps`] over `live`'s chunks only: the rows of a skipped chunk keep what `b.d_hidden` held,
+    /// which the caller clears ([`LiveChunks`]), and add nothing to the weight gradient.
+    ///
+    /// # Panics
+    /// If `live` was made for another token count than `b.n`, or this head has per-position groups.
+    pub fn backward_steps_live(&self, ops: &Ops, s: &mut Vec<Step>, b: &HeadBackward, live: &LiveChunks) {
+        assert!(self.grouped.is_none(), "HeadCe: head groups compute every chunk");
+        assert_eq!(live.n, b.n, "HeadCe: live chunks of {} tokens for a backward of {}", live.n, b.n);
+        self.backward_chunks(ops, s, b, &live.live);
+    }
+
+    fn backward_chunks(&self, ops: &Ops, s: &mut Vec<Step>, b: &HeadBackward, chunks: &[(u32, u32)]) {
         let gpu = ops.gpu();
         let v = self.vocab;
-        let chunks = self.chunks(b.n);
-        let held = b.forward_state_held && chunks.len() == 1;
-        for (r0, rows) in chunks {
+        // The forward's logits are still in the scratch only when the batch is one chunk, which it then computed.
+        let held = b.forward_state_held && self.chunks(b.n).len() == 1;
+        for &(r0, rows) in chunks {
             if !held {
                 self.logits_steps(ops, s, b.hidden, r0, rows, b.logit_scale);
             }

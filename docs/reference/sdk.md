@@ -410,7 +410,10 @@ let chat = brain::ChatPipeline::from(
   loss, gradient and statistics are normalised over the same records, up to the order fp32 sums are taken in).
   Unset, a run on a card holds the most records that fit it within a token budget and still cut the step into
   whole micro-batches, and a run on no card trains one record at a time. The padding a micro-batch pays for is
-  `step_work.padded_tokens`; `.footprint(block, card)` counts the rows' activations.
+  `step_work.padded_tokens`; `.footprint(block, card)` counts the rows' activations. `step_work.eliminated` is the
+  work a model's passes left out because it could not change the result (`head_rows`, `forward_flops`,
+  `backward_flops`: the LM-head chunks whose rows are all unsupervised, on a model with head skipping enabled,
+  `Model::enable_head_skipping`), priced from the GEMMs not dispatched; zero otherwise.
 - `.monitor(path)` is a set of records scored during training, every
   `.eval_every(n)` steps (one deterministic pass over every record each
   time), never trained on; without one the held-out set is monitored. The

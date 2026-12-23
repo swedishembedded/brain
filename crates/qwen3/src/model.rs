@@ -205,6 +205,8 @@ pub fn trimmed_rows(last: u32, b: u32) -> u32 {
 
 /// The recorded forward and backward of one trimmed run length ([`Qwen::run_tape`]).
 type RunTapes = std::sync::Arc<(Tape, Tape)>;
+/// A recorded run: rows, run length, and the LM-head chunks it computes when it skips some.
+type RunKey = (u32, u32, Option<model::head_ce::LiveChunks>);
 
 /// The recorded passes of trimmed run lengths a build keeps at once ([`Qwen::run_tape`]): two octaves of lengths.
 const RUN_TAPES: usize = 64;
@@ -855,7 +857,11 @@ pub struct Qwen {
     t_run: Cell<u32>,
     /// The forward and backward recorded for each trimmed run length met lately, newest last (at most
     /// [`RUN_TAPES`]); cleared whenever the full-length tapes are rebuilt.
-    run_tapes: std::cell::RefCell<Vec<((u32, u32), RunTapes)>>,
+    run_tapes: std::cell::RefCell<Vec<(RunKey, RunTapes)>>,
+    /// Head skipping is on ([`Self::enable_head_skipping`]).
+    head_skip: bool,
+    /// The current batch's live LM-head chunks when head skipping is on and the batch leaves a chunk unsupervised.
+    live: std::cell::RefCell<Option<model::head_ce::LiveChunks>>,
     // Sequences the current batch computes (`Qwen::enable_batch_trimming`): the block's `b` unless trimmed.
     b_run: Cell<u32>,
     trim_batch: bool,
@@ -1915,6 +1921,8 @@ impl Qwen {
             argmax_out: std::sync::OnceLock::new(),
             t_run: Cell::new(t),
             run_tapes: Default::default(),
+            head_skip: false,
+            live: Default::default(),
             b_run: Cell::new(b),
             trim_batch: false,
             trim_step: None,
@@ -1983,6 +1991,7 @@ impl Qwen {
             self.gpu.write(uniq, &model::ops::uniq_padded(&tokens, (self.b * self.t) as usize));
         }
         self.gpu.write(&self.targets, &targets);
+        *self.live.borrow_mut() = if self.head_skip && !self.external_head.get() { Some(self.head_ce().live_chunks(&targets)).filter(model::head_ce::LiveChunks::skips_any) } else { None };
         let c = y.iter().filter(|&&v| v != IGNORE).count();
         self.count.set(c.max(1) as f32);
         if let Some(t) = &self.sparse_targets {
@@ -2095,9 +2104,10 @@ impl Qwen {
     }
 
     /// The recorded forward and backward of a batch trimmed to `rows` rows of `run` tokens, recorded on first use.
-    fn run_tape(&self, rows: u32, run: u32) -> RunTapes {
+    fn run_tape(&self, rows: u32, run: u32, live: Option<&model::head_ce::LiveChunks>) -> RunTapes {
+        let key: RunKey = (rows, run, live.cloned());
         let mut tapes = self.run_tapes.borrow_mut();
-        if let Some(i) = tapes.iter().position(|(shape, _)| *shape == (rows, run)) {
+        if let Some(i) = tapes.iter().position(|(shape, _)| *shape == key) {
             let hit = tapes.remove(i);
             tapes.push(hit);
         } else {
@@ -2105,8 +2115,8 @@ impl Qwen {
                 tapes.remove(0);
             }
             // A forward-only build records no backward.
-            let backward = if self.bwd_steps.steps.is_empty() { Tape::default() } else { self.build_backward_steps_at(rows, run) };
-            tapes.push(((rows, run), std::sync::Arc::new((self.forward_steps(rows, run), backward))));
+            let backward = if self.bwd_steps.steps.is_empty() { Tape::default() } else { self.build_backward_steps_live(rows, run, live) };
+            tapes.push((key, std::sync::Arc::new((self.forward_steps_live(rows, run, live), backward))));
         }
         tapes.last().expect("just pushed").1.clone()
     }
@@ -2808,9 +2818,17 @@ impl Qwen {
     /// stage the LM head and per-row cross-entropy, one logits chunk at a
     /// time ([`Self::head_chunks`]).
     fn forward_steps(&self, b_use: u32, t_use: u32) -> Tape {
+        self.forward_steps_live(b_use, t_use, None)
+    }
+
+    /// [`Self::forward_steps`], the LM head computing only `live`'s chunks when given ([`Self::enable_head_skipping`]).
+    fn forward_steps_live(&self, b_use: u32, t_use: u32, live: Option<&model::head_ce::LiveChunks>) -> Tape {
         let mut tape = self.body_tape(b_use, t_use);
         if self.shard.head && !self.external_head.get() {
-            self.head_ce().forward_steps_with(&self.ops, &mut tape.steps, &self.xn_final, b_use * t_use, &self.targets, &self.ce_buf, None, self.sparse_targets.as_ref(), 1.0);
+            match live {
+                Some(live) => self.head_ce().forward_steps_live(&self.ops, &mut tape.steps, &self.xn_final, &self.targets, &self.ce_buf, live, 1.0),
+                None => self.head_ce().forward_steps_with(&self.ops, &mut tape.steps, &self.xn_final, b_use * t_use, &self.targets, &self.ce_buf, None, self.sparse_targets.as_ref(), 1.0),
+            }
         }
         tape
     }
@@ -3038,10 +3056,14 @@ impl Qwen {
 
     pub fn forward(&self) -> f32 {
         assert!(!self.decode_only, "Qwen::forward: batched forward called on a decode-only-built model; use step/prefill/step_embed instead");
-        if self.whole_block() {
+        if let Some(live) = self.live.borrow().as_ref() {
+            // The skipped chunks' per-token losses are not written: they read as zero, as at IGNORE.
+            self.gpu.submit(&[&self.ce_buf], &[]);
+            self.run_tape(self.batch_run(), self.run_len(), Some(live)).0.submit(&self.gpu);
+        } else if self.whole_block() {
             self.submit_forward();
         } else {
-            self.run_tape(self.batch_run(), self.run_len()).0.submit(&self.gpu);
+            self.run_tape(self.batch_run(), self.run_len(), None).0.submit(&self.gpu);
         }
         let n = (self.batch_run() * self.run_len()) as usize;
         let losses = self.gpu.read(&self.ce_buf, n);
@@ -3081,10 +3103,57 @@ impl Qwen {
             assert!(!self.backward_pending.replace(true), "qwen3 layer-streamed full fine-tune: a second backward before the update (gradient accumulation) is not supported; every micro-batch is its own step");
             return;
         }
-        if self.whole_block() {
+        if let Some(live) = self.live.borrow().as_ref() {
+            // The skipped chunks' rows of the head's input gradient are not written: zero, as at IGNORE.
+            self.gpu.submit(&[&self.d_xn], &[]);
+            self.run_tape(self.batch_run(), self.run_len(), Some(live)).1.submit(&self.gpu);
+        } else if self.whole_block() {
             self.bwd_steps.submit(&self.gpu);
         } else {
-            self.run_tape(self.batch_run(), self.run_len()).1.submit(&self.gpu);
+            self.run_tape(self.batch_run(), self.run_len(), None).1.submit(&self.gpu);
+        }
+    }
+
+    /// Skip the LM-head chunks whose rows all carry IGNORE ([`model::head_ce::LiveChunks`]) in the forward and the
+    /// backward, and report the work left out ([`Self::eliminated_work`]). A batch with every chunk supervised runs the
+    /// tapes it always ran. Refused, by name, where the head's chunks are not this build's alone to drop: a build
+    /// without the chunked head (decode-only, a pipeline stage without it, an external head), extra targets (their
+    /// log-probabilities are read per chunk), head groups, and a resident or layer-streamed full fine-tune (whose
+    /// backward runs in the update).
+    pub fn enable_head_skipping(&mut self) -> Result<(), String> {
+        let refuse = |why: &str| Err(format!("qwen3 head skipping: {why}"));
+        if self.decode_only || !self.shard.head || self.head_ce.is_none() {
+            return refuse("this build has no chunked LM head");
+        }
+        if self.external_head.get() {
+            return refuse("the LM head is external to this build");
+        }
+        if self.sparse_targets.is_some() {
+            return refuse("extra targets read every chunk's log-probabilities");
+        }
+        if self.head_ce().head_groups().is_some() {
+            return refuse("head groups compute every chunk");
+        }
+        if self.resident.is_some() {
+            return refuse("a resident full fine-tune runs its backward in the update");
+        }
+        self.head_skip = true;
+        Ok(())
+    }
+
+    /// The work the current batch's forward and backward left out with head skipping on: the skipped chunks' head
+    /// GEMMs ([`model::head_ce::HeadCe::eliminated_work`]); zero when every chunk is supervised or skipping is off.
+    pub fn eliminated_work(&self) -> model::EliminatedWork {
+        match self.live.borrow().as_ref() {
+            Some(live) => {
+                let trains_head = !self.bwd_steps.steps.is_empty() && self.table_grad(self.cfg.head_weight()).is_some();
+                let mut w = self.head_ce().eliminated_work(live, trains_head);
+                if self.bwd_steps.steps.is_empty() {
+                    w.backward_flops = 0;
+                }
+                w
+            }
+            None => model::EliminatedWork::default(),
         }
     }
 
@@ -3135,6 +3204,11 @@ impl Qwen {
     /// The backward of a batch of `b` rows of `t` tokens laid out row after row (the build's own `b * t`, or a
     /// trimmed run length, [`Self::needed_len`]).
     fn build_backward_steps_at(&self, b: u32, t: u32) -> Tape {
+        self.build_backward_steps_live(b, t, None)
+    }
+
+    /// [`Self::build_backward_steps_at`], the LM head differentiating only `live`'s chunks when given.
+    fn build_backward_steps_live(&self, b: u32, t: u32, live: Option<&model::head_ce::LiveChunks>) -> Tape {
         assert!(!self.decode_only, "build_backward_steps: no backward buffers on a decode-only-built Qwen");
         let c = &self.cfg;
         let n = b * t;
@@ -3162,22 +3236,22 @@ impl Qwen {
             if !self.external_head.get() {
                 let head_dw = self.table_grad(c.head_weight());
                 let row_weights = self.weighted_ce.as_ref().map(|w| RowWeights { weights: w.weights(), scratch: w.scratch() });
-                self.head_ce().backward_steps(
-                    &self.ops,
-                    &mut s,
-                    &HeadBackward {
-                        hidden: &self.xn_final,
-                        d_hidden: &self.d_xn,
-                        n,
-                        labels: &self.targets,
-                        grad_scale: GradScale::Buf(&self.inv_count),
-                        logit_scale: 1.0,
-                        row_weights,
-                        dw: head_dw.as_ref().map(|(buf, dtype)| model::head_ce::HeadGrad { buf, dtype: *dtype }),
-                        sparse: self.sparse_targets.as_ref(),
-                        forward_state_held: true,
-                    },
-                );
+                let head = HeadBackward {
+                    hidden: &self.xn_final,
+                    d_hidden: &self.d_xn,
+                    n,
+                    labels: &self.targets,
+                    grad_scale: GradScale::Buf(&self.inv_count),
+                    logit_scale: 1.0,
+                    row_weights,
+                    dw: head_dw.as_ref().map(|(buf, dtype)| model::head_ce::HeadGrad { buf, dtype: *dtype }),
+                    sparse: self.sparse_targets.as_ref(),
+                    forward_state_held: true,
+                };
+                match live {
+                    Some(live) => self.head_ce().backward_steps_live(&self.ops, &mut s, &head, live),
+                    None => self.head_ce().backward_steps(&self.ops, &mut s, &head),
+                }
             }
             let last = c.n_layers as usize;
             if let Some(store) = &self.res_saved {
@@ -3590,7 +3664,7 @@ impl Qwen {
             return self.gpu.read(&self.xn_final, (self.b * self.t) as usize * d);
         }
         let (rows, run, t) = (self.batch_run() as usize, self.run_len() as usize, self.t as usize);
-        self.run_tape(rows as u32, run as u32).0.submit(&self.gpu);
+        self.run_tape(rows as u32, run as u32, None).0.submit(&self.gpu);
         let computed = self.gpu.read(&self.xn_final, rows * run * d);
         let mut hidden = vec![0.0f32; self.b as usize * t * d];
         for (r, row) in computed.chunks(run * d).enumerate() {
@@ -3738,6 +3812,9 @@ impl Qwen {
     /// `model::training::TokenObjectives::enable_sparse_targets`: the head's extra targets, after which the recorded
     /// passes are recorded again to read them.
     pub fn enable_sparse_targets(&mut self, k: u32) -> Result<(), String> {
+        if self.head_skip {
+            return Err("qwen3: extra targets read every head chunk's log-probabilities, and head skipping is on".to_string());
+        }
         let had = self.sparse_targets.is_some();
         SparseTargets::enable(&mut self.sparse_targets, &self.gpu, self.head_ce.as_ref(), self.weighted_ce.is_some(), self.b * self.t, k, "qwen3")?;
         if !had && !self.decode_only {
@@ -5428,6 +5505,12 @@ impl model::Model for Qwen {
     }
     fn computed_tokens(&self) -> Option<u64> {
         Some(u64::from(self.batch_run()) * u64::from(self.run_len()))
+    }
+    fn enable_head_skipping(&mut self) -> Result<(), String> {
+        Qwen::enable_head_skipping(self)
+    }
+    fn eliminated_work(&self) -> Option<model::EliminatedWork> {
+        self.head_skip.then(|| Qwen::eliminated_work(self))
     }
     fn backward(&self) {
         Qwen::backward(self);

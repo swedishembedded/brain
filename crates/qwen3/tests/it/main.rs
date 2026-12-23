@@ -54,6 +54,7 @@ mod generate_host_peak;
 mod gguf_export_roundtrip;
 mod gguf_serving_real;
 mod gguf_vs_safetensors_real;
+mod head_skipping;
 mod head_tiled_backward;
 mod hf_export_roundtrip;
 mod hf_fixture;

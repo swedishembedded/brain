@@ -2043,9 +2043,16 @@ pub(crate) fn step_work_json(first_step: u32, step_work: &[model::StepWork]) -> 
                 "supervised_positions": w.supervised_positions,
                 "device_peak_bytes": w.device_memory.map(|m| m.peak_live),
                 "device_reserved_bytes": w.device_memory.map(|m| m.reserved),
+                "eliminated": eliminated_json(&w.eliminated),
             })
         })
         .collect()
+}
+
+/// Work the passes left out because it could not change the result ([`model::EliminatedWork`]): LM-head rows computed
+/// in neither pass and the FLOPs of the GEMMs not dispatched.
+fn eliminated_json(w: &model::EliminatedWork) -> serde_json::Value {
+    serde_json::json!({ "head_rows": w.head_rows, "forward_flops": w.forward_flops, "backward_flops": w.backward_flops })
 }
 
 /// The totals of [`step_work_json`] and the rates that follow from them: the numbers an optimization of the step is
@@ -2060,6 +2067,8 @@ pub(crate) fn work_json(step_work: &[model::StepWork]) -> serde_json::Value {
     // that overran.
     let padded: u64 = step_work.iter().map(model::StepWork::padded_tokens).sum();
     let supervised: u64 = step_work.iter().map(|w| w.supervised_positions).sum();
+    let mut eliminated = model::EliminatedWork::default();
+    step_work.iter().for_each(|w| eliminated += w.eliminated);
     let step_secs = prepare + forward + backward + optimizer;
     serde_json::json!({
         "steps": step_work.len(),
@@ -2072,6 +2081,7 @@ pub(crate) fn work_json(step_work: &[model::StepWork]) -> serde_json::Value {
         "computed_tokens": computed,
         "padded_tokens": padded,
         "supervised_positions": supervised,
+        "eliminated": eliminated_json(&eliminated),
         "useful_tokens_per_s": if step_secs > 0.0 { useful as f64 / step_secs } else { 0.0 },
         "computed_tokens_per_s": if step_secs > 0.0 { computed as f64 / step_secs } else { 0.0 },
     })
