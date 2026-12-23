@@ -127,6 +127,86 @@ fn a_checkpoint_saved_at_one_world_loads_into_another() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// One rank of a pretraining job's sharded optimizer over in-process ranks: built from `seed`, restored from the
+/// rank directories `restore` at its step when given, trained `steps` steps whose gradients are drawn from the rank's
+/// own generator (its state saved as the shard's `extra`, as the fit loop saves its draw position), and saved into
+/// `save/rank<r>` when given, the fit loop's layout of one state directory per rank. Every rank's parameters and
+/// final generator state.
+fn generator_ranks(world: usize, seed: u32, restore: Option<(&[PathBuf], u32)>, steps: u32, save: Option<&Path>) -> Vec<(Vec<Vec<f32>>, u64)> {
+    let coll = HostCollective::new(world);
+    std::thread::scope(|s| {
+        let handles: Vec<_> = (0..world)
+            .map(|rank| {
+                let coll = Arc::clone(&coll);
+                s.spawn(move || {
+                    let gpu = gpu_core::testgpu::dev(zero::KERNELS);
+                    let p = params(&gpu, seed, CollectiveDtype::F32);
+                    let handles: Vec<DeviceParam> = p.tensors.clone();
+                    let mut opt = ZeroOptimizer::new(p, Sharding::Gradients, StateTier::Host, &*coll, rank, UNIT).unwrap();
+                    let (first, mut generator) = match restore {
+                        Some((dirs, step)) => {
+                            let dirs: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+                            let extra = opt.restore_from(&*coll, &dirs, step).unwrap();
+                            (step, data::rng::Rng::from_state(extra["generator"].as_str().unwrap().parse().unwrap()))
+                        }
+                        None => (0, data::rng::Rng::new(100 + rank as u64)),
+                    };
+                    for t in first + 1..=first + steps {
+                        for h in &handles {
+                            zero::write_elems(&gpu, &h.grad, 0, &values(generator.next_u64() as u32, h.numel), CollectiveDtype::F32);
+                        }
+                        assert!(matches!(opt.step(&*coll, 1.0 + rank as f32, 1.0, &args(t)).unwrap(), StepOutcome::Applied { .. }), "step {t} on rank {rank}");
+                    }
+                    if let Some(root) = save {
+                        opt.save(&root.join(format!("rank{rank}")), serde_json::json!({ "generator": generator.state().to_string() })).unwrap();
+                    }
+                    (handles.iter().map(|h| zero::read_elems(&gpu, &h.value, 0, h.numel, CollectiveDtype::F32)).collect::<Vec<_>>(), generator.state())
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    })
+}
+
+fn rank_dirs(root: &Path, world: usize) -> Vec<PathBuf> {
+    (0..world).map(|r| root.join(format!("rank{r}"))).collect()
+}
+
+/// Spec (PT-B23): a pretraining run's sharded checkpoint, each rank's file in its own state directory, reshards from
+/// two ranks to three and from three back to two with every logical tensor's digest unchanged, and the parameters
+/// every new rank holds are the saved master. Resumed on its own layout, every rank continues from its own saved
+/// generator: the resumed run draws what the uninterrupted one drew and ends on the same parameters bit for bit.
+#[brain_testutil::test]
+fn a_pretraining_checkpoint_reshards_between_two_and_three_ranks_and_each_rank_continues_its_draws() {
+    let dir = scratch("reshard-pretrain");
+    let (two, three, back) = (dir.join("two"), dir.join("three"), dir.join("back"));
+    let saved = generator_ranks(2, 3, None, 2, Some(&two));
+    let at_two = zero::read_logical_in(&rank_dirs(&two, 2).iter().map(PathBuf::as_path).collect::<Vec<_>>(), 2).unwrap();
+    assert_eq!(at_two.master, saved[0].0, "the logical master is what the ranks hold");
+    assert_eq!(at_two.extras.len(), 2);
+    assert_ne!(at_two.extras[0], at_two.extras[1], "each rank saved its own generator");
+
+    let grown = generator_ranks(3, 9, Some((&rank_dirs(&two, 2), 2)), 0, Some(&three));
+    let at_three = zero::read_logical_in(&rank_dirs(&three, 3).iter().map(PathBuf::as_path).collect::<Vec<_>>(), 2).unwrap();
+    assert_eq!(at_three.digests(), at_two.digests(), "2 -> 3 changed a logical tensor");
+    assert_eq!(at_three.digests().len(), 3 * SIZES.len());
+    for (rank, (w, _)) in grown.iter().enumerate() {
+        assert_eq!(w, &at_two.master, "rank {rank} of three holds the saved master");
+    }
+    let shrunk = generator_ranks(2, 11, Some((&rank_dirs(&three, 3), 2)), 0, Some(&back));
+    let at_back = zero::read_logical_in(&rank_dirs(&back, 2).iter().map(PathBuf::as_path).collect::<Vec<_>>(), 2).unwrap();
+    assert_eq!(at_back.digests(), at_two.digests(), "3 -> 2 changed a logical tensor");
+    assert_eq!(shrunk[0].0, at_two.master);
+
+    let straight = generator_ranks(2, 3, None, 4, None);
+    let resumed = generator_ranks(2, 9, Some((&rank_dirs(&two, 2), 2)), 2, None);
+    for rank in 0..2 {
+        assert_eq!(resumed[rank].1, straight[rank].1, "rank {rank}'s generator stands where the uninterrupted run's does");
+        assert_eq!(resumed[rank].0, straight[rank].0, "rank {rank}'s parameters differ from the uninterrupted run's");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// bf16 parameters and gradients, on either tier: every rank gathers the same bytes, and they are the master rounded
 /// to bf16.
 #[brain_testutil::test]

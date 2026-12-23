@@ -125,7 +125,7 @@ pub use layout::{Piece, ShardLayout, Unit, CHUNK_WORDS};
 
 mod checkpoint;
 mod optimizer;
-pub use checkpoint::{commit_generation, read_logical, LogicalState};
+pub use checkpoint::{commit_generation, read_logical, read_logical_in, LogicalState};
 pub use optimizer::{read_elems, write_elems, DeviceParam, DeviceParams, ReducedStep, Reduction, StateTier, StepArgs, StepOutcome, UnitUpdate, ZeroOptimizer, KERNELS};
 
 /// The group a parameter-sharded model gathers and reduces its units over: shared, because the model holds it for

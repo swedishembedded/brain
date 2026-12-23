@@ -254,6 +254,16 @@ Done (WP-02 token data, data part of WP-09):
   bit against an oracle written from that definition (2-5 ranks, lengths that do not divide the world, an element
   whose ring sum differs from the rank-order sum), plus gather, broadcast and prompt failure of every rank when one
   disagrees or aborts (`model` lib `ringcollective::tests`). Not yet selectable by a job plan.
+- PT-B23 resharding and per-rank generator state (2026-12-23): `zero::read_logical_in` reads a step's shard files
+  from each rank's own directory (the fit loop's per-rank state layout) as well as one shared one;
+  `LogicalState::digests` (`sha256` of every logical master/moment tensor, layout-free) and `extras` (every saved
+  rank's `extra`); `ZeroOptimizer::restore_from` takes the directories, gives each rank its own `extra` back on an
+  unchanged layout and rank 0's after a reshard. Test `model` `it::zero_shard::
+  a_pretraining_checkpoint_reshards_between_two_and_three_ranks_and_each_rank_continues_its_draws`: digests equal
+  after 2 -> 3 and 3 -> 2, every new rank holds the saved master, and a resume at two ranks whose gradients are drawn
+  from per-rank generators ends bit-identical to the uninterrupted run. Open: the fit loop resumes only at the world
+  that saved (identity and generation manifests name it); a resharded resume needs the job layer to hand a restart
+  the previous generation's rank directories.
 
 Open from WP-02/WP-09 data:
 - The served `pretrain` names its corpus by blob digest (one JSONL file): a token corpus is a directory of
@@ -319,9 +329,9 @@ WP-07 architecture (B-016..B-020)
   forcing; LLAL on qwen35moe through PT-B14's `intermediate_head`.
 
 WP-09 distributed (B-025..B-035, CPU part)
-- PT-B23 Checkpoint resharding between world sizes
-  (`zero::checkpoint::read_logical`) for pretraining; per-rank generator state in the checkpoint; ring
-  all-reduce as a `Collective` on loopback; failure injection through `jobfault` on local processes.
+- PT-B23 the fit loop's resharded resume (the mechanism, the ring and the generator state are built, above):
+  world size out of the resume identity for a sharded run, the restart reading the previous world's rank
+  directories; failure injection through `jobfault` on local processes for a pretraining step.
 
 WP-10 accounting (B-037..B-041)
 - PT-B24 Operation ledger: forward, backward, optimizer, recomputation, evaluation and diagnostics FLOPs

@@ -226,7 +226,15 @@ measures the communication part of C9.
   latency-bound small ops, its measured bandwidth against the star across
   nodes (sealing at about 1.3 GB/s per connection is what it spreads), and the
   star's worker-side validation of every op.
-- Sharded optimizer state, and the tensor- and expert-parallel dimensions
+- Sharded optimizer state is built (`model::zero`: ZeRO-1/2 over the fit
+  loop's step transaction, ZeRO-3 through the layer-streamed resident build;
+  see C8 above); a checkpoint reshards between world sizes through
+  `zero::read_logical_in` (2026-12-23: per-rank directories, logical tensor
+  digests equal after 2 -> 3 and 3 -> 2, each rank's `extra` such as its
+  generator state kept and handed back on an unchanged layout). Open there:
+  the fit loop's resume still refuses another world (its run identity and the
+  job's generation manifests carry the world size, so a restart at another
+  size starts no resharding read). The tensor- and expert-parallel dimensions
   whose groups `Grid` already addresses. Expert parallelism has its forward
   (`model::moe::ep`, Delivered); open there: the backward (the same two
   exchanges in reverse around a grouped backward, which one device lacks too),

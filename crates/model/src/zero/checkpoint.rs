@@ -123,13 +123,27 @@ impl ZeroOptimizer {
     }
 
     /// Restore the state saved at `step` in `dir` and push the restored values into the model's parameters; returns
-    /// this rank's `extra`. When the saved layout is this one, this rank reads its own file; otherwise (another
-    /// world size or unit cap) every rank's file of that step is read and the logical tensors are sliced again
-    /// ([`read_logical`]), and the `extra` is rank 0's. Every rank calls it.
+    /// this rank's `extra`. [`Self::restore_from`] with every rank's file in one directory.
     pub fn restore(&mut self, coll: &dyn Collective, dir: &Path, step: u32) -> io::Result<serde_json::Value> {
-        let own = Self::shard_path(dir, step, self.rank, self.layout.world);
-        let saved = if own.exists() { Some(read_shard(&own)?).filter(|(h, _)| h.layout == self.layout) } else { None };
-        let extra = if let Some((header, mut tensors)) = saved {
+        self.restore_from(coll, &[dir], step)
+    }
+
+    /// Restore the state saved at `step`, its rank files in `dirs` (one directory for a job whose ranks share one,
+    /// or each rank's own, as the fit loop's per-rank state paths lay them out), and push the restored values into
+    /// the model's parameters. When the saved layout is this one, this rank reads its own file and gets its own
+    /// `extra` back (its generator state, say): a resumed run continues each rank's draws. Otherwise (another world
+    /// size or unit cap) every rank's file of that step is read and the logical tensors are sliced again
+    /// ([`read_logical_in`]); there is no saved rank this one continues, so the `extra` is rank 0's, and every saved
+    /// rank's is in [`LogicalState::extras`] for a caller that redistributes per-rank state itself. Every rank calls
+    /// it.
+    pub fn restore_from(&mut self, coll: &dyn Collective, dirs: &[&Path], step: u32) -> io::Result<serde_json::Value> {
+        let world = self.layout.world;
+        let own = dirs.iter().map(|d| Self::shard_path(d, step, self.rank, world)).find(|p| p.exists());
+        let saved = match &own {
+            Some(own) => Some(read_shard(own)?).filter(|(h, _)| h.layout == self.layout),
+            None => None,
+        };
+        let extra = if let (Some(own), Some((header, mut tensors))) = (own, saved) {
             for u in 0..self.units.len() {
                 let mut take = |kind: &str| tensors.remove(&format!("{kind}:{u}")).ok_or_else(|| invalid(&own, format!("no {kind} for unit {u}")));
                 let state = [take("master")?, take("m")?, take("v")?];
@@ -137,9 +151,9 @@ impl ZeroOptimizer {
             }
             header.extra
         } else {
-            let logical = read_logical(dir, step)?;
+            let logical = read_logical_in(dirs, step)?;
             if logical.names != self.layout.names || logical.numels != self.layout.numels {
-                return Err(io::Error::other(format!("{}: the checkpoint at step {step} holds other tensors than this model trains", dir.display())));
+                return Err(io::Error::other(format!("the checkpoint at step {step} holds other tensors than this model trains")));
             }
             let split = |what: &[Vec<f32>]| self.layout.split(what, self.rank).map_err(io::Error::other);
             let (master, m, v) = (split(&logical.master)?, split(&logical.m)?, split(&logical.v)?);
@@ -164,15 +178,49 @@ pub struct LogicalState {
     pub v: Vec<Vec<f32>>,
     /// Rank 0's `extra`.
     pub extra: serde_json::Value,
+    /// Every saved rank's `extra`, in rank order (its per-rank state, such as a generator).
+    pub extras: Vec<serde_json::Value>,
+}
+
+impl LogicalState {
+    /// The `sha256:<hex>` digest of every logical tensor's little-endian f32 bytes, keyed `<kind>:<name>` (`kind`
+    /// one of `master`, `m`, `v`): independent of the world size and unit cap that saved them, so two checkpoints of
+    /// one state under different layouts have equal digests.
+    pub fn digests(&self) -> BTreeMap<String, String> {
+        use sha2::{Digest, Sha256};
+        let mut out = BTreeMap::new();
+        for (kind, tensors) in KINDS.iter().zip([&self.master, &self.m, &self.v]) {
+            for (name, values) in self.names.iter().zip(tensors) {
+                let mut hash = Sha256::new();
+                for x in values {
+                    hash.update(x.to_le_bytes());
+                }
+                out.insert(format!("{kind}:{name}"), format!("sha256:{}", hex::encode(hash.finalize())));
+            }
+        }
+        out
+    }
 }
 
 /// Reassemble the logical tensors of the shards every rank saved at `step` in `dir`: the path a run with another
-/// layout resumes through. Every rank's file must be there, agree on the layout and the step, and cover its slice.
+/// layout resumes through. [`read_logical_in`] with one directory.
 pub fn read_logical(dir: &Path, step: u32) -> io::Result<LogicalState> {
+    read_logical_in(&[dir], step)
+}
+
+/// Reassemble the logical tensors of the shards every rank saved at `step`, found in any of `dirs` (each rank's own
+/// directory, or one they share). Every rank's file must be there exactly once, agree on the layout and the step, and
+/// cover its slice.
+pub fn read_logical_in(dirs: &[&Path], step: u32) -> io::Result<LogicalState> {
     let prefix = format!("shard-{step:08}-rank");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".safetensors"))).collect();
+    let mut files: Vec<PathBuf> = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        files.extend(entries.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".safetensors"))));
+    }
     files.sort();
-    let first = files.first().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{}: no shard saved at step {step}", dir.display())))?;
+    let where_ = || dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ");
+    let first = files.first().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{}: no shard saved at step {step}", where_())))?;
     let (head, _) = read_shard(first)?;
     let layout = head.layout;
     let world = layout.world;
@@ -187,7 +235,7 @@ pub fn read_logical(dir: &Path, step: u32) -> io::Result<LogicalState> {
         }
     }
     if by_rank.len() != world || by_rank.keys().copied().ne(0..world) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: step {step} has shards of ranks {:?}, its layout has {world}", dir.display(), by_rank.keys().collect::<Vec<_>>())));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: step {step} has shards of ranks {:?}, its layout has {world}", where_(), by_rank.keys().collect::<Vec<_>>())));
     }
     let mut gathered = Vec::new();
     for kind in KINDS {
@@ -200,8 +248,9 @@ pub fn read_logical(dir: &Path, step: u32) -> io::Result<LogicalState> {
     let v = gathered.pop().unwrap_or_default();
     let m = gathered.pop().unwrap_or_default();
     let master = gathered.pop().unwrap_or_default();
-    let extra = by_rank.remove(&0).map(|(h, _)| h.extra).unwrap_or_default();
-    Ok(LogicalState { names: layout.names, numels: layout.numels, step, master, m, v, extra })
+    let extras: Vec<serde_json::Value> = by_rank.into_values().map(|(h, _)| h.extra).collect();
+    let extra = extras.first().cloned().unwrap_or_default();
+    Ok(LogicalState { names: layout.names, numels: layout.numels, step, master, m, v, extra, extras })
 }
 
 /// Rank 0 names the shard files every rank saved at `step` in `dir` in one committed generation
