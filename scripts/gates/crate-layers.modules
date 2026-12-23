@@ -133,6 +133,7 @@ brain-model	probe	3
 brain-model	projgrad	3
 brain-model	rowemit	3
 brain-model	training	3
+brain-model	utility	3
 brain-model	adapter	4
 brain-model	gdn_mixer	4
 brain-model	gdn_segment	4

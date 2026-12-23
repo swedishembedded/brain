@@ -95,6 +95,7 @@ pub mod kl;
 pub mod lossw;
 pub mod lowprec;
 pub mod objectives;
+pub mod utility;
 pub mod lut4;
 pub mod gated_residual;
 pub mod glu;

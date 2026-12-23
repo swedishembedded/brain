@@ -518,7 +518,7 @@ let outcome = brain::ChatFullFineTune::from_pretrained("/models/qwen3-0.6b")
     .run()?;
 ```
 
-### Pretraining objectives
+### Pretraining objectives and document utility
 
 `brain::Pretrain` (the `study` feature) takes auxiliary objective terms beside the next-token loss:
 `.objectives(brain::ObjectiveSpec::parse(json)?)` with the JSON array the served `pretrain` action's `objectives`
@@ -528,6 +528,24 @@ hidden-state alignment, each with a weight and an interval of updates; see
 terms. A term the architecture's trainer cannot run is refused by name before training (today qwen3 runs them all).
 The step loss stays the next-token loss; `FineTuneProgress::terms` and `PretrainOutcome::terms` carry each term's
 `TermReport` (`name`, `weight`, unweighted `loss`, `contribution`, valid `tokens`, `active`, `from`, `until`).
+
+`brain::DocumentUtility` measures, for every document of a JSONL corpus, its loss under a checkpoint and the
+estimated inner product of its gradient with the gradient of a target corpus, through a random sketch of
+`sketch_dim` rows (no model-sized gradient is kept per document; each estimate's standard deviation is at most
+`relative_error_bound * |g_d| |g_T|`, `sqrt(2 / sketch_dim)`). The report carries the per-document `DocumentScore`s,
+the target loss and the measurement's cost (forwards, backwards, projected values, seconds). Any architecture with a
+full-parameter trainer runs it; no weight changes.
+
+```rust,ignore
+let report = brain::DocumentUtility::from_pretrained("local/my-base")
+    .corpus("candidates.jsonl")
+    .target("target.jsonl")
+    .rows(4).block(256).sketch_dim(1024).seed(7)
+    .run()?;
+for d in &report.documents {
+    println!("document {}: {:.3} nats/token, utility {:.4}", d.document, d.nll / f64::from(d.tokens), d.utility);
+}
+```
 
 ### Exporting a checkpoint as a quantized GGUF
 

@@ -298,3 +298,25 @@ fn pretraining_trains_auxiliary_objective_terms_and_reports_each() {
     let e = run(&ouro.checkpoint, "ouro").objectives(z).run().unwrap_err().to_string();
     assert!(e.contains("does not provide auxiliary objective terms"), "{e}");
 }
+
+/// Per-document loss and gradient utility (PT-B15) through the SDK: every document of the corpus is measured once
+/// (a document spanning rows reports the sum of its parts), its loss is its tokens' summed negative log-probability,
+/// the target corpus's loss and the measurement's cost and error bound are reported, and an out-of-range sketch is
+/// refused before anything loads.
+#[brain_testutil::test]
+fn every_document_gets_a_loss_and_a_gradient_utility_against_the_target() {
+    let dir = TempDir::new("document-utility");
+    write_corpus(&dir.join("corpus.jsonl"), 200, 0);
+    write_corpus(&dir.join("docs.jsonl"), 5, 0);
+    write_corpus(&dir.join("target.jsonl"), 3, 500);
+    let made = init("qwen3", &dir.join("corpus.jsonl"), &dir.join("base"), 7).unwrap();
+    let measure = |sketch: usize| brain::DocumentUtility::from_pretrained(made.checkpoint.to_str().unwrap()).corpus(dir.join("docs.jsonl")).target(dir.join("target.jsonl")).rows(2).block(16).sketch_dim(sketch).seed(5).device(crate::chat_fixture::cpu()).run();
+    let report = measure(256).unwrap();
+    assert_eq!(report.documents.iter().map(|d| d.document).collect::<Vec<_>>(), (0..5).collect::<Vec<_>>());
+    for d in &report.documents {
+        assert!(d.tokens > 0 && d.nll.is_finite() && d.nll > 0.0 && d.utility.is_finite(), "{d:?}");
+    }
+    assert!(report.target_loss > 0.0 && report.target_grad_norm > 0.0 && report.cost.backwards as usize >= report.documents.len(), "{report:?}");
+    assert!((report.relative_error_bound - (2.0f64 / 256.0).sqrt()).abs() < 1e-12);
+    assert!(measure(0).unwrap_err().to_string().contains("sketch_dim"));
+}

@@ -84,6 +84,20 @@ term and reports it, ouro refused through the capability). Open: the terms run o
 (`rows x vocab x d` per logit term per step): a device path for real vocabularies; heads in the resume state; ouro
 and other families opting in; a cached top-K teacher instead of a live teacher forward.
 
+PT-B15 per-document loss and gradient utility (done 2026-12-22): `model::utility`: `document_losses` (segment sums of
+`batch_token_logprobs`), `GradientSketch` (Rademacher `+-1/sqrt(k)` entries hashed from seed, parameter name,
+element and row, never stored; `O(P k)` per projection), `UtilityTracker` (per document one forward and one backward
+with the other labels ignored, `k` numbers kept; the target sketch refreshed every `refresh_every` updates and
+stamped with the update; cost reported as forwards, backwards, projected values, seconds). SDK
+`brain::DocumentUtility` (packs a JSONL corpus into rows, documents spanning rows summed, any family with a
+full-parameter trainer through `ChatEntry::utility`). Tests: `qwen3/tests/it/document_utility.rs` (document losses
+equal masked full forwards and sum to their row; estimates within `6 sqrt(2/k) |g_d| |g_T|` of the exact inner
+products of exact per-example gradients read from the model, k = 4096; refresh and refusal), `model::utility` unit
+tests (segment sums, sketch unbiased over 2000 seeds with a stated bound, order-free), `sdk/tests/it/
+from_scratch.rs::every_document_gets_a_loss_and_a_gradient_utility_against_the_target`. Open: a served action
+(admission, footprint and API-security tests not written); utility measured inside a running pretrain (the tracker
+supports refresh, nothing drives it from the fit loop); the per-document backward costs one backward per document.
+
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
 
@@ -174,9 +188,6 @@ WP-05 optimizers and schedules (B-007..B-011, B-010)
   update/weight ratio, finite counts, orthogonalization residual, effective rank; their cost in `work`.
 
 WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
-- PT-B15 Per-document loss and gradient utility: per-example loss from `batch_token_logprobs`; gradient
-  inner products against a target gradient through a bounded sketch (no model-sized gradient per
-  document), checked against exact per-example gradients on a tiny model.
 - PT-B16 Run control: a versioned control handle (sampling weights, learning-rate scale, checkpoint now,
   stop after) applied at step boundaries and recorded in the resume state.
 - PT-B17 Initialization spec (distribution, std, depth scaling, muP multipliers) and `FROM_SCRATCH` for

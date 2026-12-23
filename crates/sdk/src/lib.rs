@@ -262,6 +262,12 @@ pub mod from_scratch;
 #[cfg(feature = "study")]
 pub use from_scratch::{ModelInit, ModelInitOutcome, Pretrain, PretrainOutcome};
 #[cfg(feature = "study")]
+pub mod document_utility;
+#[cfg(feature = "study")]
+mod utility_fit;
+#[cfg(feature = "study")]
+pub use document_utility::{DocumentScore, DocumentUtility, DocumentUtilityReport};
+#[cfg(feature = "study")]
 mod optimize;
 #[cfg(feature = "study")]
 pub use optimize::{DeployedLoss, ExcludedTier, ModelOptimizer, ModelOptimizerOutcome, OptimizerProgress, Recovery};
