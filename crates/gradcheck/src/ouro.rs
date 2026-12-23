@@ -28,10 +28,18 @@ pub fn check_ouro(seed: u64) -> Report {
 /// [`check_ouro`] with the exit-entropy term at weight `beta` ([`model::Model::set_exit_entropy`]) and a third of
 /// the positions unsupervised, so the term counts only the rows the task loss counts.
 pub fn check_ouro_exit_entropy(seed: u64, beta: f32) -> Report {
-    use ouro::model::Ouro;
-    use ouro::OuroConfig;
+    check_ouro_config(ouro::OuroConfig::tiny(), seed, beta)
+}
 
-    let cfg = OuroConfig::tiny();
+/// [`check_ouro`] with the core mirrored ([`model::looped::Arrangement::Mirror`]): odd passes visit the layers in
+/// reverse, so each layer's gradient sums uses at different depths in a different order.
+pub fn check_ouro_mirrored(seed: u64) -> Report {
+    check_ouro_config(ouro::OuroConfig { loop_arrangement: model::looped::Arrangement::Mirror, ..ouro::OuroConfig::tiny() }, seed, 0.0)
+}
+
+fn check_ouro_config(cfg: ouro::OuroConfig, seed: u64, beta: f32) -> Report {
+    use ouro::model::Ouro;
+
     let init = ouro::init::init_weights(&cfg, seed);
     let mut model = Ouro::new_train(cfg, 2, 4, &init);
     model::Model::set_exit_entropy(&mut model, beta).expect("ouro takes an exit-entropy weight");

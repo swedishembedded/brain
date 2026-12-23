@@ -14,7 +14,7 @@
 //! projection. The **same** 48 layers run on every step, so the layer count is
 //! a shape fact while `total_ut_steps` is the compute axis.
 
-use model::looped::{Attention, LoopShape, VisitPlan};
+use model::looped::{Arrangement, Attention, LoopShape, VisitPlan};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +36,9 @@ pub struct OuroConfig {
     /// (`early_exit_threshold`; 1.0 selects the final pass).
     pub early_exit_threshold: f32,
     pub tie_embeddings: bool,
+    /// The order each pass runs the stack in (`loop_arrangement`: `"repeat"`, the released model, or `"mirror"`,
+    /// odd passes in reverse: the U-shaped core of [`Arrangement::Mirror`]).
+    pub loop_arrangement: Arrangement,
 }
 
 const CONFIG_KEYS: &[&str] = &[
@@ -70,6 +73,7 @@ impl OuroConfig {
             total_ut_steps: 3,
             early_exit_threshold: 1.0,
             tie_embeddings: false,
+            loop_arrangement: Arrangement::Repeat,
         }
     }
 
@@ -89,6 +93,7 @@ impl OuroConfig {
             total_ut_steps: 4,
             early_exit_threshold: 1.0,
             tie_embeddings: false,
+            loop_arrangement: Arrangement::Repeat,
         }
     }
 
@@ -131,6 +136,11 @@ impl OuroConfig {
             total_ut_steps: u("total_ut_steps").unwrap_or(4).max(1),
             early_exit_threshold: v["early_exit_threshold"].as_f64().unwrap_or(1.0) as f32,
             tie_embeddings: v["tie_word_embeddings"].as_bool().unwrap_or(false),
+            loop_arrangement: match v.get("loop_arrangement").map(|a| a.as_str()) {
+                None | Some(Some("repeat")) => Arrangement::Repeat,
+                Some(Some("mirror")) => Arrangement::Mirror,
+                Some(other) => return Err(format!("ouro config: loop_arrangement {other:?} is not \"repeat\" or \"mirror\"")),
+            },
         };
         cfg.validate()?;
         Ok(cfg)
@@ -162,15 +172,15 @@ impl OuroConfig {
         Ok(())
     }
 
-    /// The visit plan: the whole stack looped `total_ut_steps` times (no prelude, no coda), full causal attention in
-    /// every layer. Every pass's visits own their KV slots.
+    /// The visit plan: the whole stack looped `total_ut_steps` times (no prelude, no coda) in [`Self::loop_arrangement`],
+    /// full causal attention in every layer. Every pass's visits own their KV slots.
     pub fn visit_plan(&self) -> Result<VisitPlan, String> {
-        VisitPlan::uniform(LoopShape::whole_stack(self.n_layers as usize, self.total_ut_steps as usize), Attention::Full).map_err(|e| format!("ouro config: {e}"))
+        Ok(VisitPlan::uniform(LoopShape::whole_stack(self.n_layers as usize, self.total_ut_steps as usize), Attention::Full).map_err(|e| format!("ouro config: {e}"))?.arranged(self.loop_arrangement))
     }
 
     /// The released config's own spelling, for a checkpoint card.
     pub fn to_json(&self) -> Value {
-        serde_json::json!({
+        let mut v = serde_json::json!({
             "architectures": ["OuroForCausalLM"],
             "model_type": "ouro",
             "vocab_size": self.vocab,
@@ -187,7 +197,12 @@ impl OuroConfig {
             "total_ut_steps": self.total_ut_steps,
             "early_exit_threshold": self.early_exit_threshold,
             "tie_word_embeddings": self.tie_embeddings,
-        })
+        });
+        // Written only when it differs from the released model, so a released configuration round-trips unchanged.
+        if self.loop_arrangement == Arrangement::Mirror {
+            v["loop_arrangement"] = serde_json::json!("mirror");
+        }
+        v
     }
 
     /// `(name, numel)` in forward order. Every layer carries four RMSNorms
@@ -237,6 +252,13 @@ mod tests {
         let back = OuroConfig::from_json(&cfg.to_json()).expect("tiny config parses");
         assert_eq!(back, cfg);
         assert_eq!(cfg.group(), 1);
+        assert!(cfg.to_json().get("loop_arrangement").is_none(), "the released spelling is unchanged");
+        let mirrored = OuroConfig { loop_arrangement: Arrangement::Mirror, ..cfg.clone() };
+        assert_eq!(OuroConfig::from_json(&mirrored.to_json()).unwrap(), mirrored);
+        assert_eq!(mirrored.visit_plan().unwrap().visits().iter().map(|v| v.layer).collect::<Vec<_>>(), [0, 1, 1, 0, 0, 1]);
+        let mut bad = cfg.to_json();
+        bad["loop_arrangement"] = serde_json::json!("spiral");
+        assert!(OuroConfig::from_json(&bad).unwrap_err().contains("loop_arrangement"));
     }
 
     #[test]
