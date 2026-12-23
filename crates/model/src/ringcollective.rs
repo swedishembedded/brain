@@ -458,6 +458,7 @@ mod tests {
 
     /// Rank `rank`'s contribution: values of very different magnitudes, so the order of a sum shows in its bits.
     fn contribution(rank: usize, n: usize) -> Vec<f32> {
+        // seed: a fixed stream per rank, so a failing order reproduces
         let mut lcg = data::rng::Lcg::new(17 + rank as u64);
         (0..n).map(|i| lcg.signed() * 10f32.powi((i % 9) as i32 - 3)).collect()
     }

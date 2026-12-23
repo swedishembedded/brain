@@ -264,6 +264,15 @@ Done (WP-02 token data, data part of WP-09):
   from per-rank generators ends bit-identical to the uninterrupted run. Open: the fit loop resumes only at the world
   that saved (identity and generation manifests name it); a resharded resume needs the job layer to hand a restart
   the previous generation's rank directories.
+- PT-B23 data-parallel equivalence and failure injection for a pretraining step (2026-12-23): two ranks, each
+  training one record (1 and 5 supervised positions) and weighted by its supervised positions in the reduction (the
+  fit loop's `reduce_grads_weighted`), apply the gradient one model training both records applies, within 1e-4
+  relative (`qwen3` `it::accumulation_normalisation::data_parallel_ranks_with_unequal_token_counts_*`). A two-process
+  qwen3 pretraining job over a token corpus (causal-LM document windows, each rank its shard) loses a rank inside the
+  all-reduce, after the vote, and after its state is durable but before the commit: the survivor exits 75 without
+  applying an unagreed step, the newest committed generation is the step before with equal, verifying files on both
+  ranks, and the restarted job ends on the uninterrupted run's weights bit for bit (`qwen3`
+  `it::pretrain_faults`, the shared `conformance_faults` harness).
 
 Open from WP-02/WP-09 data:
 - The served `pretrain` names its corpus by blob digest (one JSONL file): a token corpus is a directory of
@@ -329,9 +338,9 @@ WP-07 architecture (B-016..B-020)
   forcing; LLAL on qwen35moe through PT-B14's `intermediate_head`.
 
 WP-09 distributed (B-025..B-035, CPU part)
-- PT-B23 the fit loop's resharded resume (the mechanism, the ring and the generator state are built, above):
-  world size out of the resume identity for a sharded run, the restart reading the previous world's rank
-  directories; failure injection through `jobfault` on local processes for a pretraining step.
+- PT-B23 the fit loop's resharded resume (the mechanism, the ring, the generator state, the equivalence and the
+  failure injection are built, above): world size out of the resume identity for a sharded run, the restart
+  reading the previous world's rank directories.
 
 WP-10 accounting (B-037..B-041)
 - PT-B24 Operation ledger: forward, backward, optimizer, recomputation, evaluation and diagnostics FLOPs

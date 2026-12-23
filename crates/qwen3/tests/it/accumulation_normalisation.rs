@@ -18,12 +18,17 @@
 //!
 //! Both accumulation paths of the shared loop's objective are held to it: one
 //! model running the micro-batches in turn, and a two-stage pipeline running
-//! them overlapped across its stages (`Model::accumulate_overlapped`). The
-//! stages share the ambient device, so the test runs on the CPU backend.
+//! them overlapped across its stages (`Model::accumulate_overlapped`), and a
+//! data-parallel step whose two ranks each train one record and are weighted
+//! by their supervised positions in the reduction (`reduce_grads_weighted`, the
+//! fit loop's). The stages and ranks share the ambient device, so the test runs
+//! on the CPU backend.
 
 use std::path::Path;
 
-use model::{Batch, Model, Objective, Pipeline, PipelineModel, Shard, IGNORE};
+use std::sync::Arc;
+
+use model::{Batch, HostCollective, Model, Objective, Pipeline, PipelineModel, Shard, IGNORE};
 use qwen3::{Qwen, QwenConfig};
 
 const BLOCK: u32 = 8;
@@ -82,6 +87,7 @@ fn accumulated<M: Model>(model: &M, dir: &Path, read: impl Fn(&M, &str) -> Vec<f
     // seed: any; an epoch of two draws holds both records in either order
     objective.begin(5, 0);
     model.zero_grads();
+    // seed: the same draw as the epoch order's, so the step is reproducible
     let mut rng = data::rng::Rng::new(5);
     objective.micro_steps(model, &mut rng, 2);
     model.poll_wait();
@@ -126,5 +132,52 @@ fn overlapped_pipeline_micro_batches_descend_the_per_token_mean_of_the_step() {
     let got = accumulated(&pipe, &dir, |m, n| m.pipeline().reduced_grad(n));
     assert_eq!(pipe.overlapped_steps(), 1, "the micro-batches ran overlapped across the stages");
     assert_matches_reference("two-stage pipeline", &got);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Every trained tensor's gradient, by name.
+type Gradients = Vec<(String, Vec<f32>)>;
+
+/// Spec (PT-B23): one data-parallel step over two ranks equals one rank training the whole step. Each rank trains
+/// its shard of the record stream (one record each: one supervised position and five) and the reduction weighs each
+/// rank's per-token mean by its supervised positions, so every rank applies the per-token mean of the whole step
+/// within the same tolerance as the single-model paths; the unweighted mean of the ranks' means would weigh the
+/// short record's token five times as much as each long one's.
+#[brain_testutil::test]
+fn data_parallel_ranks_with_unequal_token_counts_descend_the_per_token_mean_of_the_step() {
+    let dir = dataset("data-parallel");
+    let cfg = cfg();
+    let init = qwen3::init_weights(&cfg, 7);
+    let coll = HostCollective::new(2);
+    let per_rank: Vec<(Gradients, u64)> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..2)
+            .map(|rank| {
+                let (coll, dir, cfg, init) = (Arc::clone(&coll), &dir, &cfg, &init);
+                s.spawn(move || {
+                    let model = Qwen::new(cfg.clone(), 1, BLOCK, init);
+                    let opts = model::FitOpts { batch_size: 1, block_size: BLOCK, grad_accum: 1, ..Default::default() };
+                    let (train, val, bcfg, _, itos) = model::load_dataset_with_itos(dir, &opts).unwrap();
+                    let mut objective = model::causal_lm::<Qwen>(train, val, bcfg, itos);
+                    objective.shard(rank, 2).unwrap();
+                    // seed: any; an epoch of two draws gives each rank one record
+                    objective.begin(5, 0);
+                    model.zero_grads();
+                    // seed: the draw the epoch order above deals each rank its record from
+                    objective.micro_steps(&model, &mut data::rng::Rng::new(5), 1);
+                    model.poll_wait();
+                    let supervised = objective.step_work().expect("the causal-LM objective counts its tokens").supervised_positions;
+                    model::reduce_grads_weighted(&model, &*coll, rank, supervised as f32, 0.0).unwrap();
+                    (cfg.param_list().into_iter().map(|(name, _)| (name.clone(), model.read_grad(&name))).collect(), supervised)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut counts: Vec<u64> = per_rank.iter().map(|(_, n)| *n).collect();
+    counts.sort_unstable();
+    assert_eq!(counts, [1, 5], "each rank trained one record of the step");
+    for (rank, (grads, _)) in per_rank.iter().enumerate() {
+        assert_matches_reference(&format!("data-parallel rank {rank}"), grads);
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -90,6 +90,7 @@ mod mm_splice_regions;
 mod no_kernel_names;
 mod parity;
 mod peft_export;
+mod pretrain_faults;
 mod real_full_ft_precision;
 mod real_resident_full_ft;
 mod replay_sessions;

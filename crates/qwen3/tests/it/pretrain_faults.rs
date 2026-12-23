@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+//
+// Swedish Embedded AB implements solutions for pretraining jobs that lose a rank without corrupting their model or
+// their checkpoints for its clients. If your team needs expertise in fault-tolerant distributed pretraining then you
+// can procure our services by sending an email to info@swedishembedded.com.
+
+//! Spec (PT-B23): a two-rank qwen3 pretraining job (causal-LM steps over a token corpus, each rank training its
+//! shard of the document windows) loses a rank at the points a step can lose one, and is restarted.
+//!
+//! The ranks are OS processes over loopback (this test binary re-executed by `model::conformance_faults`), committing
+//! their exact-resume state every step. One rank fails at step [`FAULT_STEP`]: killed inside the gradient all-reduce,
+//! killed after the ranks agreed to apply the step, or killed once its state of the step is durable but before the
+//! job's commit. In every case:
+//!
+//! - the survivor exits with the restart status, and before the agreement it applied nothing (no partially applied
+//!   update);
+//! - the newest generation the job committed is the step before the fault, every rank's file of it verifies and holds
+//!   the same weights (no committed incomplete generation, even when one rank's state of the failed step is durable);
+//! - the job restarted with the same arguments resumes from that generation and ends with the uninterrupted run's
+//!   weights bit for bit (the host transport sums in a fixed order).
+
+use std::path::{Path, PathBuf};
+
+use model::conformance_faults::{FaultJob, RankArgs};
+use model::jobfault::RESTART_STATUS;
+use model::{CheckpointIdentity, GradSync, Model};
+use qwen3::{Qwen, QwenConfig};
+
+const CHILD: &str = "pretrain_faults::rank_process";
+const STEPS: u32 = 5;
+/// The step every fault happens in.
+const FAULT_STEP: u32 = 3;
+const BATCH: u32 = 2;
+const BLOCK: u32 = 8;
+const VOCAB: u32 = 61;
+const TOKENIZER: &str = "sha256:7777777777777777777777777777777777777777777777777777777777777777";
+
+fn cfg() -> QwenConfig {
+    QwenConfig { vocab: VOCAB, block_size: BLOCK, max_position_embeddings: BLOCK, ..QwenConfig::tiny() }
+}
+
+fn opts() -> model::FitOpts {
+    // seed: every rank and every restart must start from the same weights and draw the same windows
+    model::FitOpts { steps: STEPS, batch_size: BATCH, block_size: BLOCK, lr: 1e-2, warmup: 0, eval_interval: 0, seed: 23, ..Default::default() }
+}
+
+/// A prepared pretraining dataset: training and held-out token corpora of documents of uneven lengths.
+fn corpus_dataset(root: &Path) -> PathBuf {
+    let dir = root.join("prepared");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (split, documents) in [("train", 24usize), ("val", 2)] {
+        let spec = data::token_shard::CorpusSpec { tokenizer: TOKENIZER.to_string(), vocab_size: u64::from(VOCAB), domains: vec!["text".to_string()], shard_tokens: 64 };
+        let path = root.join(format!("{split}.tokens"));
+        let mut writer = data::token_shard::CorpusWriter::create(&path, spec).unwrap();
+        for d in 0..documents {
+            let tokens: Vec<u32> = (0..9 + 3 * (d % 4)).map(|t| ((d * 7 + t * 3) % VOCAB as usize) as u32).collect();
+            writer.push_document(data::token_shard::source_digest(&d.to_le_bytes()), "text", &tokens).unwrap();
+        }
+        writer.finish().unwrap();
+        let corpus = data::token_shard::TokenCorpus::open(&path, TOKENIZER).unwrap();
+        data::token_shard::write_split_corpus(&dir, split, &corpus).unwrap();
+    }
+    std::fs::write(dir.join("meta.json"), data::binio::Meta::vocab_only(VOCAB as usize)).unwrap();
+    dir
+}
+
+fn job(root: &Path, name: &str, data: &Path) -> FaultJob {
+    FaultJob::new(root.join(name), &format!("qwen3-pretrain-faults-{name}"), 2, false, CHILD, vec![format!("--data={}", data.display())]).unwrap()
+}
+
+type Weights = Vec<(String, Vec<f32>)>;
+
+fn final_weights(job: &FaultJob, rank: usize) -> Weights {
+    let model = Qwen::load(job.dir.join(format!("replica-{rank}.safetensors")).to_str().unwrap(), BATCH, BLOCK);
+    model.param_names().into_iter().map(|n| (n.clone(), model.read_weight(&n))).collect()
+}
+
+/// Lose a rank to `fault`, check what the failure left, restart the job and compare it with `reference`.
+fn lose_and_restart(root: &Path, data: &Path, name: &str, fault: &str, survivor_may_apply: bool, reference: &Weights) {
+    let job = job(root, name, data);
+    let status = job.run(0, &[None, Some(fault)]);
+    assert_eq!(status[0], Some(RESTART_STATUS), "{name}: the survivor exits with the restart status; log:\n{}", job.log(0, 0));
+    assert_ne!(status[1], Some(0), "{name}: the faulty rank did not finish");
+    if survivor_may_apply {
+        assert!(job.phases(0).contains(&format!("reduced {FAULT_STEP}\n")), "{name}: the update followed the vote; phases:\n{}", job.phases(0));
+    } else {
+        assert!(!job.phases(0).contains(&format!("applied {FAULT_STEP}\n")), "{name}: the survivor applied step {FAULT_STEP} although its peer was lost before agreeing to it");
+    }
+    let (step, files) = job.committed("state.safetensors");
+    assert_eq!(step, FAULT_STEP - 1, "{name}: the newest commit is the last step every rank made durable");
+    let weights: Vec<Weights> = files
+        .iter()
+        .map(|f| {
+            let st = checkpoint::st::load_safetensors(f.to_str().unwrap()).unwrap();
+            assert_eq!(st.config()["step"], step, "{name}: a committed file is of the committed step");
+            let mut w: Weights = st.tensors.iter().filter(|(n, _)| n.starts_with("w:")).map(|(n, v)| (n.clone(), v.clone())).collect();
+            w.sort_by(|a, b| a.0.cmp(&b.0));
+            w
+        })
+        .collect();
+    assert_eq!(weights[0], weights[1], "{name}: every rank's committed state holds the same weights");
+
+    let status = job.run(1, &[None, None]);
+    assert_eq!(status, [Some(0), Some(0)], "{name}: the restarted job completes; logs:\n{}\n{}", job.log(0, 1), job.log(1, 1));
+    assert!(job.log(0, 1).contains(&format!("rebuilding from committed generation {}", FAULT_STEP - 1)), "{name}: {}", job.log(0, 1));
+    for rank in 0..2 {
+        assert!(final_weights(&job, rank) == *reference, "{name}: rank {rank} ends with the uninterrupted run's weights");
+    }
+    std::fs::remove_dir_all(&job.dir).ok();
+}
+
+#[brain_testutil::test]
+fn a_pretraining_job_that_loses_a_rank_commits_no_partial_step_and_resumes_where_it_would_have_been() {
+    let root = brain_testutil::Scratch::dir("brain-qwen3-pretrain-faults");
+    let data = corpus_dataset(root.path());
+    let reference = {
+        let job = job(root.path(), "reference", &data);
+        assert_eq!(job.run(0, &[None, None]), [Some(0), Some(0)], "the uninterrupted run; logs:\n{}\n{}", job.log(0, 0), job.log(1, 0));
+        let weights = final_weights(&job, 0);
+        assert!(final_weights(&job, 1) == weights, "the replicas agree");
+        assert!(job.phases(0).contains(&format!("committed {STEPS}\n")), "every step was committed");
+        weights
+    };
+    lose_and_restart(root.path(), &data, "killed-in-all-reduce", "kill-in-reduce", false, &reference);
+    lose_and_restart(root.path(), &data, "killed-after-agreement", "kill-after-agreement", true, &reference);
+    lose_and_restart(root.path(), &data, "killed-before-commit", "kill-after-state-saved", true, &reference);
+}
+
+/// The rank process: one rank of the job in `--dir`, with an optional `--fault`, its collective wrapped by the
+/// harness so the fault fires in [`FAULT_STEP`].
+#[brain_testutil::test]
+#[ignore = "runs as a child process of the pretraining fault test"]
+fn rank_process() {
+    let Some(args) = RankArgs::from_env() else { return };
+    let data = PathBuf::from(args.flag("data").expect("--data"));
+    let rank = args.rank;
+    let (context, faulty) = args.join(false, FAULT_STEP);
+    let observe = |phase, step| faulty.observe(phase, step);
+    let identity = context.plan().identity();
+    let sync = GradSync { collective: &faulty, rank, checkpoint: Some(CheckpointIdentity { job: &context.plan().job, plan: &identity }), observer: Some(&observe) };
+    let state = args.dir.join("state.safetensors");
+    let out = args.dir.join(format!("replica-{rank}.safetensors"));
+    let opts = opts();
+    let run = || -> std::io::Result<()> {
+        let (train, val, bcfg, _, itos) = model::load_dataset_with_itos(&data, &opts)?;
+        let cfg = cfg();
+        let m = Qwen::new(cfg.clone(), BATCH, BLOCK, &qwen3::init_weights(&cfg, 7));
+        let control = model::FitControl { state: Some(&state), state_every: 1, grad_sync: Some(sync), ..Default::default() };
+        // Each rank writes its own replica: the loop publishes a run's model from rank 0 only.
+        let (_, trained) = model::fit_controlled(m, model::causal_lm::<Qwen>(train, val, bcfg, itos), &opts, None, control)?;
+        Model::save(&trained, out.to_str().expect("a UTF-8 path"));
+        Ok(())
+    };
+    args.exit(run());
+}

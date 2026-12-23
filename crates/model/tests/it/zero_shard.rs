@@ -149,6 +149,7 @@ fn generator_ranks(world: usize, seed: u32, restore: Option<(&[PathBuf], u32)>, 
                             let extra = opt.restore_from(&*coll, &dirs, step).unwrap();
                             (step, data::rng::Rng::from_state(extra["generator"].as_str().unwrap().parse().unwrap()))
                         }
+                        // seed: each rank its own fixed stream, which the resumed run must continue
                         None => (0, data::rng::Rng::new(100 + rank as u64)),
                     };
                     for t in first + 1..=first + steps {
