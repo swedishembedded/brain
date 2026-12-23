@@ -87,6 +87,7 @@ brain-model	kv_compress	1
 brain-model	layer_stream	1
 brain-model	lightning_index	1
 brain-model	logitscale	1
+brain-model	hires	1
 brain-model	init_spec	1
 brain-model	looped	1
 brain-model	lossw	1

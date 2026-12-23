@@ -23,7 +23,9 @@
 //! when the plan [`VisitPlan::revisits`] a layer (`model::streamed::RevisitingPass`).
 //!
 //! A whole-stack loop (every layer looped) is a plan with no prelude and no coda; a prelude/core/coda model is the
-//! general case. What a model does between passes (re-injecting an input, a norm and a readout per pass, messages
+//! general case. [`VisitPlan::arranged`] runs the core U-shaped ([`Arrangement::Mirror`]), [`VisitPlan::with_loop_memory`]
+//! lets a core visit attend to its layer's earlier passes ([`LoopMemory::SameLayer`], cross-loop KV memory) and
+//! [`VisitPlan::forced`] is the plan cut to fewer passes (loop forcing). What a model does between passes (re-injecting an input, a norm and a readout per pass, messages
 //! from the previous pass) is the model's: the plan says where a pass starts and ends ([`VisitPlan::pass`]).
 
 use std::ops::Range;
@@ -96,12 +98,32 @@ impl LoopShape {
     }
 }
 
+/// What a core visit's attention reads besides its own slot's history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LoopMemory {
+    /// Its own slot only.
+    Own,
+    /// Cross-loop KV memory: also the slots of every earlier visit of the same physical layer (its earlier passes).
+    SameLayer,
+}
+
+/// The order the core layers run in each pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Arrangement {
+    /// Every pass runs the core layers in stored order.
+    Repeat,
+    /// U-shaped: even passes run the core in stored order, odd passes in reverse, so consecutive passes meet at the
+    /// same layer and the stack reads down and back up.
+    Mirror,
+}
+
 /// Every visit of a [`LoopShape`] in forward order, with its attention and state slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VisitPlan {
     shape: LoopShape,
     visits: Vec<Visit>,
     slots: usize,
+    memory: LoopMemory,
 }
 
 impl VisitPlan {
@@ -133,7 +155,70 @@ impl VisitPlan {
             push(layer, Segment::Coda, 0)?;
         }
         let slots = visits.len();
-        Ok(VisitPlan { shape, visits, slots })
+        Ok(VisitPlan { shape, visits, slots, memory: LoopMemory::Own })
+    }
+
+    /// The core visits in `arrangement`: [`Arrangement::Mirror`] reverses the layer order of every odd pass (each
+    /// visit keeps its logical index and slot; only the physical layer it reads changes).
+    pub fn arranged(mut self, arrangement: Arrangement) -> VisitPlan {
+        if arrangement == Arrangement::Mirror {
+            let core = self.shape.layers_of(Segment::Core);
+            for v in self.visits.iter_mut().filter(|v| v.segment == Segment::Core && v.pass % 2 == 1) {
+                v.layer = core.end - 1 - (v.layer - core.start);
+            }
+        }
+        self
+    }
+
+    /// Core visits read `memory` besides their own slot ([`Self::memory_slots`]).
+    pub fn with_loop_memory(mut self, memory: LoopMemory) -> VisitPlan {
+        self.memory = memory;
+        self
+    }
+
+    pub fn loop_memory(&self) -> LoopMemory {
+        self.memory
+    }
+
+    /// The slots whose keys and values visit `index` reads besides its own, in forward order: under
+    /// [`LoopMemory::SameLayer`], the distinct slots of the earlier core visits of its physical layer; empty for a
+    /// prelude or coda visit and under [`LoopMemory::Own`].
+    pub fn memory_slots(&self, index: usize) -> Vec<usize> {
+        let v = self.visits[index];
+        if self.memory == LoopMemory::Own || v.segment != Segment::Core {
+            return Vec::new();
+        }
+        let mut slots: Vec<usize> = Vec::new();
+        for earlier in self.visits[..index].iter().filter(|e| e.segment == Segment::Core && e.layer == v.layer) {
+            if earlier.slot != v.slot && !slots.contains(&earlier.slot) {
+                slots.push(earlier.slot);
+            }
+        }
+        slots
+    }
+
+    /// Loop forcing: the plan with its core run exactly `passes` times (1 to the shape's passes), same arrangement of
+    /// visits, slots and memory over the passes it keeps; what a training step forced to stop after `passes` loops runs
+    /// before the coda.
+    pub fn forced(&self, passes: usize) -> Result<VisitPlan, String> {
+        if passes == 0 || passes > self.shape.passes {
+            return Err(format!("visit plan: {passes} forced passes; the plan runs 1 to {}", self.shape.passes));
+        }
+        let shape = LoopShape { passes, ..self.shape };
+        let keep = |v: &&Visit| v.segment != Segment::Core || v.pass < passes;
+        let mut visits: Vec<Visit> = self.visits.iter().filter(keep).copied().collect();
+        // Renumber logical indices; a slot keeps its number unless it belonged to a dropped visit only, so slots are
+        // renumbered densely in first-use order.
+        let mut map: Vec<Option<usize>> = vec![None; self.slots];
+        let mut slots = 0;
+        for (i, v) in visits.iter_mut().enumerate() {
+            v.index = i;
+            v.slot = *map[v.slot].get_or_insert_with(|| {
+                slots += 1;
+                slots - 1
+            });
+        }
+        Ok(VisitPlan { shape, visits, slots, memory: self.memory })
     }
 
     /// [`VisitPlan::new`] with every layer running `attention`.
@@ -282,6 +367,28 @@ mod tests {
 
     /// Spec: shared core slots cycle over the core visits; prelude and coda slots stay their own; more slots than
     /// core visits is the unshared plan.
+    /// Spec (MoLT options): a mirrored core reads its layers down and back up on alternate passes; cross-loop memory
+    /// gives a core visit the slots of its layer's earlier passes; a forced plan runs fewer passes with dense slots.
+    #[test]
+    fn mirrored_cores_cross_loop_memory_and_forced_passes() {
+        let shape = LoopShape { prelude: 1, core: 3, coda: 1, passes: 3 };
+        let plan = VisitPlan::uniform(shape, Attention::Full).unwrap().arranged(Arrangement::Mirror).with_loop_memory(LoopMemory::SameLayer);
+        assert_eq!(plan.visits().iter().map(|v| v.layer).collect::<Vec<_>>(), [0, 1, 2, 3, 3, 2, 1, 1, 2, 3, 4]);
+        // Layer 1 runs at visits 1, 6 and 7: the third reads the first two's slots.
+        assert_eq!((plan.memory_slots(1), plan.memory_slots(6), plan.memory_slots(7)), (vec![], vec![1], vec![1, 6]));
+        assert!(plan.memory_slots(0).is_empty() && plan.memory_slots(10).is_empty(), "prelude and coda read their own");
+        assert!(VisitPlan::uniform(shape, Attention::Full).unwrap().memory_slots(7).is_empty(), "no memory by default");
+
+        let forced = plan.forced(2).unwrap();
+        assert_eq!(forced.visits().iter().map(|v| (v.layer, v.slot)).collect::<Vec<_>>(), [(0, 0), (1, 1), (2, 2), (3, 3), (3, 4), (2, 5), (1, 6), (4, 7)]);
+        assert_eq!((forced.shape().passes, forced.slots(), forced.loop_memory()), (2, 8, LoopMemory::SameLayer));
+        assert_eq!(forced.memory_slots(6), vec![1]);
+        assert!(plan.forced(0).is_err() && plan.forced(4).is_err());
+        // A shared-slot plan forced to fewer passes keeps the shared slots it still uses.
+        let shared = VisitPlan::uniform(shape, Attention::Full).unwrap().share_core_slots(3).unwrap().forced(2).unwrap();
+        assert_eq!(shared.visits().iter().map(|v| v.slot).collect::<Vec<_>>(), [0, 1, 2, 3, 1, 2, 3, 4]);
+    }
+
     #[test]
     fn core_visits_can_share_fewer_slots() {
         let shape = LoopShape { prelude: 1, core: 2, coda: 1, passes: 3 };

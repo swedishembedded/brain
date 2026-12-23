@@ -186,6 +186,16 @@ their deviation. `OptimizerMigration::apply` moves a trained parent's AdamW mome
 the qwen35 families do not declare their `SurgeryGraph` growth dimensions (the tests build them); the migration is
 not wired into a resumed run's on-disk state (a growth starts a new run identity).
 
+PT-B19 research components (done 2026-12-23, part): `model::hires` (outer stream `outer` wide, sublayer at `inner`:
+read RMSNorm + `R`, write RMSNorm on the output + `W`, generic over `Fp`; a hand-worked forward golden and every
+gradient entry against f64 central differences through a whole sublayer); MoLT options on `model::looped::VisitPlan`
+(`arranged(Arrangement::Mirror)` U-shaped core, `with_loop_memory(LoopMemory::SameLayer)` cross-loop KV slots,
+`forced(passes)` loop forcing), spec-tested. Open: no family opts into HiRes yet (a dense family wires `read`/`write`
+per sublayer and a device path); Ouro does not read the new plan options (its forward and gradcheck are where the MoLT
+goldens belong); LLAL: the temporary intermediate LM head is PT-B14's `intermediate_head` term (shared head, interval,
+removal), so no second head was written here: LLAL on an MoE layer is qwen35moe opting into `Model::set_objectives`
+(capability `ObjectiveTerms`).
+
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
 
@@ -279,9 +289,8 @@ WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
 WP-07 architecture (B-016..B-020)
 - PT-B18 (rest, see Status) the families declaring their growth dimensions; the migration applied to an
   on-disk resume state of a grown run.
-- PT-B19 Hierarchical residual streams (HiRes) as a shared component; looped prelude/core/coda options
-  on `model::looped` with cross-loop KV memory (MoLT); temporary intermediate LM head for MoE (LLAL);
-  each with forward/backward goldens and gradcheck.
+- PT-B19 (rest, see Status) a dense family opting into HiRes; Ouro running the MoLT plan options with
+  forward/backward goldens and gradcheck; LLAL on qwen35moe through PT-B14's `intermediate_head`.
 
 WP-09 distributed (B-025..B-035, CPU part)
 - PT-B23 Checkpoint resharding between world sizes
