@@ -95,6 +95,32 @@ pub(crate) fn price_qwen3(config: &Value) -> Result<CostReport, String> {
     Ok(m.cost_fwd())
 }
 
+/// [`crate::TrainCost`] of qwen3 over one row of `block` tokens: the forward and backward of the training build at
+/// 0, 1 and 2 layers (embedding and head included) on the host CPU backend, each checked affine in depth and
+/// extrapolated to the config's layer count.
+pub(crate) fn train_qwen3(config: &Value, block: u32) -> Result<crate::TrainCost, String> {
+    let mut cfg = qwen3::QwenConfig::from_json_checked(config).or_else(|_| qwen3::hf::decoder_config(&config.to_string()))?;
+    cfg.block_size = block;
+    let layers = u64::from(cfg.n_layers);
+    let probe_cfg = qwen3::QwenConfig { n_layers: 2, ..cfg.clone() };
+    let init = qwen3::init_weights(&probe_cfg, 0);
+    // One probe at a time, each dropped once costed: three models are never held at once.
+    let probes: Vec<(CostReport, CostReport)> = (0..3)
+        .map(|n| {
+            let shard = Shard { start: 0, end: n, embed: true, head: true, gpu_index: Shard::ANY_GPU };
+            let m = gpu_core::with_backend(gpu_core::Backend::Cpu, || qwen3::Qwen::new_shard(probe_cfg.clone(), 1, block, &init, true, shard));
+            (m.cost_fwd(), m.cost_bwd())
+        })
+        .collect();
+    let whole = |pick: fn(&(CostReport, CostReport)) -> &CostReport| -> Result<CostSummary, String> {
+        let per_layer = per_unit_cost(|n| pick(&probes[n]).clone())?;
+        let mut total = pick(&probes[0]).clone();
+        total.merge(&per_layer.scaled(layers));
+        Ok(CostSummary::from(&total))
+    };
+    Ok(crate::TrainCost { forward: whole(|p| &p.0)?, backward: whole(|p| &p.1)? })
+}
+
 pub(crate) fn manifest_qwen3(config: &Value) -> Result<Vec<(String, usize)>, String> {
     Ok(qwen3::QwenConfig::from_json_checked(config)?.param_list())
 }

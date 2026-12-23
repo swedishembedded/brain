@@ -1101,6 +1101,11 @@ fn plan_on_cards(open: &Path, block: u32, cards: &[u64]) -> Result<()> {
     plan(&demands, capacity, &Authorized::none()).map(drop).map_err(|e| Error::Backend(format!("ChatFullFineTune: refusing to load {}: {e}", open.display())))
 }
 
+/// The parameters of the checkpoint `open`, by its weights' headers.
+pub(crate) fn param_count(open: &Path) -> Result<u64> {
+    full_footprint(open, 1, true).map(|(_, numel)| numel)
+}
+
 /// What a full fine-tune of the checkpoint `open` asks of the device at `block` tokens, with the optimizer state on
 /// the host (`state_on_host`) or beside the weights, and the element count of the model.
 fn full_footprint(open: &Path, block: u32, state_on_host: bool) -> Result<(model::memplan::TrainingFootprint, u64)> {

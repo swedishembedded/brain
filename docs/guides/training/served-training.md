@@ -231,7 +231,13 @@ step carries `eval_loss`; the report adds `evaluations` (`[{step, train_loss, ev
   a data-parallel rank counted only its own; a run resumed from a state written before these counts existed counts
   from `counted_from_step`;
 - `work`: the phase seconds and token totals of the steps this job ran (`prepare_s`, `forward_s`, `backward_s`,
-  `optimizer_s`, `step_s`, `useful_tokens`, `computed_tokens`, `padded_tokens`, `supervised_positions` and the rates).
+  `optimizer_s`, `step_s`, `useful_tokens`, `computed_tokens`, `padded_tokens`, `supervised_positions` and the rates),
+  and `work.flops`: the floating-point work over the whole run of `forward`, `backward`, `optimizer`, `recompute`,
+  `evaluation` and `diagnostics`, each `{flops, classification, basis}`. `classification` is `calculated` (the
+  architecture's exact training pricing, every kernel covered), `estimated` (a stated rule, or pricing that leaves
+  kernels uncovered; `coverage` says how much) or `unknown` (an architecture without a training pricer; `flops` is
+  then null, never 0). `six_nd` compares the priced forward and backward with `6 x params x tokens.forwarded`;
+- `hardware`: the backend, adapter, device capabilities, CPU, memory, OS and build the run ran on.
 
 Every step frame (of every training action) carries `work` (that step's phase seconds, `useful_tokens`,
 `computed_tokens`, `supervised_positions`, `device_peak_bytes`, null when the backend does not account for its

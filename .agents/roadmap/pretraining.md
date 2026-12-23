@@ -261,6 +261,15 @@ Done (WP-01, WP-10, run control):
   (and its totals become `scope: run`). SDK `Pretrain::max_tokens`/`max_seconds`/`clock`; served `budget`. Tests:
   `runctl::tests::a_budget_*`, `sdk it from_scratch::a_pretraining_budget_*` (owned clock, no sleeps) and the
   two-rank budget in `pretraining_trains_as_data_parallel_ranks_*`, `trainjob it pretrain::pretrain_on_two_cards_*`.
+- PT-B24 (2026-12-23): `modelcost::train_pricer` (qwen3: forward and backward of the training build, probes of 0, 1
+  and 2 layers on the host CPU backend, checked affine, extrapolated) feeds `sdk::work_ledger::Pricing`: per run
+  forward, backward, evaluation (`calculated`, or `estimated` below full kernel coverage), optimizer (AdamW at 12
+  operations a parameter, `estimated`), recompute and diagnostics, each `unknown`/null where nothing prices it, and
+  `six_nd`; `hardware` is `perf::env::Env` without the working tree's commit. Test:
+  `sdk it from_scratch::a_pretraining_report_prices_every_operation_and_names_the_hardware` (qwen3 priced, priced
+  work within 0.5-1.5 x 6ND on the tiny model; ouro unknown). Open: training pricers for ouro, qwen35, qwen35moe and
+  huginn; per-step `work.flops` on the step frames (the run totals only today); a `measured` figure needs device
+  counters (GPU).
 
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
@@ -403,10 +412,6 @@ WP-09 distributed (B-025..B-035, CPU part)
   reading the previous world's rank directories.
 
 WP-10 accounting (B-037..B-041)
-- PT-B24 Operation ledger: forward, backward, optimizer, recomputation, evaluation and diagnostics FLOPs
-  per step from `modelcost` exact pricing (compared with 6ND within a stated tolerance on dense models);
-  each figure classified measured/calculated/estimated/unknown, unknown never reported as 0; hardware
-  identity (`perf::env`) in the record.
 
 - PT-B25 open (the CPU mechanisms are built, below): the fit loop and the served `pretrain` selecting a
   schedule (`stages` runs GPipe through `PipelineModel` today; 1F1B is `PipelineModel::set_schedule`) and

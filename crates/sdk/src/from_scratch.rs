@@ -582,6 +582,11 @@ pub struct PretrainOutcome {
     pub ledger: crate::RunLedger,
     /// What each step this call trained measured, in order ([`crate::StepWork`]).
     pub step_work: Vec<crate::StepWork>,
+    /// The floating-point work of each kind of operation over the whole run, each figure classified
+    /// (`calculated`/`estimated`/`unknown`, an unknown figure `null`), with the comparison against 6ND.
+    pub operations: serde_json::Value,
+    /// The hardware and software the run ran on (backend, adapter, device capabilities, CPU, memory, OS, build).
+    pub hardware: serde_json::Value,
 }
 
 impl PretrainOutcome {
@@ -589,7 +594,10 @@ impl PretrainOutcome {
     /// is `null`, never 0.
     pub fn report(&self) -> serde_json::Value {
         let ledger = &self.ledger;
+        let mut work = crate::finetune::work_json(&self.step_work);
+        work["flops"] = self.operations.clone();
         serde_json::json!({
+            "hardware": self.hardware,
             "status": match self.status { FineTuneStatus::Completed => "completed", FineTuneStatus::Cancelled => "cancelled" },
             "objective": "pretrain",
             "weights_sha256": self.weights_digest,
@@ -626,7 +634,7 @@ impl PretrainOutcome {
                 "scope": ledger.scope.name(),
                 "counted_from_step": ledger.counted_from,
             },
-            "work": crate::finetune::work_json(&self.step_work),
+            "work": work,
             "budget": {
                 "max_tokens": self.resolved["budget"]["max_tokens"],
                 "max_seconds": self.resolved["budget"]["max_seconds"],
@@ -1128,6 +1136,12 @@ impl Pretrain {
         };
         let trained = run.train_and_export(cancel, &mut on_step, None)?;
         let resolved = self.resolved(&arch, &opts, &separator, Some(seed));
+        let ledger = trained.report.ledger.clone();
+        let params = crate::full_finetune::param_count(&open)?;
+        let eval_rows = trained.report.evaluations.len() as u64 * u64::from(self.eval_batches) * u64::from(self.batch);
+        let recompute = matches!(self.precision.activations, Some(model::saved::SavedPolicy::Recompute));
+        let operations = crate::work_ledger::Pricing::of(&arch, &open, self.block, params).ledger(ledger.forwarded_tokens, self.block, ledger.applied, eval_rows, recompute);
+        let hardware = crate::work_ledger::hardware(if set.gpus.is_empty() { "cpu" } else { "gpu" });
         Ok(PretrainOutcome {
             status: trained.status,
             checkpoint: trained.checkpoint,
@@ -1158,8 +1172,10 @@ impl Pretrain {
             schedule: self.schedule.as_ref().map(model::schedule::Schedule::to_json),
             parallel: crate::data_parallel::ParallelReport::of(self.parallel.as_ref(), ran_on),
             resolved,
-            ledger: trained.report.ledger.clone(),
+            ledger,
             step_work: trained.step_work,
+            operations,
+            hardware,
         })
     }
 }

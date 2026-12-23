@@ -477,6 +477,48 @@ fn a_pretraining_budget_stops_at_the_step_boundary_past_it_and_records_the_overs
     assert!(refused.contains("max_tokens must be at least 1"), "{refused}");
 }
 
+/// The report prices every operation of the run (forward and backward by the architecture's exact training pricer,
+/// evaluation from the same forward, the optimizer and recomputation by stated rules), classifies each figure, and
+/// compares the trained work with 6ND; an architecture without a pricer reports its figures unknown, never 0. The
+/// hardware the run ran on is recorded.
+#[brain_testutil::test]
+fn a_pretraining_report_prices_every_operation_and_names_the_hardware() {
+    let dir = TempDir::new("pretrain-flops");
+    write_corpus(&dir.join("corpus.jsonl"), 200, 0);
+    write_corpus(&dir.join("held.jsonl"), 40, 5);
+    let run = |arch: &str| {
+        let made = init(arch, &dir.join("corpus.jsonl"), &dir.join(format!("base-{arch}")), 7).unwrap();
+        let outcome = Pretrain::from_pretrained(made.checkpoint.to_str().unwrap()).corpus(dir.join("corpus.jsonl")).held_out(dir.join("held.jsonl")).eval_every(2).eval_batches(2).steps(2).batch(2).block(32).seed(3).device(crate::chat_fixture::cpu()).out_dir(dir.join(format!("run-{arch}"))).run().unwrap();
+        outcome.report()
+    };
+    let report = run("qwen3");
+    let flops = &report["work"]["flops"];
+    let figure = |op: &str| (flops[op]["flops"].as_u64(), flops[op]["classification"].as_str().unwrap_or_default().to_string());
+    let (forward, class) = figure("forward");
+    let (backward, _) = figure("backward");
+    let forward = forward.expect("qwen3's forward is priced");
+    assert!(class == "calculated" || class == "estimated", "{flops:#}");
+    assert!(backward.expect("qwen3's backward is priced") > forward && forward > 0, "{flops:#}");
+    // Two evaluations would score 2 batches of 2 rows each; one is due (step 2), the same 4 rows the steps trained.
+    assert_eq!(figure("evaluation"), (Some(forward), class.clone()), "{flops:#}");
+    assert_eq!(figure("recompute"), (Some(0), "calculated".to_string()));
+    assert_eq!(figure("diagnostics"), (Some(0), "calculated".to_string()));
+    assert_eq!(figure("optimizer").1, "estimated");
+    // 6ND counts the embedding table, which a lookup does not multiply, and leaves attention out: on this tiny model
+    // the priced work is within half of it either way.
+    let ratio = flops["six_nd"]["ratio"].as_f64().unwrap();
+    assert!((0.5..=1.5).contains(&ratio), "priced forward+backward against 6ND: {ratio} {flops:#}");
+    assert_eq!(report["hardware"]["backend"], "cpu", "{:#}", report["hardware"]);
+    assert!(report["hardware"]["cpu"]["cores"].as_u64().is_some_and(|c| c > 0));
+
+    let unpriced = run("ouro");
+    let flops = &unpriced["work"]["flops"];
+    for op in ["forward", "backward", "evaluation"] {
+        assert_eq!((&flops[op]["flops"], &flops[op]["classification"]), (&serde_json::Value::Null, &serde_json::json!("unknown")), "{op}: {flops:#}");
+    }
+    assert_eq!(flops["six_nd"]["ratio"], serde_json::Value::Null);
+}
+
 /// Pretraining and a chat fine-tune weigh the exit-distribution entropy into the objective of a family with exit
 /// gates at the reference recipe's weights unless the run names one; a family without gates trains the plain
 /// objective and refuses a weight by name.

@@ -267,6 +267,8 @@ pub use export::{GgufExport, GgufExported, QuantTier};
 #[cfg(feature = "study")]
 pub mod from_scratch;
 #[cfg(feature = "study")]
+mod work_ledger;
+#[cfg(feature = "study")]
 pub use from_scratch::{ModelInit, ModelInitOutcome, Pretrain, PretrainOutcome, PretrainPlan};
 /// How [`ModelInit`] draws the weights and the record of the draw it writes into the checkpoint.
 #[cfg(feature = "study")]

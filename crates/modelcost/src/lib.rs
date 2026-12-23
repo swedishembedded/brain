@@ -169,6 +169,29 @@ pub fn by_arch(id: &str) -> Option<&'static CostEntry> {
     registry().iter().find(|e| e.arch == id)
 }
 
+/// One training row's priced work: the forward and the backward of the full-parameter training build over one row
+/// of the asked tokens. Each [`CostSummary`] counts its covered kernels only (`coverage` below 1 means some kernels
+/// have no cost formula and their work is not in the figure).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrainCost {
+    pub forward: CostSummary,
+    pub backward: CostSummary,
+}
+
+/// Prices one training row of `block` tokens of the model whose config is given (the brain-format config a
+/// checkpoint embeds, or its `transformers` `config.json`).
+pub type TrainPriceFn = fn(&Value, u32) -> Result<TrainCost, String>;
+
+/// The training pricer of architecture `id`, when one is registered. It derives the whole stack from probes of at
+/// most two layers built on the host CPU backend (so pricing never holds a model-sized allocation, nor touches the
+/// card a run trains on), checked affine in depth before it is extrapolated.
+pub fn train_pricer(id: &str) -> Option<TrainPriceFn> {
+    match id {
+        "qwen3" => Some(pricers::train_qwen3),
+        _ => None,
+    }
+}
+
 /// A cached pricing result's numeric core - deliberately NOT the full
 /// [`CostReport`] (its per-kernel `by_kernel`/`uncovered` maps are a `--
 /// per-kernel` presentation detail `brain perf flops` still computes fresh; a
