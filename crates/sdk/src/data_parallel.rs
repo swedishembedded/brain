@@ -14,7 +14,7 @@
 //! can, through the host otherwise, saying why. The ranks are either processes a launcher started from one job plan
 //! ([`DataParallel::join_job`]) or threads of one process, one per card ([`DataParallel::in_process`]).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -37,8 +37,19 @@ pub struct DataParallel {
     sharding: model::zero::Sharding,
     /// What the ranks of an in-process group share ([`Self::in_process`]).
     local: Option<Arc<LocalGroup>>,
+    /// The previous run this one continues at another world size ([`Self::reshard_from`]).
+    reshard: Option<Arc<ReshardFrom>>,
     /// The ranks this process runs of the group, and the device each one recorded running on ([`Self::ran_on`]).
     here: Arc<LocalRanks>,
+}
+
+/// The previous run of a resumable run that restarts at another world size: its generations directory, its world and
+/// the plan identity its ranks committed under (empty for an in-process group).
+#[derive(Debug)]
+struct ReshardFrom {
+    generations: PathBuf,
+    world: usize,
+    plan: String,
 }
 
 /// The ranks of a group that this process runs, and where each one ran.
@@ -227,7 +238,7 @@ impl JobRanks {
         let context = JobContext::new(self.plan.clone(), self.secret.clone(), rank).map_err(Error::MissingArgument)?;
         let group: Arc<dyn Collective> = Arc::new(context.job_collective().map_err(|e| Error::Backend(format!("joining the job: {e}")))?);
         self.local.admit(&group)?;
-        Ok(DataParallel { group, rank, job: Some((self.plan.job.clone(), self.plan.identity())), sharding: self.plan.sharding, local: Some(Arc::clone(&self.local)), here: Arc::clone(&self.here) })
+        Ok(DataParallel { group, rank, job: Some((self.plan.job.clone(), self.plan.identity())), sharding: self.plan.sharding, local: Some(Arc::clone(&self.local)), here: Arc::clone(&self.here), reshard: None })
     }
 
     /// Break the ranks of this process, joined or still joining, because `rank` failed (before it could join, say):
@@ -323,7 +334,7 @@ impl DataParallel {
         let context = JobContext::from_plan_file(plan, rank, secret).map_err(Error::MissingArgument)?;
         let group = context.job_collective().map_err(|e| Error::Backend(format!("joining the job: {e}")))?;
         let job = Some((context.plan().job.clone(), context.plan().identity()));
-        Ok(DataParallel { group: Arc::new(group), rank, job, sharding: context.plan().sharding, local: None, here: LocalRanks::new(rank..rank + 1) })
+        Ok(DataParallel { group: Arc::new(group), rank, job, sharding: context.plan().sharding, local: None, here: LocalRanks::new(rank..rank + 1), reshard: None })
     }
 
     /// The ranks `ranks` of the job `plan`, run as threads of this process, one per card, beside the job's other ranks
@@ -353,7 +364,7 @@ impl DataParallel {
         Ok(members
             .into_iter()
             .enumerate()
-            .map(|(rank, group)| DataParallel { group, rank, job: None, sharding: model::zero::Sharding::Replicated, local: Some(Arc::clone(&local)), here: Arc::clone(&here) })
+            .map(|(rank, group)| DataParallel { group, rank, job: None, sharding: model::zero::Sharding::Replicated, local: Some(Arc::clone(&local)), here: Arc::clone(&here), reshard: None })
             .collect())
     }
 
@@ -400,6 +411,44 @@ impl DataParallel {
         }
         self.sharding = sharding;
         Ok(self)
+    }
+
+    /// Continue a resumable run that a group of another size saved: `previous_state` is the resume state path that
+    /// run's ranks were given (its committed generations are beside it, in `<previous_state>.job`), `previous_world`
+    /// its rank count and `previous_plan` the job plan its ranks were launched with (`None` for an in-process group,
+    /// [`Self::in_process`]). The trainer then reads the previous run's newest committed generation as one logical
+    /// state and continues it in this group's world: no step it applied is applied again and its stream continues from
+    /// its one global position. Every rank of the new group is given the same previous run, and its own resume state
+    /// path must not be the previous run's (that holds generations of the other world, which a run never starts over).
+    /// A reshard is refused by name when the previous run has no committed generation at that world and plan, and by
+    /// a trainer whose state cannot be resharded (a resident or offloaded build).
+    ///
+    /// # Errors
+    /// A previous world of fewer than two ranks (a single process keeps no generations), the same world as this
+    /// group's (that is a resume, not a reshard), a plan whose world is not `previous_world`, or a launched job's rank
+    /// naming no previous plan (and an in-process rank naming one).
+    pub fn reshard_from(mut self, previous_state: impl Into<PathBuf>, previous_world: usize, previous_plan: Option<&crate::JobPlan>) -> Result<DataParallel> {
+        if previous_world < 2 {
+            return Err(Error::InvalidRequest(format!("a reshard continues a data-parallel run of two or more ranks, not {previous_world}: a single process keeps no generations to reshard")));
+        }
+        if previous_world == self.world() {
+            return Err(Error::InvalidRequest(format!("the previous run had this group's {previous_world} ranks: resume it with its own state, a reshard changes the world size")));
+        }
+        let plan = match (previous_plan, &self.job) {
+            (Some(plan), Some(_)) if plan.world_size != previous_world => return Err(Error::InvalidRequest(format!("the previous plan has {} ranks, not the previous world's {previous_world}", plan.world_size))),
+            (Some(plan), Some(_)) => plan.identity(),
+            (None, None) => String::new(),
+            (None, Some(_)) => return Err(Error::InvalidRequest("this rank belongs to a launched job: name the plan the previous run's ranks were launched with".to_string())),
+            (Some(_), None) => return Err(Error::InvalidRequest("an in-process group commits under no plan: name none for its previous run".to_string())),
+        };
+        let generations = model::jobfault::Generations::dir_of(&previous_state.into()).map_err(|e| Error::InvalidRequest(format!("reshard: {e}")))?;
+        self.reshard = Some(Arc::new(ReshardFrom { generations, world: previous_world, plan }));
+        Ok(self)
+    }
+
+    /// The previous run this rank continues at another world size, as the fit loop takes it ([`Self::reshard_from`]).
+    pub(crate) fn reshard(&self) -> Option<model::jobfault::Reshard<'_>> {
+        self.reshard.as_deref().map(|r| model::jobfault::Reshard { generations: &r.generations, world: r.world, plan: &r.plan })
     }
 
     /// The group as a parameter-sharded model holds it ([`model::zero::ShardGroup`]).

@@ -357,7 +357,7 @@ fn an_initialization_spec_and_an_imported_tokenizer_reach_the_checkpoint() {
 /// `<state>.job/rank<r>/`): every tensor of the state file (weights and moments the device holds) and every file the
 /// host optimizer committed beside it (master copies and moments it holds), by name. The stream position, which
 /// differs between ranks by design, is in the file's header and not compared.
-fn rank_state(state: &Path, rank: usize, step: u32) -> Vec<(String, Vec<u8>)> {
+pub fn rank_state(state: &Path, rank: usize, step: u32) -> Vec<(String, Vec<u8>)> {
     let dir = state.with_file_name(format!("{}.job", state.file_name().unwrap().to_string_lossy())).join(format!("rank{rank}"));
     let path = dir.join(format!("gen{step:08}.state"));
     let saved = checkpoint::st::load_safetensors(path.to_str().unwrap()).unwrap_or_else(|e| panic!("{}: {e}", path.display()));

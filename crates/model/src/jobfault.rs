@@ -232,12 +232,18 @@ impl Generations {
     /// The generations of the run whose state path (on this rank) is `state`, for `rank` of `world` in the job
     /// `identity` names.
     pub fn new(state: &Path, rank: usize, world: usize, identity: CheckpointIdentity<'_>) -> io::Result<Generations> {
-        let mut name = state.file_name().ok_or_else(|| io::Error::other(format!("{} names no file", state.display())))?.to_os_string();
-        name.push(".job");
-        let dir = state.with_file_name(name);
+        let dir = Generations::dir_of(state)?;
         let generations = Generations { dir, rank, world, job: identity.job.to_string(), plan: identity.plan.to_string() };
         std::fs::create_dir_all(generations.rank_dir())?;
         Ok(generations)
+    }
+
+    /// The generations directory of the run whose state path is `state` (`<state>.job`): what a [`Reshard`] of that
+    /// run names.
+    pub fn dir_of(state: &Path) -> io::Result<PathBuf> {
+        let mut name = state.file_name().ok_or_else(|| io::Error::other(format!("{} names no file", state.display())))?.to_os_string();
+        name.push(".job");
+        Ok(state.with_file_name(name))
     }
 
     fn rank_dir(&self) -> PathBuf {

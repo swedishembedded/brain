@@ -97,6 +97,15 @@ pub(crate) fn open_run(env: &JobEnv, action: &str, key: Option<&str>, inv: &Invo
     crate::runs::open(store, action, key, &crate::runs::identity(action, inv), seed, layout).map(Some).map_err(|e| format!("{action}: {e}"))
 }
 
+/// [`open_run`] for an action whose ranks continue a run resharded onto another count of this server's cards
+/// ([`crate::runs::open_resharding`], [`crate::runs::Run::reshard`]).
+pub(crate) fn open_run_resharding(env: &JobEnv, action: &str, key: Option<&str>, inv: &Invocation, seed: Option<u64>, layout: &crate::runs::Layout) -> Result<Option<crate::runs::Opened>, String> {
+    let Some(key) = key else { return Ok(None) };
+    let store = env.store.as_ref().ok_or_else(|| format!("{action}: resume_key keeps the run's record in the artifact store, and this server has none (--artifact-store)"))?;
+    let (identity, across_layouts) = (crate::runs::identity(action, inv), crate::runs::identity_across_layouts(action, inv));
+    crate::runs::open_resharding(store, action, key, &identity, &across_layouts, seed, layout).map(Some).map_err(|e| format!("{action}: {e}"))
+}
+
 fn install_param() -> ParamSpec {
     ParamSpec::new("install_as", ParamType::Str, "also install the checkpoint in the server's model store as `local/<this name>` (letters, digits, `.`, `_`, `-`; it must not exist yet), where a later job names it as its base and the running server serves it at once (the result's `served`)")
 }

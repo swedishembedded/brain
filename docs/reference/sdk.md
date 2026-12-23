@@ -571,6 +571,17 @@ checkpoint, which no `transformers` class reads) and `InitSpec::mup` muP's initi
 architecture that cannot run an option is refused by name before anything is read; `head_skipping`, `loop_passes`
 and `mup` are part of the run's resume identity, the build options through the base's digest.
 
+A resumable data-parallel run restarts at another world size through `DataParallel::reshard_from(previous_state,
+previous_world, previous_plan)` on every rank of the new group (its own resume state path): the ranks read the
+previous run's newest committed generation as one logical state and continue it, no step applied again.
+
+```rust,ignore
+let ranks = brain::DataParallel::in_process(3)?
+    .into_iter()
+    .map(|rank| rank.reshard_from("runs/two-ranks.state", 2, None))
+    .collect::<brain::Result<Vec<_>>>()?;
+```
+
 ### Exporting a checkpoint as a quantized GGUF
 
 `brain::GgufExport` (the `study` feature) writes a checkpoint (a directory of

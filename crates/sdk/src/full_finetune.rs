@@ -908,6 +908,7 @@ impl FullRun<'_> {
             identity: self.identity.clone(),
             publish: publication,
             grad_sync: self.parallel.map(crate::DataParallel::grad_sync),
+            reshard: self.parallel.and_then(crate::DataParallel::reshard),
             ..Default::default()
         };
         let tuned = self.out_dir.join(TUNED_FILE);

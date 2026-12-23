@@ -31,6 +31,16 @@
 //! ranks and sharding), so a resubmission on another layout is refused with both layouts' numbers: each rank's state
 //! is its own shard of the stream and of the optimizer, and resumes only on the layout that saved it.
 //!
+//! **Resharding** ([`open_resharding`], `pretrain`): a resubmission that differs from the record only in its `cards`,
+//! on one server, from two or more ranks to two or more, at the same `sharding` the request names (replicated or a
+//! sharded optimizer, not sharded parameters), continues the run as a deliberate reshard: the record takes the new
+//! layout and request identity, the run keeps its state at a new path (`state-r<N>.safetensors`), and the trainer reads
+//! the newest generation the layout that last committed one holds as one logical state and continues it at the new
+//! world size ([`Run::reshard`], `brain::DataParallel::reshard_from`) until the new layout commits a generation of its
+//! own. A layout that committed nothing hands on the state it was continuing, and a resubmission on the world that
+//! committed it resumes that state plainly, so no committed state is left behind. Every other change of layout is
+//! refused as above.
+//!
 //! **Resubmitting** a key: a `completed` record answers with the result it recorded (`resume.state: "completed"`)
 //! once every artifact it names is verified to be in the store, and recomputes nothing; a `running` record continues
 //! from its training state (`resume.state: "continued"`, `resumed_at` the step) or, when the run had saved none yet,
@@ -131,6 +141,74 @@ pub struct Record {
     /// before epochs were kept).
     #[serde(default)]
     pub epoch: u64,
+    /// The identity of the run less the params that only lay it out (`cards`): what a resubmission on another layout
+    /// is compared by when it reshards the run ([`open_resharding`]); absent from a record written without it, whose
+    /// layout is then never changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub across_layouts: Option<String>,
+    /// The run's current state path ([`Run::state_path`]): `0` is `state.safetensors`, `N` is `state-r<N>.safetensors`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub state: u32,
+    /// The state paths the run has issued past the first, one for each reshard: every one of them is removed when the
+    /// run completes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub reshards: u32,
+    /// The layout whose newest committed generation the current one continues until it commits one of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resharded_from: Option<ReshardedFrom>,
+}
+
+/// The state path and world of the layout a resharded run continues ([`Record::resharded_from`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReshardedFrom {
+    pub state: u32,
+    pub world: usize,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// The state path of index `state` in the run directory `dir` (see [`Record::state`]).
+fn state_path_in(dir: &Path, state: u32) -> PathBuf {
+    match state {
+        0 => dir.join("state.safetensors"),
+        n => dir.join(format!("state-r{n}.safetensors")),
+    }
+}
+
+/// Whether the run's ranks committed a generation into the generations beside `state` (a job manifest,
+/// `commit-<step>.json`, written by rank 0 once every rank's state of the step is durable).
+fn committed_generation(state: &Path) -> bool {
+    let mut name = state.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+    name.push(".job");
+    std::fs::read_dir(state.with_file_name(name)).is_ok_and(|entries| entries.flatten().any(|e| e.file_name().to_string_lossy().starts_with("commit-")))
+}
+
+/// The params of a request that lay the run out on this server, which a reshard may change: not part of the identity
+/// a reshard compares ([`Record::across_layouts`]).
+const LAYOUT_PARAMS: [&str; 1] = ["cards"];
+
+/// The identity of the run `inv` of `action` asks for, less the params that only lay it out ([`LAYOUT_PARAMS`]).
+pub fn identity_across_layouts(action: &str, inv: &Invocation) -> Digest {
+    let mut inv = inv.clone();
+    if let Some(map) = inv.params.as_object_mut() {
+        for name in LAYOUT_PARAMS {
+            map.remove(name);
+        }
+    }
+    identity(action, &inv)
+}
+
+/// Whether a run that began on `began` continues on `layout` as a deliberate reshard: both on this server alone, each
+/// two or more ranks, the same sharding named by the request (one the server chose could differ between the worlds),
+/// which is not of the parameters (a reshard reads replicated or optimizer-sharded state), and only the world size
+/// changed.
+fn reshardable(began: &Layout, layout: &Layout) -> bool {
+    let whole = |l: &Layout| l.world_size >= 2 && l.ranks == [0, l.world_size];
+    let sharding = began.sharding.as_deref().filter(|s| *s != "parameters");
+    whole(began) && whole(layout) && began.world_size != layout.world_size && sharding.is_some() && sharding == layout.sharding.as_deref()
 }
 
 /// A run of a key this job holds the lock of.
@@ -183,6 +261,17 @@ fn lock_exclusive(_file: &File) -> bool {
 /// Opens the run of `key` for the request whose identity is `identity`, laid out as `layout`, creating its record
 /// when there is none.
 pub fn open(store: &ArtifactStore, action: &str, key: &str, identity: &Digest, seed: Option<u64>, layout: &Layout) -> Result<Opened, String> {
+    open_with(store, action, key, identity, None, seed, layout)
+}
+
+/// [`open`] for an action whose trainer continues a run at another world size ([`Run::reshard`]): `across_layouts` is
+/// the request's identity less the params that only lay it out ([`identity_across_layouts`]), which a resubmission
+/// on another layout must share with the record to reshard it (see the module doc).
+pub fn open_resharding(store: &ArtifactStore, action: &str, key: &str, identity: &Digest, across_layouts: &Digest, seed: Option<u64>, layout: &Layout) -> Result<Opened, String> {
+    open_with(store, action, key, identity, Some(across_layouts), seed, layout)
+}
+
+fn open_with(store: &ArtifactStore, action: &str, key: &str, identity: &Digest, across_layouts: Option<&Digest>, seed: Option<u64>, layout: &Layout) -> Result<Opened, String> {
     check_key(key)?;
     let dir = store.root().join(RUNS_DIR).join(digest_of(key.as_bytes()).hex());
     std::fs::create_dir_all(&dir).map_err(|e| refuse(key, format!("cannot make its run directory: {e}")))?;
@@ -201,8 +290,30 @@ pub fn open(store: &ArtifactStore, action: &str, key: &str, identity: &Digest, s
             if record.format != RECORD_FORMAT || record.key != key {
                 return Err(refuse(key, "its run record is not one this server wrote for the key; choose a new key"));
             }
-            if let Some(began) = record.layout.as_ref().filter(|began| record.action == action && *began != layout) {
-                return Err(refuse(key, format!("its run began on {began}, and this request asks {layout}: a run resumes only on the layout it began on (each rank's saved state is its own shard); submit it on that layout, or under a new key")));
+            let mut record = record;
+            if let Some(began) = record.layout.clone().filter(|began| record.action == action && began != layout) {
+                let same_run = across_layouts.is_some_and(|d| record.across_layouts.as_deref() == Some(d.hex().as_str()));
+                if !(same_run && record.status == Status::Running && reshardable(&began, layout)) {
+                    return Err(refuse(key, format!("its run began on {began}, and this request asks {layout}: a run resumes only on the layout it began on (each rank's saved state is its own shard), or reshards from one server's two or more ranks to another count at the same sharding; submit it on that layout, or under a new key")));
+                }
+                // A deliberate reshard: the run continues at the new world size from the state the layout that last
+                // committed one holds. A layout that committed nothing (a reshard that failed before its first commit)
+                // hands on the state it was continuing, so no committed state is ever left behind.
+                let last = match record.resharded_from {
+                    Some(previous) if !committed_generation(&state_path_in(&dir, record.state)) => previous,
+                    _ => ReshardedFrom { state: record.state, world: began.world_size },
+                };
+                if last.world == layout.world_size {
+                    // Back on the world that committed it: a plain resume of that state.
+                    record.state = last.state;
+                    record.resharded_from = None;
+                } else {
+                    record.reshards += 1;
+                    record.state = record.reshards;
+                    record.resharded_from = Some(last);
+                }
+                record.layout = Some(layout.clone());
+                record.identity = identity.hex();
             }
             if record.action != action || record.identity != identity.hex() {
                 return Err(refuse(key, format!("names another run (a {} job with other inputs or settings); one key is one run", record.action)));
@@ -212,13 +323,26 @@ pub fn open(store: &ArtifactStore, action: &str, key: &str, identity: &Digest, s
                 verify_published(store, key, &result)?;
                 return Ok(Opened::Completed(result));
             }
-            let mut record = record;
             record.epoch += 1;
             write_atomic(&path, &serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?).map_err(|e| refuse(key, format!("cannot write its run record: {e}")))?;
             Ok(Opened::Run(Box::new(Run { dir, record, _lock: lock, resumed: true })))
         }
         None => {
-            let record = Record { format: RECORD_FORMAT.to_string(), key: key.to_string(), action: action.to_string(), identity: identity.hex(), seed: seed.or_else(|| Some(brain::random_seed())), status: Status::Running, result: None, layout: Some(layout.clone()), epoch: 1 };
+            let record = Record {
+                format: RECORD_FORMAT.to_string(),
+                key: key.to_string(),
+                action: action.to_string(),
+                identity: identity.hex(),
+                seed: seed.or_else(|| Some(brain::random_seed())),
+                status: Status::Running,
+                result: None,
+                layout: Some(layout.clone()),
+                epoch: 1,
+                across_layouts: across_layouts.map(Digest::hex),
+                state: 0,
+                reshards: 0,
+                resharded_from: None,
+            };
             write_atomic(&path, &serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?).map_err(|e| refuse(key, format!("cannot write its run record: {e}")))?;
             Ok(Opened::Run(Box::new(Run { dir, record, _lock: lock, resumed: false })))
         }
@@ -242,9 +366,16 @@ fn verify_published(store: &ArtifactStore, key: &str, result: &Value) -> Result<
 }
 
 impl Run {
-    /// Where the fit loop keeps this run's exact training state.
+    /// Where the fit loop keeps this run's exact training state: `state.safetensors`, or `state-r<N>.safetensors`
+    /// after a reshard (a world's generations are never started over by another world's).
     pub fn state_path(&self) -> PathBuf {
-        self.dir.join("state.safetensors")
+        state_path_in(&self.dir, self.record.state)
+    }
+
+    /// The previous layout's state path and world size when the run was resharded onto its current layout: what the
+    /// trainer's ranks continue (`brain::DataParallel::reshard_from`) until this layout commits a generation of its own.
+    pub fn reshard(&self) -> Option<(PathBuf, usize)> {
+        self.record.resharded_from.map(|from| (state_path_in(&self.dir, from.state), from.world))
     }
 
     /// Where a pretraining run keeps the checkpoint of each milestone (`checkpoint_at`) until it is published, so a
@@ -274,10 +405,13 @@ impl Run {
         self.record.result = Some(result.clone());
         let path = self.dir.join("run.json");
         write_atomic(&path, &serde_json::to_vec_pretty(&self.record).map_err(|e| e.to_string())?).map_err(|e| refuse(&self.record.key, format!("cannot write its run record: {e}")))?;
-        std::fs::remove_file(self.state_path()).ok();
-        std::fs::remove_dir_all(self.state_path().with_extension("offdevice")).ok();
-        // A run on several cards keeps each rank's state in numbered generations beside the state path.
-        std::fs::remove_dir_all(self.state_path().with_extension("safetensors.job")).ok();
+        for issued in 0..=self.record.reshards {
+            let state = state_path_in(&self.dir, issued);
+            std::fs::remove_file(&state).ok();
+            std::fs::remove_dir_all(state.with_extension("offdevice")).ok();
+            // A run on several cards keeps each rank's state in numbered generations beside the state path.
+            std::fs::remove_dir_all(state.with_extension("safetensors.job")).ok();
+        }
         std::fs::remove_dir_all(self.evaluations_dir()).ok();
         Ok(())
     }
@@ -383,5 +517,55 @@ mod tests {
         let replicated = Layout { sharding: Some("replicated".into()), ..two.clone() };
         assert!(open(&store, "full_train", "k", &digest_of(b"replicated"), Some(7), &replicated).err().unwrap().contains("sharding replicated"));
         assert!(matches!(open(&store, "full_train", "k", &id, Some(7), &two), Ok(Opened::Run(_))), "the same layout resumes");
+    }
+
+    /// A resharding action continues its run on another count of this server's cards at the same sharding: the record
+    /// takes the new layout, the run its own state path, and the previous layout's path and world are handed to the
+    /// trainer until the run completes; a reshard with other settings, from a record written without the layout-free
+    /// identity, or to a parameter-sharded or one-rank layout is refused.
+    #[test]
+    fn a_resharding_run_continues_on_another_count_of_cards_from_the_state_it_committed() {
+        let (_dir, store) = store();
+        let replicated = |world: usize| Layout { world_size: world, ranks: [0, world], sharding: Some("replicated".into()) };
+        let (on2, on3, across) = (digest_of(b"run on 2"), digest_of(b"run on 3"), digest_of(b"run"));
+        let Opened::Run(run) = open_resharding(&store, "pretrain", "k", &on2, &across, Some(7), &replicated(2)).unwrap() else { panic!("a fresh run") };
+        let first = run.state_path();
+        assert_eq!((first.file_name().unwrap(), run.reshard()), (std::ffi::OsStr::new("state.safetensors"), None));
+        drop(run);
+        assert!(open_resharding(&store, "pretrain", "k", &on3, &digest_of(b"other run"), Some(7), &replicated(3)).err().unwrap().contains("began on 2"), "other settings");
+        assert!(open_resharding(&store, "pretrain", "k", &on3, &across, Some(7), &replicated(1)).err().unwrap().contains("began on 2"), "one rank keeps no generations");
+        let sharded = Layout { sharding: Some("parameters".into()), ..replicated(3) };
+        assert!(open_resharding(&store, "pretrain", "k", &on3, &across, Some(7), &sharded).err().unwrap().contains("began on 2"));
+        assert!(open(&store, "pretrain", "k", &on3, Some(7), &replicated(3)).err().unwrap().contains("began on 2"), "an action that does not reshard");
+        let Opened::Run(run) = open_resharding(&store, "pretrain", "k", &on3, &across, Some(7), &replicated(3)).unwrap() else { panic!("the resharded run") };
+        assert_eq!((run.state_path().file_name().unwrap(), run.reshard()), (std::ffi::OsStr::new("state-r1.safetensors"), Some((first.clone(), 2))));
+        assert_eq!(run.seed(), 7);
+        drop(run);
+        let Opened::Run(run) = open_resharding(&store, "pretrain", "k", &on3, &across, Some(7), &replicated(3)).unwrap() else { panic!("resubmitted on the new layout") };
+        assert_eq!(run.reshard(), Some((first.clone(), 2)), "the previous layout is handed on until the run completes");
+        drop(run);
+        // Three ranks committed nothing: a reshard onto four continues the two ranks' state, and one back onto two is a
+        // plain resume of it, never a start over.
+        let on4 = digest_of(b"run on 4");
+        let Opened::Run(run) = open_resharding(&store, "pretrain", "k", &on4, &across, Some(7), &replicated(4)).unwrap() else { panic!("onto four") };
+        assert_eq!((run.state_path().file_name().unwrap(), run.reshard()), (std::ffi::OsStr::new("state-r2.safetensors"), Some((first.clone(), 2))));
+        drop(run);
+        let Opened::Run(run) = open_resharding(&store, "pretrain", "k", &on2, &across, Some(7), &replicated(2)).unwrap() else { panic!("back onto two") };
+        assert_eq!((run.state_path(), run.reshard()), (first.clone(), None));
+        drop(run);
+        // Once a layout commits a generation, a reshard continues that layout's state.
+        let Opened::Run(run) = open_resharding(&store, "pretrain", "k", &on3, &across, Some(7), &replicated(3)).unwrap() else { panic!("onto three again") };
+        let three = run.state_path();
+        assert_eq!(three.file_name().unwrap(), std::ffi::OsStr::new("state-r3.safetensors"));
+        let generations = three.with_extension("safetensors.job");
+        std::fs::create_dir_all(&generations).unwrap();
+        std::fs::write(generations.join("commit-00000004.json"), b"{}").unwrap();
+        drop(run);
+        let Opened::Run(run) = open_resharding(&store, "pretrain", "k", &on4, &across, Some(7), &replicated(4)).unwrap() else { panic!("onto four from three") };
+        assert_eq!(run.reshard(), Some((three, 3)), "the layout that committed is the one continued");
+        run.complete(&json!({"status": "completed"})).unwrap();
+        assert!(!generations.exists() && !first.exists(), "every layout's state is removed once the run completes");
+        let legacy = Record { across_layouts: None, ..serde_json::from_slice(&std::fs::read(store.root().join(RUNS_DIR).join(digest_of(b"k").hex()).join("run.json")).unwrap()).unwrap() };
+        assert!(serde_json::to_value(&legacy).unwrap().get("across_layouts").is_none(), "absent when unknown, as in a record written before it");
     }
 }

@@ -10,13 +10,13 @@
 //! The research options of a served model from nothing: `init_model` builds Ouro's cross-loop KV memory, qwen3's HiRes
 //! residual streams and a muP initialization from its `config` and `init` documents, and `pretrain` takes `loop_passes`, `head_skipping`,
 //! and `mup`, states each in `resolved` with what the base builds, and refuses an architecture that cannot
-//! run one by name at the door.
+//! run one by name at the door; a resumable run reshards onto another count of cards.
 
 use serde_json::{json, Value};
 
 use crate::create::{corpus, init_params};
 use crate::pretrain::pretrain_params;
-use crate::support::{assert_reservation_returned, data_digest, rig_qwen3, run_action, work_is_clean, Frames, Rig};
+use crate::support::{assert_reservation_returned, data_digest, rig_qwen3, rig_qwen3_on, run_action, work_is_clean, Frames, Rig};
 
 fn qwen3_config() -> Value {
     json!({"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3", "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 2, "num_key_value_heads": 1, "head_dim": 16, "intermediate_size": 64, "max_position_embeddings": 512, "rope_theta": 10000.0, "rms_norm_eps": 1e-6, "tie_word_embeddings": false})
@@ -76,6 +76,44 @@ fn served_pretraining_takes_the_research_options_its_base_can_run() {
         let e = run_action(&rig, ACTION, &spec(), params(base, patch.clone()), &[], &Frames::default()).unwrap_err();
         assert!(e.contains(needle), "{patch}: {e}");
     }
+    assert!(work_is_clean(&rig.work_root));
+    assert_reservation_returned(&rig);
+}
+
+/// Runs `pretrain` with `params`, cancelling it at its first progress event: after its run record is opened and before
+/// any step is trained, whatever the machine's speed (the event is reported on the job's own thread).
+fn cancelled_at_its_first_event(rig: &Rig, params: Value) -> Result<capability::Outcome, String> {
+    let mut inv = capability::Invocation::new();
+    inv.params = params;
+    let mut inv = trainjob::pretrain::spec().validate_served(inv).expect("valid");
+    let token = capability::CancelToken::armed();
+    inv.cancel = token.clone();
+    rig.exec.run_blocking(trainjob::MODEL, trainjob::pretrain::ACTION, inv, move |_| token.cancel())
+}
+
+/// A resumable pretraining run opened on two cards and resubmitted on three of this server's cards is not refused at
+/// the door: it continues as a deliberate reshard, the trainer's ranks reading the two cards' committed generation, and
+/// with none committed the run is refused by name rather than started over; another sharding is refused with both
+/// layouts. (The continuation itself is the SDK's `pretrain_reshard`; here it is the served layer's hand-over.)
+#[test]
+fn a_resumable_pretraining_run_reshards_onto_another_count_of_cards() {
+    use trainjob::pretrain::{spec, ACTION};
+    let rig = rig_qwen3_on("pretrain-reshard", 16 << 30, &[0, 1, 2], false);
+    create(&rig, "scratch-qwen3", "qwen3", qwen3_config(), None);
+    let params = |patch: Value| {
+        let mut p = pretrain_params(&rig, "local/scratch-qwen3", "pre-reshard");
+        p.as_object_mut().unwrap().extend(json!({"resume_key": "pre-reshard", "checkpoint_every": 1, "sharding": "replicated"}).as_object().unwrap().clone());
+        p.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+        p
+    };
+    let stopped = cancelled_at_its_first_event(&rig, params(json!({"cards": 2}))).map(|o| o.outputs).unwrap_err();
+    assert!(stopped.contains("cancel"), "{stopped}");
+    let frames = Frames::default();
+    let e = run_action(&rig, ACTION, &spec(), params(json!({"cards": 3})), &[], &frames).unwrap_err();
+    assert!(e.contains("from 2 ranks") && e.contains("refusing to start over"), "the three ranks reshard from the two cards' generations, of which none was committed: {e}");
+    assert!(frames.steps().is_empty(), "nothing is trained over a state that is not there");
+    let e = run_action(&rig, ACTION, &spec(), params(json!({"cards": 2, "sharding": "optimizer"})), &[], &Frames::default()).unwrap_err();
+    assert!(e.contains("began on 3 rank(s)") && e.contains("sharding optimizer"), "{e}");
     assert!(work_is_clean(&rig.work_root));
     assert_reservation_returned(&rig);
 }

@@ -492,7 +492,12 @@ one but `init_model` a `checkpoint_every`. The key names one run:
   the newest one every rank committed. It resumes only on the layout it began on: the same number of ranks, the same
   ranks on this server and the same `sharding`, since each rank's state is its own shard of the records (and of the
   optimizer); the same key on another layout is refused naming both (`its run began on 2 rank(s), ranks 0..2 on this
-  server, sharding gradients, and this request asks 1 rank(s), ...`). A layout that committed nothing hands on the state it was
+  server, sharding gradients, and this request asks 1 rank(s), ...`). A `pretrain` run on two or more of one server's
+  cards that names its `sharding` (`replicated` or `optimizer`) is the exception: the same request with another
+  count of two or more cards continues it as a deliberate reshard. The ranks read the newest generation the earlier
+  layout committed as one logical state and continue it at the new world size (no step trained again; the report's
+  `resume` is `continued` at that step), the run then keeps its state beside the earlier one's until its own layout
+  has committed one, and the record holds the new layout. A layout that committed nothing hands on the state it was
   continuing (and with nothing committed anywhere the run is refused, never started over), and the same request on
   the cards that committed it resumes that state plainly.
 - A key whose job is still running is refused, as is a record or a training state that cannot be read or that

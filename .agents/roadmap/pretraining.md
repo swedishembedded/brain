@@ -540,8 +540,24 @@ Done (WP-02 token data, data part of WP-09):
   resident or offloaded state is refused (a reshard reads replicated or optimizer-sharded state). Test: `qwen3`
   `it::pretrain_faults::a_pretraining_job_resumes_at_another_world_size_only_as_a_deliberate_reshard` (two processes
   stop after step 3, three processes refuse a reshard naming three, then reshard from two: no earlier step applied
-  again, every later step committed at three ranks, replicas bit-identical). Open: the SDK (`DataParallel`) and the
-  served job layer do not yet take a reshard (an orchestrator restarting a served or SDK job at another size).
+  again, every later step committed at three ranks, replicas bit-identical). SDK and served (2026-12-23, `pt/switches`):
+  `DataParallel::reshard_from(previous_state, previous_world, previous_plan)` hands every SDK trainer's fit loop the
+  reshard (`FitControl::reshard` through `FullRun`, the LoRA, preference and distillation runs); refused by name for a
+  previous world under two, the same world, a launched job's rank naming no previous plan (and an in-process rank naming
+  one) or a plan of another world. The served `pretrain` opens its run through `runs::open_resharding`: a record keeps the
+  request identity less `cards` (`across_layouts`, absent from older records, which are never resharded), and a
+  resubmission that changes only `cards`, on one server, two or more ranks to two or more, at the same named `sharding`
+  (not `parameters`), continues as a reshard: the record takes the new layout and identity, the state moves to
+  `state-r<N>.safetensors` (a world never starts over another world's generations) and the ranks get the path and world
+  of the layout that last committed a generation (`Run::reshard`; a layout that committed nothing hands its own source
+  on, and a return to the committing world resumes that state plainly); completion removes every layout's state. Tests: `sdk it::pretrain_reshard`
+  (two in-process ranks stop after 3 committed steps; three resume them only as a reshard, refusing a plain resume and a
+  reshard naming four; resumed at 3, 6 applied, replicas bit-identical), `trainjob` lib `runs::tests::a_resharding_run_*`,
+  `it::pretrain_research::a_resumable_pretraining_run_reshards_onto_another_count_of_cards` (a run opened on 2 cards and
+  resubmitted on 3 is handed to the ranks' reshard, which refuses by name with nothing committed; another sharding refused;
+  the served continuation itself is not tested deterministically: a multi-card run's cancellation lands after a step its
+  frames do not pace). Open: a multi-server `job` changing its world (the record keeps no previous plan
+  identity), and `full_train` resharding (its trainer takes the reshard; its served action does not open runs that way).
 - PT-B23 data-parallel equivalence and failure injection for a pretraining step (2026-12-23): two ranks, each
   training one record (1 and 5 supervised positions) and weighted by its supervised positions in the reduction (the
   fit loop's `reduce_grads_weighted`), apply the gradient one model training both records applies, within 1e-4
@@ -633,8 +649,7 @@ WP-07 architecture (B-016..B-020)
   loop forcing as a `full_train` option; LLAL on qwen35moe through PT-B14's `intermediate_head`.
 
 WP-09 distributed (B-025..B-035, CPU part)
-- PT-B23 a reshard through the SDK's `DataParallel` and the served job layer (the fit loop takes one,
-  `FitControl::reshard`, above).
+- PT-B23 (rest, see Status) a served reshard of a multi-server `job` and of `full_train`.
 
 WP-10 accounting (B-037..B-041)
 

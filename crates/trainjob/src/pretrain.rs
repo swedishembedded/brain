@@ -19,7 +19,7 @@ use capability::{ActionResult, ActionSpec, Blob, BlobSpec, Invocation, Media, Pa
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::consolidate::{allow_cpu_param, check_install_name, check_resume, checkpoint_every_param, checkpoint_outcome_of, exit_entropy_param, open_run, resume_key_param, train_precision_of, train_precision_param};
+use crate::consolidate::{allow_cpu_param, check_install_name, check_resume, checkpoint_every_param, checkpoint_outcome_of, exit_entropy_param, open_run_resharding, resume_key_param, train_precision_of, train_precision_param};
 use crate::job::{self, trainer_failure, utf8, JobEnv, Workdir};
 use crate::request::{check_attached, DataRefs};
 
@@ -63,7 +63,7 @@ pub fn spec() -> ActionSpec {
         .param(ParamSpec::new("optimizer", ParamType::Str, "JSON document naming the update rule and its parameter groups: {\"rule\": \"adamw\"|\"lion\"|\"sgd\"|\"adafactor\"|\"muon\"|\"hyperball\"|\"muon_gs\"|\"samuon\"|\"variance_adaptive_muon\"|\"monarch_muon\"|\"shampoo\"|\"soap\", ...constants, \"groups\"?: [{\"role\", \"rule\"?, \"lr_scale\"?, \"weight_decay\"?}], \"diagnostics_every\"?: N} (default: AdamW with weight_decay)"))
         .param(ParamSpec::new("schedule", ParamType::Str, "JSON document of the learning-rate (and optional weight-decay) schedule as factors of lr and weight_decay: {\"kind\": \"constant\"|\"linear\"|\"warmup_cosine\"|\"wsd\"|\"piecewise\"|\"cyclic\", \"unit\"?: \"steps\"|\"tokens\", ...fields, \"weight_decay\"?: {\"kind\": ...}} (default: warmup then cosine to min_lr)"))
         .param(train_precision_param())
-        .param(crate::parallel::cards_param("one rank of the run, sharded as `sharding` says", "every pretraining run; a resumable run resumes on the cards and sharding it began on"))
+        .param(crate::parallel::cards_param("one rank of the run, sharded as `sharding` says", "every pretraining run; a resumable run resumes on the cards and sharding it began on, or, resubmitted with another count of two or more of this server's cards and the same `sharding` named (replicated or optimizer), continues as a deliberate reshard from the state its earlier layout committed"))
         .param(crate::parallel::job_param("its sharding is the run's", ""))
         .param(crate::parallel::sharding_param())
         .param(ParamSpec::new("budget", ParamType::Str, "JSON document of the run's budget, {\"max_tokens\"?: N, \"max_seconds\"?: S}: the run stops, completed, after the step at which the tokens its forward passes computed (over every rank) or the seconds in its training loop reach the limit, and the report's budget.stopped states the limit, what was used and the overshoot. Counted over the whole run, a resumed run's earlier steps included"))
@@ -446,7 +446,7 @@ pub fn run(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], progre
         outcome.outputs = validation_report(p, &checked, &sharded);
         return Ok(outcome);
     }
-    let resumable = match open_run(env, ACTION, p.resume_key.as_deref(), inv, p.seed, &request.spread.layout(request.sharding))? {
+    let resumable = match open_run_resharding(env, ACTION, p.resume_key.as_deref(), inv, p.seed, &request.spread.layout(request.sharding))? {
         Some(crate::runs::Opened::Completed(mut result)) => {
             result["resume"] = crate::runs::completed_report(p.resume_key.as_deref().unwrap_or_default());
             let mut outcome = capability::Outcome::new();
@@ -482,7 +482,13 @@ pub fn run(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], progre
         // them. Rank 0 writes where the run does, this server's other ranks each in a directory of their own; a
         // resumable run's state path is the run's for every rank (the trainer keeps each rank's state apart beside it).
         let seed = resumable.as_ref().map(crate::runs::Run::seed).or(p.seed).unwrap_or_else(brain::random_seed);
+        // A run resharded onto this count of cards continues the previous layout's committed state.
+        let reshard = resumable.as_ref().and_then(crate::runs::Run::reshard);
         let rank = |i: usize, rank: brain::DataParallel, frames: Option<std::sync::mpsc::Sender<Progress>>| {
+            let rank = match &reshard {
+                Some((state, world)) => rank.reshard_from(state, *world, None).map_err(trainer_failure)?,
+                None => rank,
+            };
             let dir = if i == 0 { out_dir.clone() } else { work.path().join(format!("rank-{i}")) };
             let outcome = run.clone().out_dir(dir).seed(seed).data_parallel(rank).run_with(&inv.cancel, |step| {
                 if let Some(frames) = &frames {

@@ -1583,7 +1583,7 @@ impl ChatFineTune {
             None if self.publish_every > 0 => return Err(Error::InvalidRequest("ChatFineTune: publish_every hands adapters to a publisher; run it with run_publishing".to_string())),
             None => None,
         };
-        let control = model::FitControl { on_step: Some(&mut on_step), state: Some(&state_path), state_every: self.checkpoint_every, identity, snapshots, publish: publication, grad_sync: self.parallel.as_ref().map(crate::DataParallel::grad_sync), reshard: None };
+        let control = model::FitControl { on_step: Some(&mut on_step), state: Some(&state_path), state_every: self.checkpoint_every, identity, snapshots, publish: publication, grad_sync: self.parallel.as_ref().map(crate::DataParallel::grad_sync), reshard: self.parallel.as_ref().and_then(crate::DataParallel::reshard) };
         let held_out_refs: Vec<&Path> = held_out_dirs.iter().map(PathBuf::as_path).collect();
         let (report, trained, scored, policy_gradient) = match policy_gradient {
             Some(config) => {
