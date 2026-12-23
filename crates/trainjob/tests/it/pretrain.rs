@@ -51,6 +51,11 @@ fn a_created_model_pretrains_with_evaluations_installs_and_takes_a_chat_fine_tun
     assert_eq!(out["evaluations"].as_array().unwrap().iter().map(|e| e["step"].as_u64().unwrap()).collect::<Vec<_>>(), [3, 6]);
     let evaluated: Vec<u64> = frames.steps().iter().filter(|f| f["eval_loss"].is_number()).map(|f| f["step"].as_u64().unwrap()).collect();
     assert_eq!(evaluated, [3, 6], "the step frames of the evaluating steps carry the held-out loss");
+    for f in frames.steps() {
+        assert_eq!((f["work"]["computed_tokens"].as_u64(), &f["updates"]["applied"], &f["updates"]["skipped_nonfinite"]), (Some(2 * 32), &f["step"], &json!(0)), "every step frame carries its work and the updates so far: {f}");
+    }
+    assert_eq!(out["updates"]["applied"], 6, "{out}");
+    assert_eq!((out["tokens"]["forwarded"].as_u64(), out["resolved"]["block"].as_u64()), (Some(6 * 2 * 32), Some(32)), "{out}");
     assert_eq!(out["installed_as"], "local/pre-1");
     assert!(out["checkpoint_digest"].is_string() && out["documents"] == 300 && out["held_out_documents"] == 40);
 

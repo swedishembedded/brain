@@ -21,6 +21,11 @@ major version; a new capability bumps the minor version, a fix the patch version
 ### Added
 
 - Pretraining runs on the full-parameter engine's placement: `brain::Pretrain` takes `train_precision`, `data_parallel` (in-process or job ranks, each training its own share of the drawn windows) and `stages`, refused before the corpus is read when the architecture's trainer does not run them, and answers `check`, `footprint` and `sharding_plan`; the served `pretrain` action takes `train_precision`, `cards`, `job`, `sharding` and `validate_only` as `full_train` does, and its report carries `parallel`.
+- The `pretrain` report carries `resolved` (every effective setting, defaults included; `validate_only` answers it too), `updates` (`attempted`, `applied`, `skipped_nonfinite`, `declined`) and `work`; every training step frame carries the step's `work` and the `updates` so far. `brain::PretrainOutcome` gains `resolved`, `ledger`, `step_work` and `report()`, `brain::FineTuneProgress` and `model::StepReport`/`FitReport` gain the run's `ledger` (`brain::RunLedger`), which the exact-resume state carries.
+
+### Breaking Changes
+
+- The `pretrain` report's `tokens` is an object, `{corpus, forwarded, loss, scope, counted_from_step}`: the corpus token count it held is `tokens.corpus`.
 
 ## [9.1.0] - 2026-12-15
 

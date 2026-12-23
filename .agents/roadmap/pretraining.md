@@ -245,6 +245,14 @@ Done (WP-01, WP-10, run control):
   `Pretrain`/`full_train` of ouro as ranks fails at its first step instead of being refused at the door; open below.
   The served multi-card suites (`full_cards`, this one) need the host's cards hidden (`CUDA_VISIBLE_DEVICES=""
   VK_ICD_FILENAMES=/nonexistent.json`) on a machine with one visible GPU.
+- PT-B02 (2026-12-23): `model::runctl::RunLedger` (attempted, applied, skipped_nonfinite, forwarded and loss
+  tokens, loop seconds, `counted_from` for a state written before it, `scope` run/rank) rides every `StepReport`,
+  the `FitReport` and the exact-resume state (`ledger` key, absent on older states). `PretrainOutcome` carries
+  `resolved` (also from `Pretrain::check` / `validate_only`), `ledger`, `step_work`, `report()`; the served report
+  gains `resolved`, `updates`, `tokens` (now an object; breaking, in CHANGELOG), `work`; every training step frame
+  gains `work` and `updates`. Tests: `model --lib train::tests::a_non_finite_loss_or_gradient_is_never_applied`
+  (forced non-finite step reported skipped), `runctl::tests`, `sdk it from_scratch::a_pretraining_run_with_every_default_*`,
+  `trainjob it pretrain::a_created_model_*`. In a data-parallel run the token totals are this rank's (`scope: rank`).
 
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
@@ -351,9 +359,6 @@ measured/calculated/estimated/unknown, phase seconds) and `hardware`; each step 
 ## Finish for release
 
 WP-01 one pretraining engine (B-001, B-021, B-038, B-040)
-- PT-B02 `resolved` settings, `updates` and per-step `work` in the outcome, report and frames.
-  Acceptance: a run with every default reports each effective value; a run with a forced non-finite step
-  reports it skipped.
 - PT-B03 Budgets: `max_tokens` and `max_seconds` stop at a step boundary, recorded with the overshoot;
   the clock is injected so the test owns it.
 

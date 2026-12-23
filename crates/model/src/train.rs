@@ -1916,6 +1916,8 @@ pub struct StepReport {
     /// The optimizer's diagnostics, on a step [`crate::optimizer::OptimizerSpec::diagnostics_every`] made due; their
     /// cost is part of [`StepWork::optimizer_secs`].
     pub optimizer: Option<crate::optimizer::OptimizerDiagnostics>,
+    /// What the run has done in total as of this step: steps attempted, applied and skipped, tokens forwarded.
+    pub ledger: crate::runctl::RunLedger,
 }
 
 /// What a caller controls about a [`fit_controlled`] run beyond [`FitOpts`].
@@ -2073,6 +2075,9 @@ pub struct FitReport {
     /// The run's exposure ledger at its end, per document included ([`Objective::exposure_ledger`]); `None` for an
     /// objective that keeps none.
     pub exposure: Option<crate::exposure::ExposureLedger>,
+    /// What the run did in total: steps attempted, applied and skipped for non-finite values, tokens forwarded and
+    /// supervised, seconds in the loop ([`crate::runctl::RunLedger`]).
+    pub ledger: crate::runctl::RunLedger,
 }
 
 /// The format tag of an exact-resume state file.
@@ -2288,7 +2293,7 @@ fn off_device_dir(path: &Path) -> std::path::PathBuf {
 /// this one. A run selecting on held-out loss saves its selection with it:
 /// the watch, the curve and the best parameters so far.
 #[allow(clippy::too_many_arguments)] // the run's position, as `load_train_state` reads it back
-fn save_train_state<M: Model>(model: &M, path: &Path, step: u32, applied: u32, rng: &Rng, opts: &FitOpts, identity: &serde_json::Value, selection: Option<&Selection>, cursor: Option<serde_json::Value>, zero: Option<&crate::zero::ZeroOptimizer>, host: Option<&mut crate::optimizer::HostOptimizer>) -> std::io::Result<()> {
+fn save_train_state<M: Model>(model: &M, path: &Path, step: u32, applied: u32, rng: &Rng, opts: &FitOpts, identity: &serde_json::Value, selection: Option<&Selection>, cursor: Option<serde_json::Value>, zero: Option<&crate::zero::ZeroOptimizer>, host: Option<&mut crate::optimizer::HostOptimizer>, ledger: &crate::runctl::RunLedger) -> std::io::Result<()> {
     let names = model.optimized_params().ok_or_else(|| std::io::Error::other("exact resume: this model does not expose its optimizer state"))?;
     let mut tensors: Vec<(String, Vec<u64>, Vec<f32>)> = Vec::with_capacity(names.len() * 4);
     for name in &names {
@@ -2316,6 +2321,8 @@ fn save_train_state<M: Model>(model: &M, path: &Path, step: u32, applied: u32, r
         "selection": selection.map(Selection::to_json),
         // The objective's own position in a data stream it walks itself (absent: it keeps none).
         "objective_cursor": cursor,
+        // What the run has done in total (absent from a state written before it was recorded).
+        "ledger": ledger.to_state(),
     });
     // The off-device generation first: the resume file below names `applied`, so a crash between the two leaves
     // the previous resume file and a generation it does not use, never a file naming a state that is missing.
@@ -2365,6 +2372,8 @@ struct SavedState {
     selection: Option<Selection>,
     /// The objective's own stream position ([`Objective::cursor`]), when it had one.
     cursor: Option<serde_json::Value>,
+    /// What the run had done in total.
+    ledger: crate::runctl::RunLedger,
 }
 
 /// Restore the state [`save_train_state`] wrote into `model` and describe the rest of it.
@@ -2452,7 +2461,8 @@ fn load_train_state<M: Model>(model: &M, path: &Path, opts: &FitOpts, identity: 
         serde_json::Value::Null => None,
         saved => Some(saved.clone()),
     };
-    Ok(SavedState { step, applied, rng, selection, cursor })
+    let ledger = crate::runctl::RunLedger::from_state(header.get("ledger"), step, applied).map_err(invalid)?;
+    Ok(SavedState { step, applied, rng, selection, cursor, ledger })
 }
 
 /// [`fit_with`], with the caller in the loop: a per-step report that can
@@ -2747,6 +2757,9 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
     let mut applied = 0u32;
     let mut resumed_at = None;
     let mut selection = Selection::new(opts);
+    // The run's totals: a data-parallel rank counts its own work unless the ranks exchange their counts.
+    let ledger_scope = if grad_sync.is_some() { crate::runctl::LedgerScope::Rank } else { crate::runctl::LedgerScope::Run };
+    let mut ledger = crate::runctl::RunLedger { scope: ledger_scope, ..Default::default() };
     // A distributed run keeps its exact-resume state as committed generations, one file per rank
     // (`crate::jobfault`): ranks hold different stream positions, and a restart must find every rank's state of
     // the same step. It resumes from the newest generation every rank committed.
@@ -2797,6 +2810,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         }
         first_step = step;
         applied = saved.applied;
+        ledger = crate::runctl::RunLedger { scope: ledger_scope, ..saved.ledger };
         rng = saved.rng;
         resumed_at = Some(step);
         if let Some(saved) = saved.selection {
@@ -2849,7 +2863,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
                 let completed = $completed;
                 match (&generations, &grad_sync) {
                     (Some(g), Some(sync)) => {
-                        save_train_state(&model, &g.path(completed), completed, applied, &rng, opts, &identity, Some(&selection), obj.cursor(), zero.as_ref(), host.as_mut())?;
+                        save_train_state(&model, &g.path(completed), completed, applied, &rng, opts, &identity, Some(&selection), obj.cursor(), zero.as_ref(), host.as_mut(), &ledger)?;
                         if let Some(observe) = sync.observer {
                             observe(crate::jobfault::StepPhase::StateSaved, completed);
                         }
@@ -2858,7 +2872,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
                             observe(crate::jobfault::StepPhase::Committed, completed);
                         }
                     }
-                    _ => save_train_state(&model, state, completed, applied, &rng, opts, &identity, Some(&selection), obj.cursor(), zero.as_ref(), host.as_mut())?,
+                    _ => save_train_state(&model, state, completed, applied, &rng, opts, &identity, Some(&selection), obj.cursor(), zero.as_ref(), host.as_mut(), &ledger)?,
                 }
                 obj.state_saved(completed);
             }
@@ -2880,6 +2894,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
     // Where the loop's time goes, for every step's report.
     let loop_clock = std::time::Instant::now();
     let mut time = LoopTime::default();
+    let seconds_before = ledger.seconds;
     for step in first_step..steps_end {
         // The schedule counts applied updates (AdamW's `t` counts the same), so a step that applies none does not
         // consume warmup or shorten the decay. A cooldown is a window of loop steps with its own end, so it is
@@ -2954,6 +2969,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
                         crate::zero::Reduction::Skipped(why) => Some(why),
                     };
                     if let Some(why) = gate.verdict(why)? {
+                        ledger.skipped_nonfinite += 1;
                         eprintln!("step {:>6}: no optimiser step taken: {why}", step + 1);
                     }
                 } else if let (true, Some(sync)) = (parameter_sharded, &grad_sync) {
@@ -2966,7 +2982,10 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
                         group_loss = Some(weighted / totals[0].max(1e-12));
                     }
                     match gate.verdict(why)? {
-                        Some(why) => eprintln!("step {:>6}: no optimiser step taken: {why}", step + 1),
+                        Some(why) => {
+                            ledger.skipped_nonfinite += 1;
+                            eprintln!("step {:>6}: no optimiser step taken: {why}", step + 1);
+                        }
                         None => {
                             model.set_shard_weight(weight / totals[0].max(1e-12)).map_err(std::io::Error::other)?;
                             applied += 1;
@@ -2992,7 +3011,10 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
                 }
                 // Moments, the applied-step count and the weights change only once the step passed the gate.
                 match gate.admit(&model, step_loss)? {
-                    Some(why) => eprintln!("step {:>6}: no optimiser step taken: {why}", step + 1),
+                    Some(why) => {
+                        ledger.skipped_nonfinite += 1;
+                        eprintln!("step {:>6}: no optimiser step taken: {why}", step + 1);
+                    }
                     None => {
                         applied += 1;
                         match host.as_mut() {
@@ -3055,6 +3077,11 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         selection.step_trained(loss);
         time.steps_secs += work.step_secs();
         time.useful_tokens += work.useful_tokens;
+        ledger.attempted = completed;
+        ledger.applied = applied;
+        ledger.forwarded_tokens += work.computed_tokens;
+        ledger.loss_tokens += work.supervised_positions;
+        ledger.seconds = seconds_before + loop_clock.elapsed().as_secs_f64();
 
         let last = step + 1 == opts.steps;
         let cooled = selection.cooldown.is_some_and(|c| c.ends_at(step));
@@ -3186,7 +3213,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         let keep_going = match control.on_step.as_mut() {
             Some(on_step) => {
                 time.elapsed_secs = loop_clock.elapsed().as_secs_f64();
-                on_step(&StepReport { step: completed, steps: opts.steps, loss, lr, grad_norm, eval_loss: step_eval, work, metrics: obj.metrics(), time, exposure: obj.exposure(), terms: model.objective_reports(), optimizer: diagnostics })
+                on_step(&StepReport { step: completed, steps: opts.steps, loss, lr, grad_norm, eval_loss: step_eval, work, metrics: obj.metrics(), time, exposure: obj.exposure(), terms: model.objective_reports(), optimizer: diagnostics, ledger: ledger.clone() })
             }
             None => true,
         };
@@ -3280,7 +3307,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
     let kept_best = kept_best.then(|| selection.best_step.map(|step| KeptBest { step, eval_loss: selection.watch.best() })).flatten();
     // A run that took no step (resumed at its end) has no first step to take the estimate from: one probe.
     let initial = initial.unwrap_or_else(|| obj.loss_probe(&model, &mut rng.clone()));
-    let report = FitReport { initial_loss: initial, final_loss: last_train, steps_completed: completed, resumed_at, interrupted, evaluations: selection.evaluations, kept_best, stopped_early, applied_steps: applied, exposure: obj.exposure_ledger() };
+    let report = FitReport { initial_loss: initial, final_loss: last_train, steps_completed: completed, resumed_at, interrupted, evaluations: selection.evaluations, kept_best, stopped_early, applied_steps: applied, exposure: obj.exposure_ledger(), ledger };
     Ok((report, model))
 }
 
@@ -3966,6 +3993,8 @@ mod tests {
             let report = report.expect("one bad step does not stop the run");
             assert_eq!(applied, vec![1, 2], "{bad:?}: the bad step must not reach AdamW or advance its index");
             assert_eq!((report.steps_completed, report.applied_steps), (3, 2), "{bad:?}");
+            let ledger = &report.ledger;
+            assert_eq!((ledger.attempted, ledger.applied, ledger.skipped_nonfinite, ledger.declined(), ledger.counted_from), (3, 2, 1, 0, 0), "{bad:?}: the run reports the skipped step");
         }
     }
 

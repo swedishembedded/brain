@@ -141,6 +141,7 @@ pub mod shard;
 pub mod short_conv;
 pub mod sparse_attn_sink;
 pub mod streamed;
+pub mod runctl;
 pub mod stepgate;
 pub mod train;
 pub mod trainprec;
@@ -203,6 +204,7 @@ impl DeviceGrads {
 
 pub use trainprec::{apply_train_precision, OptimizerParts, OptimizerState, ResidentRequest, StateSupport, TrainPrecision, TrainPrecisionSupport};
 pub use score::{example_rows, score_base, score_dataset, score_tuned, supervised_positions, ScoredSet};
+pub use runctl::{LedgerScope, RunLedger};
 pub use train::{cosine_lr, generate, FitOpts, LrSchedule, NativeSparse};
 
 /// Cross-entropy ignore index (masked target positions). The data loader emits

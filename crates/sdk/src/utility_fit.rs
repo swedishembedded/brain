@@ -117,7 +117,7 @@ impl ModelFit for UtilityFit<'_> {
         }
         documents.sort_by_key(|s| s.document);
         self.report = Some(DocumentUtilityReport { documents, target_loss, target_grad_norm, sketch_dim: opts.sketch_dim, seed: opts.seed, block: *block as u32, rows: *batch as u32, cost, relative_error_bound: 0.0 });
-        let report = FitReport { initial_loss: 0.0, final_loss: None, steps_completed: 0, resumed_at: None, interrupted: false, evaluations: Vec::new(), kept_best: None, stopped_early: false, applied_steps: 0, exposure: None };
+        let report = FitReport { initial_loss: 0.0, final_loss: None, steps_completed: 0, resumed_at: None, interrupted: false, evaluations: Vec::new(), kept_best: None, stopped_early: false, applied_steps: 0, exposure: None, ledger: Default::default() };
         Ok((report, model))
     }
 }

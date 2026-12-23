@@ -572,6 +572,80 @@ pub struct PretrainOutcome {
     pub schedule: Option<serde_json::Value>,
     /// How the run was spread over ranks, cards and servers, as it ran ([`crate::ParallelReport`]).
     pub parallel: crate::ParallelReport,
+    /// Every setting the run trained with, defaults included, as the trainer resolved them ([`Pretrain::check`]
+    /// answers the same document before a run).
+    pub resolved: serde_json::Value,
+    /// What the run did in total, those steps before a resume included: steps attempted, applied and skipped, tokens
+    /// forwarded and supervised.
+    pub ledger: crate::RunLedger,
+    /// What each step this call trained measured, in order ([`crate::StepWork`]).
+    pub step_work: Vec<crate::StepWork>,
+}
+
+impl PretrainOutcome {
+    /// The run's report: the document the served `pretrain` job answers with. Every measurement the run did not take
+    /// is `null`, never 0.
+    pub fn report(&self) -> serde_json::Value {
+        let ledger = &self.ledger;
+        serde_json::json!({
+            "status": match self.status { FineTuneStatus::Completed => "completed", FineTuneStatus::Cancelled => "cancelled" },
+            "objective": "pretrain",
+            "weights_sha256": self.weights_digest,
+            "base_digest": self.base_digest,
+            "seed": self.seed,
+            "steps": self.steps,
+            "steps_completed": self.steps_completed,
+            "resumed_at": self.resumed_at,
+            "initial_loss": self.initial_loss,
+            "final_loss": self.final_loss,
+            "evaluations": self.evaluations.iter().map(|(step, train, eval)| serde_json::json!({"step": step, "train_loss": train, "eval_loss": eval})).collect::<Vec<_>>(),
+            "documents": self.documents,
+            "held_out_documents": self.held_out_documents,
+            "held_out_tokens": self.held_out_tokens,
+            "separator": self.separator,
+            "separator_id": self.separator_id,
+            "batch": self.batch,
+            "block": self.block,
+            "lr": self.lr,
+            "exit_entropy": self.exit_entropy,
+            "objectives": self.objectives,
+            "terms": self.terms,
+            "corpus_revision": self.corpus_revision,
+            "exposure": self.exposure.as_ref().map(|ledger| exposure_json(&ledger.totals)),
+            "optimizer": self.optimizer,
+            "schedule": self.schedule,
+            "parallel": self.parallel,
+            "resolved": self.resolved,
+            "updates": updates_json(ledger),
+            "tokens": {
+                "corpus": self.tokens,
+                "forwarded": ledger.forwarded_tokens,
+                "loss": ledger.loss_tokens,
+                "scope": ledger.scope.name(),
+                "counted_from_step": ledger.counted_from,
+            },
+            "work": crate::finetune::work_json(&self.step_work),
+        })
+    }
+}
+
+/// The run's exposure totals and per-domain exposure (the ledger without its per-document counts).
+fn exposure_json(e: &model::exposure::Exposure) -> serde_json::Value {
+    serde_json::json!({
+        "complete": e.complete,
+        "forwarded": e.forwarded_tokens,
+        "loss": e.loss_tokens,
+        "update": e.update_tokens,
+        "discarded": e.discarded_tokens,
+        "unique": e.unique_tokens,
+        "domains": e.domains.iter().map(|d| serde_json::json!({"name": d.name, "loss": d.loss_tokens, "trainable": d.trainable_tokens, "epochs": d.epochs, "delivered_share": d.delivered_share, "requested_share": d.requested_share})).collect::<Vec<_>>(),
+    })
+}
+
+/// The update counts of a run as a report states them: attempted, applied, skipped for non-finite values and declined
+/// by the objective, the last two counted after `counted_from_step`.
+fn updates_json(ledger: &crate::RunLedger) -> serde_json::Value {
+    serde_json::json!({"attempted": ledger.attempted, "applied": ledger.applied, "skipped_nonfinite": ledger.skipped_nonfinite, "declined": ledger.declined(), "counted_from_step": ledger.counted_from})
 }
 
 /// What a pretraining run of some settings would train with, as [`Pretrain::check`] found it.
@@ -584,6 +658,8 @@ pub struct PretrainPlan {
     /// The separator token every document would be followed by, and its id.
     pub separator: String,
     pub separator_id: u32,
+    /// Every setting the run would train with, defaults included ([`PretrainOutcome::resolved`]).
+    pub resolved: serde_json::Value,
 }
 
 impl Pretrain {
@@ -816,8 +892,9 @@ impl Pretrain {
     pub fn check(&self) -> Result<PretrainPlan> {
         let base = self.resolve()?;
         let (separator, separator_id) = self.separator_of(&PretrainBase::read_tokenizer(&base.model_dir)?)?;
-        let (_, exit_entropy) = self.plan(&base.chat, base.teacher.as_deref(), self.seed.unwrap_or_default())?;
-        Ok(PretrainPlan { arch: base.arch, exit_entropy, separator, separator_id })
+        let (opts, exit_entropy) = self.plan(&base.chat, base.teacher.as_deref(), self.seed.unwrap_or_default())?;
+        let resolved = self.resolved(&base.arch, &opts, &separator, self.seed);
+        Ok(PretrainPlan { arch: base.arch, exit_entropy, separator, separator_id, resolved })
     }
 
     /// What this run asks of a card: one rank's full-parameter footprint at one micro-batch of `batch` rows of
@@ -915,6 +992,32 @@ impl Pretrain {
         Ok((opts, exit_entropy))
     }
 
+    /// Every effective setting of a run with the validated options `opts`, defaults included: what a caller can
+    /// compare two runs by. `seed` is the run's (`None` before a run has drawn one).
+    fn resolved(&self, arch: &str, opts: &model::FitOpts, separator: &str, seed: Option<u64>) -> serde_json::Value {
+        let precision = if opts.precision.is_default() { "fp32".to_string() } else { format!("{:?}", opts.precision) };
+        serde_json::json!({
+            "arch": arch,
+            "steps": opts.steps,
+            "batch": opts.batch_size,
+            "block": opts.block_size,
+            "grad_accum": opts.grad_accum,
+            "optimizer": {"rule": "adamw", "lr": opts.lr, "weight_decay": opts.weight_decay, "beta1": opts.adam.beta1, "beta2": opts.adam.beta2, "eps": opts.adam.eps, "grad_clip": opts.grad_clip},
+            "schedule": {"kind": "warmup_cosine", "unit": "steps", "warmup": opts.warmup, "decay_steps": opts.decay_iters, "peak_lr": opts.lr, "min_lr": opts.min_lr},
+            "eval_every": opts.eval_interval,
+            "eval_batches": opts.eval_batches,
+            "separator": separator,
+            "seed": seed,
+            "exit_entropy": opts.exit_entropy,
+            "train_precision": precision,
+            "sharding": opts.sharding,
+            "world_size": self.parallel.as_ref().map_or(1, crate::DataParallel::world),
+            "stages": opts.stages,
+            "strict_updates": opts.strict_updates,
+            "checkpoint_every": self.checkpoint_every,
+        })
+    }
+
     /// Run to completion.
     pub fn run(&self) -> Result<PretrainOutcome> {
         self.run_with(&CancelToken::default(), |_| {})
@@ -929,7 +1032,7 @@ impl Pretrain {
             return Err(Error::InvalidRequest("Pretrain: eval_every needs a held-out corpus".to_string()));
         }
         // Every check that needs no corpus and no weight comes first: a refused run reads and writes nothing.
-        let PretrainBase { chat, open, model_dir, teacher, .. } = self.resolve()?;
+        let PretrainBase { arch, chat, open, model_dir, teacher } = self.resolve()?;
         let tok_path = model_dir.join("tokenizer.json");
         let tok = PretrainBase::read_tokenizer(&model_dir)?;
         let (separator, separator_id) = self.separator_of(&tok)?;
@@ -990,6 +1093,7 @@ impl Pretrain {
             on_progress(p);
         };
         let trained = run.train_and_export(cancel, &mut on_step, None)?;
+        let resolved = self.resolved(&arch, &opts, &separator, Some(seed));
         Ok(PretrainOutcome {
             status: trained.status,
             checkpoint: trained.checkpoint,
@@ -1019,6 +1123,9 @@ impl Pretrain {
             optimizer: self.optimizer.as_ref().map(model::optimizer::OptimizerSpec::to_json),
             schedule: self.schedule.as_ref().map(model::schedule::Schedule::to_json),
             parallel: crate::data_parallel::ParallelReport::of(self.parallel.as_ref(), ran_on),
+            resolved,
+            ledger: trained.report.ledger.clone(),
+            step_work: trained.step_work,
         })
     }
 }

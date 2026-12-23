@@ -108,6 +108,7 @@ brain-model	projector	1
 brain-model	prunable	1
 brain-model	rope_scaling	1
 brain-model	routing	1
+brain-model	runctl	1
 brain-model	saved	1
 brain-model	sealedwire	1
 brain-model	segmented	1

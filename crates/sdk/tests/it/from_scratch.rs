@@ -391,6 +391,41 @@ fn pretraining_trains_as_data_parallel_ranks_and_refuses_a_precision_it_cannot_r
     assert!(stages.contains("2 stages asked for"), "{stages}");
 }
 
+/// A run given nothing but its corpus reports every setting it trained with, defaults included, the same document
+/// `check` answers before it; the report counts the updates attempted and applied and the tokens forwarded and
+/// supervised, and carries the work of every step.
+#[brain_testutil::test]
+fn a_pretraining_run_with_every_default_reports_each_effective_setting_and_its_counts() {
+    let dir = TempDir::new("pretrain-resolved");
+    write_corpus(&dir.join("corpus.jsonl"), 200, 0);
+    let made = init("qwen3", &dir.join("corpus.jsonl"), &dir.join("base"), 7).unwrap();
+    let run = Pretrain::from_pretrained(made.checkpoint.to_str().unwrap()).corpus(dir.join("corpus.jsonl")).steps(2).device(crate::chat_fixture::cpu()).out_dir(dir.join("run"));
+    let planned = run.check().unwrap();
+    let outcome = run.run().unwrap();
+    let report = outcome.report();
+    let resolved = &report["resolved"];
+    let expected = serde_json::json!({
+        "arch": "qwen3", "steps": 2, "batch": 8, "block": 256, "grad_accum": 1,
+        "optimizer": {"rule": "adamw", "lr": 1e-3f32, "weight_decay": 0.1f32, "beta1": 0.9f32, "beta2": 0.999f32, "eps": 1e-8f32, "grad_clip": 1.0},
+        "schedule": {"kind": "warmup_cosine", "unit": "steps", "warmup": 1, "decay_steps": 2, "peak_lr": 1e-3f32, "min_lr": 1e-3f32 / 10.0},
+        "eval_every": 0, "eval_batches": 8, "separator": "<|endoftext|>", "seed": outcome.seed, "exit_entropy": 0.0,
+        "train_precision": "fp32", "sharding": "replicated", "world_size": 1, "stages": 0, "strict_updates": false, "checkpoint_every": 0,
+    });
+    assert_eq!(resolved, &expected, "{resolved:#}");
+    let mut before = planned.resolved.clone();
+    before["seed"] = serde_json::json!(outcome.seed);
+    assert_eq!(&before, resolved, "check answers what the run trains with");
+    assert_eq!(report["updates"], serde_json::json!({"attempted": 2, "applied": 2, "skipped_nonfinite": 0, "declined": 0, "counted_from_step": 0}));
+    // The run's totals are its steps' work: what the forward passes computed (windows within a document, padded) and
+    // the positions that carried a loss.
+    let tokens = &report["tokens"];
+    assert_eq!((&tokens["forwarded"], &tokens["loss"], &tokens["scope"]), (&report["work"]["computed_tokens"], &report["work"]["supervised_positions"], &serde_json::json!("run")), "{report:#}");
+    assert!(tokens["loss"].as_u64().unwrap() > 0 && tokens["loss"].as_u64() <= tokens["forwarded"].as_u64(), "{report:#}");
+    assert_eq!(tokens["corpus"], serde_json::json!(outcome.tokens));
+    assert_eq!(report["work"]["steps"].as_u64(), Some(2));
+    assert_eq!(outcome.step_work.len(), 2);
+}
+
 /// Pretraining and a chat fine-tune weigh the exit-distribution entropy into the objective of a family with exit
 /// gates at the reference recipe's weights unless the run names one; a family without gates trains the plain
 /// objective and refuses a weight by name.

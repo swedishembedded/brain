@@ -211,8 +211,27 @@ and `terms` (the last step's). The terms run on the host over the logits they fo
 `rows x vocab x width` per step and term that reads logits: a reference for small models, not yet a large-vocabulary
 path.
 
-The step frame of an evaluating step carries `eval_loss`; the report adds `evaluations` (`[{step, train_loss,
-eval_loss}]`), `documents`, `tokens`, `held_out_documents`, `held_out_tokens`, `separator` and `separator_id`.
+The step frame of an evaluating
+step carries `eval_loss`; the report adds `evaluations` (`[{step, train_loss, eval_loss}]`),
+`documents`, `held_out_documents`, `held_out_tokens`, `separator` and `separator_id`, and:
+
+- `resolved`: every setting the run trained with, defaults included (`arch`, `steps`, `batch`, `block`,
+  `grad_accum`, `optimizer` `{rule, lr, weight_decay, beta1, beta2, eps, grad_clip}`, `schedule` `{kind, unit,
+  warmup, decay_steps, peak_lr, min_lr}`, `eval_every`, `eval_batches`, `separator`, `seed`, `exit_entropy`,
+  `train_precision`, `sharding`, `world_size`, `stages`, `strict_updates`, `checkpoint_every`); `validate_only`
+  answers the same document under `resolved`, with `seed` null when the request names none;
+- `updates`: `{attempted, applied, skipped_nonfinite, declined, counted_from_step}` over the whole run, a resumed
+  run's earlier steps included (a step whose loss or gradient is not finite is attempted and skipped, never applied);
+- `tokens`: `{corpus, forwarded, loss, scope, counted_from_step}`: the training corpus's tokens, the tokens the
+  forward passes computed and the positions that carried a loss, over the whole run; `scope` is `run`, or `rank` when
+  a data-parallel rank counted only its own; a run resumed from a state written before these counts existed counts
+  from `counted_from_step`;
+- `work`: the phase seconds and token totals of the steps this job ran (`prepare_s`, `forward_s`, `backward_s`,
+  `optimizer_s`, `step_s`, `useful_tokens`, `computed_tokens`, `padded_tokens`, `supervised_positions` and the rates).
+
+Every step frame (of every training action) carries `work` (that step's phase seconds, `useful_tokens`,
+`computed_tokens`, `supervised_positions`, `device_peak_bytes`, null when the backend does not account for its
+memory) and `updates` (`{attempted, applied, skipped_nonfinite}` so far).
 
 `optimizer` (a JSON document) selects the update rule instead of the default AdamW: `{"rule": NAME, ...constants,
 "groups"?: [...], "diagnostics_every"?: N}`. The element-wise rules are `adamw` (`beta1` 0.9, `beta2` 0.999, `eps`

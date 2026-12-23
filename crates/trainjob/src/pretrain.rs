@@ -269,6 +269,7 @@ fn validation_report(p: &Params, plan: &brain::PretrainPlan, sharded: &brain::Sh
         "separator": plan.separator,
         "separator_id": plan.separator_id,
         "exit_entropy": plan.exit_entropy,
+        "resolved": plan.resolved,
         "train_precision": p.train_precision.clone().unwrap_or_else(|| "fp32".to_string()),
         "cards": p.cards,
         "sharding": crate::parallel::sharding_name(sharded.sharding),
@@ -348,58 +349,11 @@ pub fn run(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], progre
         return Ok(result);
     }
     let checkpoint = outcome.checkpoint.clone().ok_or("pretrain: the run completed with no checkpoint")?;
-    let report = report(&outcome);
+    let report = outcome.report();
     let mut result = checkpoint_outcome_of(env, &checkpoint, p.install_as.as_deref(), report, resumable.map(|r| (r, outcome.resumed_at)))?;
     if env.store.is_none() {
         let text = result.outputs.to_string();
         result = result.blob("report", Blob::new(Media::Text, text.into_bytes()));
     }
     Ok(result)
-}
-
-/// The report of a completed run.
-pub(crate) fn report(o: &brain::PretrainOutcome) -> serde_json::Value {
-    json!({
-        "status": "completed",
-        "objective": "pretrain",
-        "weights_sha256": o.weights_digest,
-        "base_digest": o.base_digest,
-        "seed": o.seed,
-        "steps": o.steps,
-        "steps_completed": o.steps_completed,
-        "resumed_at": o.resumed_at,
-        "initial_loss": o.initial_loss,
-        "final_loss": o.final_loss,
-        "evaluations": o.evaluations.iter().map(|(step, train, eval)| json!({"step": step, "train_loss": train, "eval_loss": eval})).collect::<Vec<_>>(),
-        "documents": o.documents,
-        "tokens": o.tokens,
-        "held_out_documents": o.held_out_documents,
-        "held_out_tokens": o.held_out_tokens,
-        "separator": o.separator,
-        "separator_id": o.separator_id,
-        "batch": o.batch,
-        "block": o.block,
-        "lr": o.lr,
-        "exit_entropy": o.exit_entropy,
-        "objectives": o.objectives,
-        "terms": o.terms,
-        "corpus_revision": o.corpus_revision,
-        "exposure": o.exposure.as_ref().map(|ledger| exposure(&ledger.totals)),
-        "optimizer": o.optimizer,
-        "schedule": o.schedule,
-        "parallel": o.parallel,
-    })
-}
-
-/// The run's exposure totals and per-domain exposure (`brain::Pretrain`'s ledger without its per-document counts).
-fn exposure(e: &model::exposure::Exposure) -> serde_json::Value {
-    json!({
-        "complete": e.complete,
-        "forwarded": e.forwarded_tokens,
-        "loss": e.loss_tokens,
-        "update": e.update_tokens,
-        "discarded": e.discarded_tokens,
-        "unique": e.unique_tokens,
-        "domains": e.domains.iter().map(|d| json!({"name": d.name, "loss": d.loss_tokens, "trainable": d.trainable_tokens, "epochs": d.epochs, "delivered_share": d.delivered_share, "requested_share": d.requested_share})).collect::<Vec<_>>(),
-    })
 }

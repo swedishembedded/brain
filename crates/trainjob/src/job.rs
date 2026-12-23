@@ -676,6 +676,20 @@ pub fn build_distill(request: &Request, base_dir: &Path, staged: &Staged, teache
     Ok(ft)
 }
 
+/// What one step measured ([`brain::StepWork`]) as a frame states it: an unmeasured device memory is `null`.
+fn step_work_json(w: &brain::StepWork) -> Value {
+    json!({
+        "prepare_s": w.prepare_secs,
+        "forward_s": w.forward_secs,
+        "backward_s": w.backward_secs,
+        "optimizer_s": w.optimizer_secs,
+        "useful_tokens": w.useful_tokens,
+        "computed_tokens": w.computed_tokens,
+        "supervised_positions": w.supervised_positions,
+        "device_peak_bytes": w.device_memory.map(|m| m.peak_live),
+    })
+}
+
 fn finite(v: f32) -> Value {
     json!(v)
 }
@@ -692,6 +706,8 @@ pub fn step_frame(progress: &brain::FineTuneProgress, seconds: f64) -> Value {
         "grad_norm": progress.grad_norm.map(finite),
         "seconds": seconds,
         "time": crate::observe::loop_time_json(&progress.time),
+        "work": step_work_json(&progress.work),
+        "updates": {"attempted": progress.ledger.attempted, "applied": progress.ledger.applied, "skipped_nonfinite": progress.ledger.skipped_nonfinite},
     });
     if let Some(eval) = progress.eval_loss {
         frame["eval_loss"] = finite(eval);
