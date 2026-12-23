@@ -360,7 +360,7 @@ impl Ouro {
     /// Frozen-weight model over a checkpoint source (a brain checkpoint, an HF
     /// directory source, or an in-memory init map).
     pub fn new_inference(cfg: OuroConfig, b: u32, t: u32, src: &dyn checkpoint::TensorSource) -> Ouro {
-        Ouro::build(cfg, b, t, src, false, None, GemmPrecision::Fp32Reference).unwrap_or_else(|e| panic!("ouro: {e}"))
+        Ouro::build(cfg, b, t, src, false, None, GemmPrecision::Fp32Reference, None).unwrap_or_else(|e| panic!("ouro: {e}"))
     }
 
     /// Trainable model: weights, gradients and AdamW moments for every
@@ -374,17 +374,26 @@ impl Ouro {
     /// [`Ouro::new_train`] with the products at `gemm` ([`GemmPrecision::Auto`]: tensor cores where the device has
     /// them, the flash attention's fp16 tensor-core kernels included).
     pub fn new_train_with(cfg: OuroConfig, b: u32, t: u32, init: &dyn checkpoint::TensorSource, gemm: GemmPrecision) -> Ouro {
-        Ouro::build(cfg, b, t, init, true, None, gemm).unwrap_or_else(|e| panic!("ouro: {e}"))
+        Ouro::build(cfg, b, t, init, true, None, gemm, None).unwrap_or_else(|e| panic!("ouro: {e}"))
+    }
+
+    /// A training build forced to stop after `passes` loops (loop forcing, [`VisitPlan::forced`]): the first `passes`
+    /// passes run, the exit distribution is over them (the last takes the remaining mass), and every per-pass buffer
+    /// (hidden states, gates, logits, losses, their gradients) is sized for `passes`, not `total_ut_steps`. Refuses
+    /// `passes` outside `1..=total_ut_steps` by name.
+    pub fn new_train_forced(cfg: OuroConfig, b: u32, t: u32, init: &dyn checkpoint::TensorSource, passes: u32) -> Result<Ouro, String> {
+        Ouro::build(cfg, b, t, init, true, None, GemmPrecision::Fp32Reference, Some(passes))
     }
 
     /// A training build whose per-layer tensors stream through a device window under `resident` from the start (see
     /// [`model::streamed`]): they are read from `src` into the window's host state and never all reach the device, so
     /// a model larger than it trains. The embedding, the head, the final norm and the exit gate load as usual.
     pub fn new_resident_on(cfg: OuroConfig, b: u32, t: u32, src: &dyn checkpoint::TensorSource, resident: &model::resident_ft::ResidentFtConfig) -> Result<Ouro, String> {
-        Ouro::build(cfg, b, t, src, true, Some(resident), GemmPrecision::Fp32Reference)
+        Ouro::build(cfg, b, t, src, true, Some(resident), GemmPrecision::Fp32Reference, None)
     }
 
-    fn build(cfg: OuroConfig, b: u32, t: u32, src: &dyn checkpoint::TensorSource, train: bool, resident: Option<&model::resident_ft::ResidentFtConfig>, gemm: GemmPrecision) -> Result<Ouro, String> {
+    #[allow(clippy::too_many_arguments)]
+    fn build(cfg: OuroConfig, b: u32, t: u32, src: &dyn checkpoint::TensorSource, train: bool, resident: Option<&model::resident_ft::ResidentFtConfig>, gemm: GemmPrecision, forced: Option<u32>) -> Result<Ouro, String> {
         cfg.validate().expect("ouro config");
         assert!(t <= cfg.block_size, "sequence {t} exceeds positional capacity {}", cfg.block_size);
         assert!(b > 0 && t > 0);
@@ -426,18 +435,25 @@ impl Ouro {
 
         let tokens = gpu.buffer("tokens", n * 4, BufUsage::STORAGE | BufUsage::COPY_DST);
         let targets = gpu.buffer("targets", n * 4, BufUsage::STORAGE | BufUsage::COPY_DST);
-        let plan = cfg.visit_plan()?;
+        // A forced training build runs the first `forced` passes only ([`VisitPlan::forced`]), with every per-pass
+        // buffer sized for them.
+        let plan = match forced {
+            None => cfg.visit_plan()?,
+            Some(_) if !train => return Err("ouro: loop forcing is a training build's; an inference build runs every pass and selects its exit".into()),
+            Some(p) => cfg.visit_plan()?.forced(p as usize).map_err(|e| format!("ouro: {e}"))?,
+        };
+        let passes = plan.shape().passes as u32;
         let boundaries = plan.boundaries();
         let res = Residuals::new((0..boundaries).map(|_| st(n * d)).collect(), 0..boundaries);
-        let hs = (0..cfg.total_ut_steps).map(|_| st(n * d)).collect::<Vec<_>>();
-        let gates = (0..cfg.total_ut_steps).map(|_| st(n)).collect::<Vec<_>>();
+        let hs = (0..passes).map(|_| st(n * d)).collect::<Vec<_>>();
+        let gates = (0..passes).map(|_| st(n)).collect::<Vec<_>>();
         let logits = if train {
-            (0..cfg.total_ut_steps).map(|_| st(n * v)).collect()
+            (0..passes).map(|_| st(n * v)).collect()
         } else {
             vec![st(n * v)]
         };
         let ce_rows = if train {
-            (0..cfg.total_ut_steps).map(|_| st(n)).collect()
+            (0..passes).map(|_| st(n)).collect()
         } else {
             Vec::new()
         };
@@ -466,9 +482,9 @@ impl Ouro {
 
         let grad = train.then(|| Grad {
             dres: (0..boundaries).map(|_| st(n * d)).collect(),
-            dhs: (0..cfg.total_ut_steps).map(|_| st(n * d)).collect(),
-            exit_scale: (0..cfg.total_ut_steps).map(|_| st(n)).collect(),
-            gate_grad: (0..cfg.total_ut_steps).map(|_| st(n)).collect(),
+            dhs: (0..passes).map(|_| st(n * d)).collect(),
+            exit_scale: (0..passes).map(|_| st(n)).collect(),
+            gate_grad: (0..passes).map(|_| st(n)).collect(),
             dlogits: st(n * v),
             dlogits_scaled: st(n * v),
             rms_inv: st(n),
@@ -532,7 +548,7 @@ impl Ouro {
             dgate: RefCell::new(Vec::new()),
         };
         m.trunk = m.trunk_steps();
-        m.heads = (0..cfg.total_ut_steps).map(|p| m.head_steps(p as usize)).collect();
+        m.heads = (0..passes).map(|p| m.head_steps(p as usize)).collect();
         if train {
             m.fwd_steps = m.training_forward_steps();
             m.bwd_steps = m.training_backward_steps();
@@ -546,8 +562,13 @@ impl Ouro {
     pub fn seq(&self) -> u32 {
         self.t
     }
+    /// The passes this build runs: `total_ut_steps`, or fewer on a forced training build ([`Ouro::new_train_forced`]).
     pub fn steps(&self) -> u32 {
-        self.cfg.total_ut_steps
+        self.passes()
+    }
+
+    fn passes(&self) -> u32 {
+        self.plan.shape().passes as u32
     }
 
     /// Which layer runs at each logical depth (and in which KV slot).
@@ -695,7 +716,7 @@ impl Ouro {
         let v = self.cfg.vocab;
         let mut pass = self.trunk_steps();
         let mut steps = Vec::new();
-        for p in 0..self.cfg.total_ut_steps as usize {
+        for p in 0..self.passes() as usize {
             steps.extend(self.heads[p].iter().cloned());
             steps.push(self.gpu.step(CE_VALUE, &[&self.logits[p], &self.targets, &self.ce_rows[p]], &[n, v, IGNORE], n));
         }
@@ -853,7 +874,7 @@ impl Ouro {
 
     /// Run the LM head for `pass` against the already-computed pass output.
     pub fn head_forward(&self, pass: usize) {
-        assert!(pass < self.cfg.total_ut_steps as usize, "pass {pass} out of range");
+        assert!(pass < self.passes() as usize, "pass {pass} out of range");
         self.gpu.submit(&[], &self.heads[pass]);
         self.exit.set(vec![pass as u32; self.b as usize]);
     }
@@ -863,7 +884,7 @@ impl Ouro {
     /// normalized distribution.
     pub fn exit_probabilities(&self) -> Vec<Vec<f32>> {
         let n = self.rows() as usize;
-        let t = self.cfg.total_ut_steps as usize;
+        let t = self.passes() as usize;
         let mut out = vec![vec![0.0f32; n]; t];
         let mut remaining = vec![1.0f64; n];
         for (pass, out_pass) in out.iter_mut().enumerate() {
@@ -887,7 +908,7 @@ impl Ouro {
     /// run.
     pub fn exit_steps(&self) -> Vec<u32> {
         let n = self.rows() as usize;
-        let t = self.cfg.total_ut_steps as usize;
+        let t = self.passes() as usize;
         let gates: Vec<Vec<f32>> = (0..t).map(|pass| self.gpu.read(&self.gates[pass], n)).collect();
         (0..n)
             .map(|r| {
@@ -982,7 +1003,7 @@ impl model::Model for Ouro {
         self.streamed = Some(stream);
         // The recorded passes bound the store's buffers as they were: record them again over the window's slots.
         self.trunk = self.trunk_steps();
-        self.heads = (0..self.cfg.total_ut_steps).map(|p| self.head_steps(p as usize)).collect();
+        self.heads = (0..self.passes()).map(|p| self.head_steps(p as usize)).collect();
         self.fwd_steps = self.training_forward_steps();
         self.bwd_steps = self.training_backward_steps();
         Ok(())
@@ -1056,7 +1077,7 @@ impl model::Model for Ouro {
             self.gpu.write_f32(&self.grad.as_ref().unwrap().exit_scale[p], row);
         }
         let n = self.rows() as usize;
-        let t = self.cfg.total_ut_steps as usize;
+        let t = self.passes() as usize;
         let count = self.count.get() as f64;
         let mut ce_rows = Vec::with_capacity(t);
         let mut loss = 0.0f64;
@@ -1124,7 +1145,7 @@ impl model::Model for Ouro {
             &[n, v, IGNORE, gpu_core::f(self.count.get())],
         );
         let dgate = self.dgate.borrow();
-        assert_eq!(dgate.len(), self.cfg.total_ut_steps as usize, "backward needs the training forward's gate gradients");
+        assert_eq!(dgate.len(), self.passes() as usize, "backward needs the training forward's gate gradients");
         let grad = self.grad.as_ref().expect("training graph on an inference build");
         for (p, row) in dgate.iter().enumerate() {
             self.gpu.write_f32(&grad.gate_grad[p], row);
@@ -1213,7 +1234,7 @@ impl model::Model for Ouro {
     fn logits_all(&self, tokens: &[u32]) -> Option<Vec<f32>> {
         self.set_tokens(tokens);
         self.trunk_forward();
-        let last = self.cfg.total_ut_steps as usize - 1;
+        let last = self.passes() as usize - 1;
         self.gpu.submit(&[], &self.heads[last]);
         Some(self.gpu.read(&self.logits[if self.train { last } else { 0 }], self.rows() as usize * self.cfg.vocab as usize))
     }

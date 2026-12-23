@@ -256,6 +256,16 @@ and in the paged engine) or loop forcing (its buffers are sized for every pass);
 removal), so no second head was written here: LLAL on an MoE layer is qwen35moe opting into `Model::set_objectives`
 (capability `ObjectiveTerms`).
 
+PT-B19 Ouro loop forcing (done 2026-12-23): `Ouro::new_train_forced(cfg, b, t, init, passes)` builds on
+`VisitPlan::forced`: the first `passes` passes run, the exit distribution is over them (the last takes the remaining
+mass), and every per-pass buffer (hidden states, gates, logits, losses and their gradients) is sized for `passes`;
+every former `total_ut_steps` use in the graph reads the plan's passes. An inference build refuses forcing; a count
+outside the plan is refused by name. Tests: `ouro` `it::loop_forcing` (for k = 1, 2 of 3 passes every pass's hidden
+state, gate and logits equal the unforced build's bit for bit, and the objective equals a golden computed in f64 on the
+host from the unforced build's logits and gates, within 1e-5 relative; refusals), `gradcheck`
+`it::ouro_fd::ouro_forced_passes_accumulate_the_passes_they_run`. Open: forcing is a build option, not yet a
+`full_train`/`Pretrain` parameter.
+
 PT-B26 Nestor (done 2026-12-23, component): `model::nestor`: per query its own coarse group, the `keep_coarse`
 earlier groups whose mean key scores highest and inside each the `keep_fine` best fine blocks (hard routing, ties to
 the earlier block); attention over the kept tokens, the sparse backward touching only them; `dense_reference` (dense

@@ -37,11 +37,24 @@ pub fn check_ouro_mirrored(seed: u64) -> Report {
     check_ouro_config(ouro::OuroConfig { loop_arrangement: model::looped::Arrangement::Mirror, ..ouro::OuroConfig::tiny() }, seed, 0.0)
 }
 
+/// [`check_ouro`] on a build forced to `passes` loops ([`ouro::model::Ouro::new_train_forced`]): the exit distribution
+/// is over the passes it runs, the last taking the remaining mass, and the shared stack accumulates only their uses.
+pub fn check_ouro_forced(seed: u64, passes: u32) -> Report {
+    check_ouro_built(ouro::OuroConfig::tiny(), seed, 0.0, Some(passes))
+}
+
 fn check_ouro_config(cfg: ouro::OuroConfig, seed: u64, beta: f32) -> Report {
+    check_ouro_built(cfg, seed, beta, None)
+}
+
+fn check_ouro_built(cfg: ouro::OuroConfig, seed: u64, beta: f32, forced: Option<u32>) -> Report {
     use ouro::model::Ouro;
 
     let init = ouro::init::init_weights(&cfg, seed);
-    let mut model = Ouro::new_train(cfg, 2, 4, &init);
+    let mut model = match forced {
+        None => Ouro::new_train(cfg, 2, 4, &init),
+        Some(passes) => Ouro::new_train_forced(cfg, 2, 4, &init, passes).expect("a forced count inside the plan"),
+    };
     model::Model::set_exit_entropy(&mut model, beta).expect("ouro takes an exit-entropy weight");
     // Causal-LM targets: next token in the row, last position masked. The two
     // rows use different residues so no row is a copy of the other.

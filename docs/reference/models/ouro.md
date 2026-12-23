@@ -43,6 +43,13 @@ through the OpenAI endpoint like any other; serve it at a context the card
 holds (the 2.6 B's four-pass KV needs about 3 GB per 1 k tokens on top of its
 13 GB of weights).
 
+A training build can be forced to fewer loops than the checkpoint declares
+(`Ouro::new_train_forced(cfg, b, t, weights, passes)`, MoLT's loop forcing):
+it runs the first `passes` passes, the exit distribution is over them (the
+last takes the remaining mass) and every per-pass buffer is sized for them; a
+count outside `1..=total_ut_steps` is refused, and an inference build always
+runs every pass.
+
 Full fine-tuning of the released checkpoint does not fit one 24 GB card -
 weights, gradients and AdamW moments are four times its 10.7 GB of fp32
 weights - so a real run updates on the host tier; the gradients and the
