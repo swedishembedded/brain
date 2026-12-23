@@ -43,6 +43,7 @@ mod chat_full_finetune_publication;
 mod chat_full_finetune_projected;
 mod from_scratch;
 mod from_scratch_chat;
+mod from_scratch_research;
 mod chat_pipeline;
 mod continual_reader;
 mod creature;

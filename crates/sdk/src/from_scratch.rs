@@ -533,6 +533,9 @@ pub struct Pretrain {
     checkpoint_at: CheckpointAt,
     milestones_dir: Option<PathBuf>,
     mixture: Option<model::DomainMixture>,
+    head_skipping: bool,
+    loop_passes: Option<u32>,
+    mup: bool,
 }
 
 /// The milestones whose weights a pretraining run keeps ([`Pretrain::checkpoint_at`]).
@@ -851,7 +854,41 @@ impl Pretrain {
             checkpoint_at: CheckpointAt::default(),
             milestones_dir: None,
             mixture: None,
+            head_skipping: false,
+            loop_passes: None,
+            mup: false,
         }
+    }
+
+    /// Skip the LM-head chunks that hold no supervised token in the forward and the backward (off by default): the
+    /// loss and every gradient are the unskipped ones up to the order of the head's weight-gradient sum, and each step's
+    /// work states what was not computed ([`crate::StepWork`]'s eliminated work). An architecture whose model cannot
+    /// skip is refused by name before anything is read. Part of the run's resume identity when on.
+    pub fn head_skipping(mut self, on: bool) -> Self {
+        self.head_skipping = on;
+        self
+    }
+
+    /// Train a looped model's first `passes` loops only (loop forcing): the exit distribution is over them, the last
+    /// taking the remaining mass, and the deeper loops are not run. The checkpoint keeps its configuration, so it is
+    /// served at every loop it declares. An architecture without loops to force is refused by name before anything is
+    /// read, and a count outside the base's loops when the model is built. Part of the run's resume identity.
+    pub fn loop_passes(mut self, passes: u32) -> Self {
+        self.loop_passes = Some(passes);
+        self
+    }
+
+    /// Train a muP-initialized base with muP's learning rates (off by default): every tensor's rate is
+    /// [`Self::lr`] times the `lr_scale` its initialization recorded in the base's `init.json`
+    /// ([`crate::InitManifest`]: `width / base_width` divides the rate of the hidden matrices, routers and the head),
+    /// applied through the run's optimizer as role groups (AdamW at [`Self::weight_decay`] unless
+    /// [`Self::optimizer`] names a rule; one that already gives those roles a group is refused). The resolved
+    /// settings state the multiplier and the per-tensor groups. A base whose initialization is not muP, or whose
+    /// embedding is tied to its head, is refused by name before the corpus is read. Part of the run's resume identity
+    /// through its optimizer.
+    pub fn mup(mut self, on: bool) -> Self {
+        self.mup = on;
+        self
     }
 
     /// Draw the training documents from a mixture of the corpus's domains instead of shuffled epochs: each named domain
@@ -1132,8 +1169,8 @@ impl Pretrain {
         let base = self.resolve()?;
         self.milestone_steps()?;
         let (separator, separator_id) = self.separator_of(&PretrainBase::read_tokenizer(&base.model_dir)?)?;
-        let (opts, exit_entropy) = self.plan(&base.chat, base.teacher.as_deref(), self.seed.unwrap_or_default())?;
-        let resolved = self.resolved(&base.arch, &opts, &separator, self.seed);
+        let (opts, exit_entropy) = self.plan(&base, self.seed.unwrap_or_default())?;
+        let resolved = self.resolved(&base, &opts, &separator, self.seed);
         Ok(PretrainPlan { arch: base.arch, exit_entropy, separator, separator_id, resolved })
     }
 
@@ -1172,7 +1209,17 @@ impl Pretrain {
         };
         let chat = chat_entry(arch)?;
         self.layout().check("Pretrain", &chat)?;
+        if self.head_skipping && !chat.head_skipping {
+            return Err(Error::InvalidRequest(format!("Pretrain: head skipping asked for, and the {} architecture's model has no selective LM-head chunks", chat.model)));
+        }
+        match self.loop_passes {
+            Some(0) => return Err(Error::InvalidRequest("Pretrain: loop_passes must be at least 1".to_string())),
+            Some(passes) if !chat.loop_forcing => return Err(Error::InvalidRequest(format!("Pretrain: loop forcing to {passes} passes asked for, and the {} architecture's trainer has no loops to force", chat.model))),
+            _ => {}
+        }
         let open = (chat.checkpoint_path)(&weights, &model_dir);
+        let build = (chat.build_options)(&open).map_err(|e| Error::Backend(format!("Pretrain: {e}")))?;
+        let mup = if self.mup { Some(mup_of(&model_dir)?) } else { None };
         if let Some(positions) = crate::full_finetune::positions_of(&open) {
             if u64::from(self.block) > positions {
                 return Err(Error::InvalidRequest(format!("Pretrain: block {} is longer than the model's {positions} positions", self.block)));
@@ -1187,7 +1234,7 @@ impl Pretrain {
             (Some(_), false) => return Err(Error::InvalidRequest("Pretrain: a teacher was given but no objective term reads it".to_string())),
             (None, false) => None,
         };
-        Ok(PretrainBase { arch: arch.to_string(), chat, open, model_dir, teacher })
+        Ok(PretrainBase { arch: arch.to_string(), chat, open, model_dir, teacher, build, mup })
     }
 
     /// The milestone steps, checked: within the run and at most [`MAX_MILESTONES`].
@@ -1211,11 +1258,16 @@ impl Pretrain {
     }
 
     /// The optimiser's validated options with `seed`, and the exit-entropy weight they carry.
-    fn plan(&self, chat: &crate::chat_trainer::ChatEntry, teacher: Option<&Path>, seed: u64) -> Result<(model::FitOpts, f32)> {
+    fn plan(&self, base: &PretrainBase, seed: u64) -> Result<(model::FitOpts, f32)> {
         if let Some(mixture) = &self.mixture {
             check_mixture_weights(&mixture.weights)?;
         }
+        let (chat, teacher) = (&base.chat, base.teacher.as_deref());
         let exit_entropy = crate::full_finetune::exit_entropy_for(chat, self.exit_entropy, PRETRAIN_EXIT_ENTROPY)?;
+        let optimizer = match &base.mup {
+            Some(mup) => Some(self.mup_optimizer(mup.clone())?),
+            None => self.optimizer.clone(),
+        };
         let requested = self.layout().apply(model::FitOpts {
             batch_size: self.batch,
             min_lr: self.min_lr.unwrap_or(self.lr / 10.0),
@@ -1235,18 +1287,43 @@ impl Pretrain {
             initial_probe_batches: 0,
             objectives: self.objectives.clone(),
             teacher: teacher.map(Path::to_path_buf),
-            optimizer: self.optimizer.clone(),
+            optimizer,
             schedule: self.schedule.clone(),
             mixture: self.mixture.clone(),
+            head_skipping: self.head_skipping,
+            loop_passes: self.loop_passes,
             ..fit_opts(self.steps, self.block, self.lr, seed)
         });
         let opts = model::training_plan::ValidatedTrainingPlan::build(requested, &[]).map_err(|e| Error::InvalidRequest(format!("Pretrain: {e}")))?.into_opts();
         Ok((opts, exit_entropy))
     }
 
+    /// The run's optimizer under muP's learning rates ([`Self::mup`]): the selected one (AdamW at
+    /// [`Self::weight_decay`] by default) with the rate of every role muP scales divided by the width multiplier.
+    fn mup_optimizer(&self, mup: (model::init_spec::Mup, Vec<model::roles::ParamRole>)) -> Result<model::optimizer::OptimizerSpec> {
+        let (mup, roles) = mup;
+        let mut spec = match &self.optimizer {
+            Some(spec) => spec.clone(),
+            None => {
+                let adam = model::Adam::default();
+                let rule = crate::RuleChoice::from_json(&serde_json::json!({"rule": "adamw", "beta1": adam.beta1, "beta2": adam.beta2, "eps": adam.eps, "weight_decay": self.weight_decay})).map_err(|e| Error::InvalidRequest(format!("Pretrain: {e}")))?;
+                model::optimizer::OptimizerSpec::uniform(rule)
+            }
+        };
+        let lr_scale = mup.base_width as f32 / mup.width as f32;
+        for role in roles {
+            if spec.groups.iter().any(|g| g.role == role) {
+                return Err(Error::InvalidRequest(format!("Pretrain: muP sets the learning rate of the {} role, and the optimizer already gives it a group; drop that group or train without mup", role.name())));
+            }
+            spec.groups.push(model::optimizer::GroupSpec { role, rule: None, lr_scale, weight_decay: None });
+        }
+        Ok(spec)
+    }
+
     /// Every effective setting of a run with the validated options `opts`, defaults included: what a caller can
     /// compare two runs by. `seed` is the run's (`None` before a run has drawn one).
-    fn resolved(&self, arch: &str, opts: &model::FitOpts, separator: &str, seed: Option<u64>) -> serde_json::Value {
+    fn resolved(&self, base: &PretrainBase, opts: &model::FitOpts, separator: &str, seed: Option<u64>) -> serde_json::Value {
+        let arch = base.arch.as_str();
         let precision = if opts.precision.is_default() { "fp32".to_string() } else { format!("{:?}", opts.precision) };
         serde_json::json!({
             "arch": arch,
@@ -1286,6 +1363,12 @@ impl Pretrain {
             "budget": {"max_tokens": opts.budget.max_tokens, "max_seconds": opts.budget.max_seconds},
             "mixture": opts.mixture.as_ref().map(|m| serde_json::json!({"weights": m.weights.iter().map(|(d, w)| (d.clone(), serde_json::json!(w))).collect::<serde_json::Map<_, _>>(), "exhaustion": format!("{:?}", m.exhaustion).to_lowercase()})),
             "checkpoint_at": {"steps": self.checkpoint_at.steps, "tokens": self.checkpoint_at.tokens, "score": self.checkpoint_at.score},
+            "head_skipping": opts.head_skipping,
+            "loop_passes": opts.loop_passes,
+            "mup": base.mup.as_ref().map(|(m, _)| serde_json::json!({"base_width": m.base_width, "width": m.width, "lr_scale": m.base_width as f32 / m.width as f32})),
+            // What the base's configuration builds into the model (loop arrangement and memory, residual width,
+            // attention scale): part of the run's identity through the base's digest.
+            "build": base.build,
         })
     }
 
@@ -1306,11 +1389,12 @@ impl Pretrain {
             return Err(Error::InvalidRequest("Pretrain: checkpoint_at scores the held-out corpus under each kept checkpoint, and the run has none".to_string()));
         }
         // Every check that needs no corpus and no weight comes first: a refused run reads and writes nothing.
-        let PretrainBase { arch, chat, open, model_dir, teacher } = self.resolve()?;
+        let base = self.resolve()?;
+        let PretrainBase { arch, chat, open, model_dir, teacher, .. } = &base;
         let milestones = self.milestone_steps()?;
         let milestones_dir = self.milestones_dir.clone().unwrap_or_else(|| out_dir.join("milestones"));
         let tok_path = model_dir.join("tokenizer.json");
-        let tok = PretrainBase::read_tokenizer(&model_dir)?;
+        let tok = PretrainBase::read_tokenizer(model_dir)?;
         let (separator, separator_id) = self.separator_of(&tok)?;
         let set = if self.placed {
             gpu_core::devices::ComputeSet { gpus: gpu_core::devices::current_gpu().into_iter().collect(), ..gpu_core::devices::ambient_compute_set().clone() }
@@ -1321,12 +1405,12 @@ impl Pretrain {
         let ran_on = crate::data_parallel::place_rank("Pretrain", self.parallel.as_ref(), self.seed, &set.gpus)?;
         // The fp32 plan prices every weight and gradient on the cards; a resident build plans its own state.
         if self.precision.resident.is_none() {
-            plan_before_load(&open, self.block, &set)?;
+            plan_before_load(open, self.block, &set)?;
         }
         let seed = resolve_seed(self.seed, self.resume_state.as_deref())?;
-        let (opts, exit_entropy) = self.plan(&chat, teacher.as_deref(), seed)?;
+        let (opts, exit_entropy) = self.plan(&base, seed)?;
 
-        let vocab = (chat.vocab)(&open).map_err(Error::Backend)?;
+        let vocab = (chat.vocab)(open).map_err(Error::Backend)?;
         let tokenizer = digest(&tok_path)?;
         let prepared = out_dir.join("prepared");
         std::fs::create_dir_all(&prepared).map_err(|e| Error::Backend(format!("{}: {e}", prepared.display())))?;
@@ -1361,7 +1445,7 @@ impl Pretrain {
             }
             None => None,
         };
-        let base_digest = base_digest(&open)?;
+        let base_digest = base_digest(open)?;
         let mut identity = serde_json::json!({
             "objective": "pretrain",
             "base": base_digest,
@@ -1383,10 +1467,10 @@ impl Pretrain {
         if let Some(path) = &teacher {
             identity["teacher"] = serde_json::json!(crate::finetune::base_digest(path)?);
         }
-        let run = FullRun { chat: &chat, open: &open, tokenizer_dir: &model_dir, prepared_dir: &prepared, out_dir, opts: &opts, set: &set, precision: &self.precision, resume_state: self.resume_state.as_deref(), checkpoint_every: self.checkpoint_every, identity, parallel: self.parallel.as_ref(), policy_gradient: None, stream: None };
-        let params = crate::full_finetune::param_count(&open)?;
+        let run = FullRun { chat, open, tokenizer_dir: model_dir, prepared_dir: &prepared, out_dir, opts: &opts, set: &set, precision: &self.precision, resume_state: self.resume_state.as_deref(), checkpoint_every: self.checkpoint_every, identity, parallel: self.parallel.as_ref(), policy_gradient: None, stream: None };
+        let params = crate::full_finetune::param_count(open)?;
         let recompute = matches!(self.precision.activations, Some(model::saved::SavedPolicy::Recompute));
-        let pricing = crate::work_ledger::Pricing::of(&arch, &open, self.block, params);
+        let pricing = crate::work_ledger::Pricing::of(arch, open, self.block, params);
         let mut terms = Vec::new();
         // Each step's priced work, its update counted when the run's applied count gained one over the step before (on
         // this call's first step, which has no step before it here, when every attempted update so far was applied).
@@ -1406,7 +1490,7 @@ impl Pretrain {
         let mut keep = |_: u32, _: &Path| -> std::io::Result<()> { Ok(()) };
         let versions = (!milestones.is_empty()).then(|| crate::full_finetune::Versions { every: 0, at: milestones.clone(), initial: false, dir: Some(milestones_dir.clone()), publish: &mut keep });
         let trained = run.train_and_export(cancel, &mut on_step, versions)?;
-        let mut resolved = self.resolved(&arch, &opts, &separator, Some(seed));
+        let mut resolved = self.resolved(&base, &opts, &separator, Some(seed));
         // A selected optimizer's groups resolve over the model's own tensors inside the fit loop: stated as resolved.
         if let Some(groups) = &trained.report.optimizer_groups {
             resolved["optimizer"]["groups"] = groups.clone();
@@ -1580,6 +1664,34 @@ struct PretrainBase {
     model_dir: PathBuf,
     /// The checkpoint the objective terms' teacher is read from, when a term reads one.
     teacher: Option<PathBuf>,
+    /// The research options the base's configuration builds ([`model::finetune::ChatTrainer::build_options`]).
+    build: serde_json::Value,
+    /// The base's muP widths and the parameter roles whose rate muP scales, when the run trains with muP's learning
+    /// rates ([`Pretrain::mup`]).
+    mup: Option<(model::init_spec::Mup, Vec<model::roles::ParamRole>)>,
+}
+
+/// The muP widths of the base whose files are in `model_dir`, read from its `init.json`, and the parameter roles whose
+/// learning rate muP divides by the width multiplier, as the record has them: the head, the hidden matrices (residual
+/// projections included) and the routers ([`model::init_spec::InitSpec`] records `lr_scale` for exactly those). Refused
+/// by name when it has none, its initialization is not muP, or its embedding serves as its head (muP gives the two
+/// different rates).
+fn mup_of(model_dir: &Path) -> Result<(model::init_spec::Mup, Vec<model::roles::ParamRole>)> {
+    let path = model_dir.join(model::init_spec::INIT_FILE);
+    let bytes = std::fs::read(&path).map_err(|e| Error::InvalidRequest(format!("Pretrain: mup reads the base's initialization record, and {} cannot be read ({e}); only a muP-initialized base trains with muP's rates", path.display())))?;
+    let manifest: model::init_spec::InitManifest = serde_json::from_slice(&bytes).map_err(|e| Error::Backend(format!("{}: {e}", path.display())))?;
+    let mup = manifest.spec.mup.ok_or_else(|| Error::InvalidRequest(format!("Pretrain: mup asked for, and the base was not initialized with muP ({} names no mup widths)", path.display())))?;
+    if !manifest.shared.is_empty() {
+        return Err(Error::InvalidRequest("Pretrain: mup asked for, and the base's embedding serves as its head: muP gives the two different learning rates, so a tied model does not train with muP's rates".to_string()));
+    }
+    use model::init_spec::InitRole;
+    use model::roles::ParamRole;
+    let has = |want: &dyn Fn(InitRole) -> bool| manifest.parameters.iter().any(|p| want(p.role));
+    let roles = [(ParamRole::Head, has(&|r| r == InitRole::Head)), (ParamRole::HiddenMatrix, has(&|r| matches!(r, InitRole::Hidden | InitRole::ResidualOut))), (ParamRole::Router, has(&|r| r == InitRole::Router))]
+        .into_iter()
+        .filter_map(|(role, present)| present.then_some(role))
+        .collect();
+    Ok((mup, roles))
 }
 
 impl PretrainBase {

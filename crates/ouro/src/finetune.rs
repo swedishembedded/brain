@@ -82,7 +82,11 @@ impl ChatTrainer for OuroTrainer {
         if opts.block_size > cfg.block_size {
             return Err(invalid(base, format!("training rows of {} tokens are longer than the model's {} positions", opts.block_size, cfg.block_size)));
         }
-        let m = state.scope(|| Ouro::new_train_with(cfg, opts.batch_size, opts.block_size, &*src, opts.gemm_precision));
+        let m = match opts.loop_passes {
+            // Loop forcing: the first `passes` loops only; a count outside the configuration's is refused by name.
+            Some(passes) => state.scope(|| Ouro::new_train_forced_with(cfg, opts.batch_size, opts.block_size, &*src, opts.gemm_precision, passes)).map_err(|e| invalid(base, e))?,
+            None => state.scope(|| Ouro::new_train_with(cfg, opts.batch_size, opts.block_size, &*src, opts.gemm_precision)),
+        };
         fit.fit(m)
     }
 
@@ -103,6 +107,23 @@ impl ChatTrainer for OuroTrainer {
     /// The exit gates choose the depth; the trainers weigh their entropy into the objective
     /// ([`model::Model::set_exit_entropy`]).
     const EXIT_GATES: bool = true;
+
+    /// A training run may force the first passes only ([`model::FitOpts::loop_passes`], [`Ouro::new_train_forced_with`]).
+    const LOOP_FORCING: bool = true;
+
+    /// The loop arrangement and the cross-loop KV memory the checkpoint's configuration builds, and its loop count.
+    fn build_options(open: &Path) -> Result<serde_json::Value, String> {
+        let (cfg, _) = self::open(open)?;
+        let arrangement = match cfg.loop_arrangement {
+            model::looped::Arrangement::Repeat => "repeat",
+            model::looped::Arrangement::Mirror => "mirror",
+        };
+        let memory = match cfg.loop_memory {
+            model::looped::LoopMemory::Own => "own",
+            model::looped::LoopMemory::SameLayer => "same_layer",
+        };
+        Ok(serde_json::json!({"total_ut_steps": cfg.total_ut_steps, "loop_arrangement": arrangement, "loop_memory": memory}))
+    }
 
     fn init_params(config: &serde_json::Value) -> Result<u64, String> {
         let cfg = OuroConfig::from_json(config)?;

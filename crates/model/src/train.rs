@@ -191,6 +191,16 @@ pub struct FitOpts {
     /// ([`causal_lm_mixture`]): `None` (the default) trains every record once an epoch. Part of a run's identity when
     /// set.
     pub mixture: Option<DomainMixture>,
+    /// Skip the LM-head chunks holding no supervised token in the forward and the backward
+    /// ([`Model::enable_head_skipping`]); a model that cannot is refused by name before the first step. Off by
+    /// default, which dispatches exactly what a run always did. Part of a run's identity when on: the head's weight
+    /// gradient sums fewer chunks, so its bits may differ from the unskipped sum's.
+    pub head_skipping: bool,
+    /// Train a looped model's first `passes` loops only (loop forcing: the exit distribution over them, the last taking
+    /// the remaining mass); the trainer builds the model so, and a model whose build runs another count (one without
+    /// loops, [`Model::loop_passes`]) is refused by name before the first step. `None` (the default) trains every loop
+    /// the configuration declares. Part of a run's identity when set.
+    pub loop_passes: Option<u32>,
 }
 
 /// [`FitOpts::mixture`]: corpus domains with their requested weights, and what a domain that has delivered every
@@ -323,6 +333,8 @@ impl Default for FitOpts {
             clock: None,
             control: None,
             mixture: None,
+            head_skipping: false,
+            loop_passes: None,
         }
     }
 }
@@ -2276,6 +2288,13 @@ fn schedule_fingerprint(opts: &FitOpts) -> serde_json::Value {
     if let Some(schedule) = &opts.schedule {
         fingerprint["schedule"] = schedule.to_json();
     }
+    // Absent at the defaults, so a state saved before either existed still resumes, and a change either way is refused.
+    if opts.head_skipping {
+        fingerprint["head_skipping"] = serde_json::json!(true);
+    }
+    if let Some(passes) = opts.loop_passes {
+        fingerprint["loop_passes"] = serde_json::json!(passes);
+    }
     if let Some(mixture) = &opts.mixture {
         fingerprint["mixture"] = serde_json::json!({"weights": mixture.weights.iter().map(|(d, w)| (d.clone(), w.to_bits())).collect::<Vec<_>>(), "exhaustion": format!("{:?}", mixture.exhaustion)});
     }
@@ -2871,6 +2890,16 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
             return Err(crate::training::Unsupported::of::<M>(crate::training::Capability::ObjectiveTerms).into());
         }
         model.set_objectives(&opts.objectives, opts.teacher.as_deref()).map_err(|why| std::io::Error::other(format!("{}: {why}", std::any::type_name::<M>())))?;
+    }
+    // Off by default: the model is not asked, so a default run dispatches what it always did.
+    if opts.head_skipping {
+        model.enable_head_skipping().map_err(|why| std::io::Error::new(std::io::ErrorKind::Unsupported, format!("{}: {why}", std::any::type_name::<M>())))?;
+    }
+    if let Some(passes) = opts.loop_passes {
+        if model.loop_passes() != Some(passes) {
+            let built = model.loop_passes().map_or_else(|| "has no loops to force".to_string(), |p| format!("was built to run {p} loop passes"));
+            return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, format!("{}: loop forcing to {passes} passes asked for, and the model {built}", std::any::type_name::<M>())));
+        }
     }
     if let Some(sparse) = opts.native_sparse {
         model.enable_native_sparse_attention(sparse).map_err(|why| std::io::Error::other(format!("{}: {why}", std::any::type_name::<M>())))?;
@@ -4248,6 +4277,22 @@ mod tests {
         let (result, applied) = scripted_run(&[(1.0, 0.0), (1.0, f32::NAN), (1.0, 0.0)], true);
         assert!(result.is_err());
         assert_eq!(applied, vec![1], "the failing step is not applied");
+    }
+
+    /// The research options of a run (head skipping, loop forcing) are part of a saved state's fingerprint only when
+    /// set, so a default run's state resumes as it always did; a model that cannot honour one is refused by name
+    /// before the first step, never trained without it.
+    #[test]
+    fn research_options_are_in_the_fingerprint_only_when_set() {
+        let plain = schedule_fingerprint(&FitOpts::default());
+        assert!(plain.get("head_skipping").is_none() && plain.get("loop_passes").is_none(), "{plain}");
+        assert_eq!(schedule_fingerprint(&FitOpts { head_skipping: true, ..Default::default() })["head_skipping"], true);
+        assert_eq!(schedule_fingerprint(&FitOpts { loop_passes: Some(2), ..Default::default() })["loop_passes"], 2);
+        for (opts, needle) in [(FitOpts { steps: 1, eval_interval: 0, head_skipping: true, ..Default::default() }, "head skipping"), (FitOpts { steps: 1, eval_interval: 0, loop_passes: Some(2), ..Default::default() }, "has no loops to force")] {
+            let model = Recorder::new(RecorderCfg, 1, 1, &HashMap::new());
+            let error = fit_controlled(model, Scripted(Default::default()), &opts, None, FitControl::default()).err().expect("refused");
+            assert!(error.to_string().contains(needle), "{needle}: {error}");
+        }
     }
 
     /// A model whose gradients cannot be scanned before the update is checked after it: a

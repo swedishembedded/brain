@@ -363,7 +363,7 @@ impl QwenConfig {
 
     /// The `hires_outer_width` a brain checkpoint header declares (absent: one width), refusing a value that is not a
     /// positive integer.
-    fn hires_of(c: &Value) -> Result<Option<u32>, String> {
+    pub(crate) fn hires_of(c: &Value) -> Result<Option<u32>, String> {
         match c.get("hires_outer_width") {
             None | Some(Value::Null) => Ok(None),
             Some(v) => v.as_u64().filter(|&w| w > 0 && w <= u64::from(u32::MAX)).map(|w| Some(w as u32)).ok_or_else(|| format!("config: hires_outer_width {v} is not a positive width")),

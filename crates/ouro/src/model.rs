@@ -436,7 +436,13 @@ impl Ouro {
     /// (hidden states, gates, logits, losses, their gradients) is sized for `passes`, not `total_ut_steps`. Refuses
     /// `passes` outside `1..=total_ut_steps` by name.
     pub fn new_train_forced(cfg: OuroConfig, b: u32, t: u32, init: &dyn checkpoint::TensorSource, passes: u32) -> Result<Ouro, String> {
-        Ouro::build(cfg, b, t, init, true, None, GemmPrecision::Fp32Reference, Some(passes))
+        Ouro::new_train_forced_with(cfg, b, t, init, GemmPrecision::Fp32Reference, passes)
+    }
+
+    /// [`Ouro::new_train_forced`] with the products at `gemm`, as [`Ouro::new_train_with`] takes them: what a training
+    /// run forced to `passes` loops ([`model::FitOpts::loop_passes`]) builds.
+    pub fn new_train_forced_with(cfg: OuroConfig, b: u32, t: u32, init: &dyn checkpoint::TensorSource, gemm: GemmPrecision, passes: u32) -> Result<Ouro, String> {
+        Ouro::build(cfg, b, t, init, true, None, gemm, Some(passes))
     }
 
     /// A training build whose per-layer tensors stream through a device window under `resident` from the start (see
@@ -1160,6 +1166,11 @@ impl model::OffDeviceState for Ouro {
 }
 
 impl model::Model for Ouro {
+    /// The passes this build runs: the configuration's loops, or the forced count of [`Ouro::new_train_forced_with`].
+    fn loop_passes(&self) -> Option<u32> {
+        Some(self.passes())
+    }
+
     fn optimizer_state(&mut self) -> Option<model::OptimizerState<'_>> {
         Some(model::OptimizerState { gpu: &self.gpu, store: &mut self.ps, optim: self.opt.as_ref()? })
     }

@@ -850,6 +850,15 @@ impl model::finetune::ChatTrainer for Qwen3Trainer {
     /// `serve::Engine::check_tiers`' serving tiers less f16 and q4, which no qwen3 base is trained over.
     const SERVED_WEIGHTS: &'static [Dtype] = &[Dtype::F32, Dtype::BF16, Dtype::I8, Dtype::NF4];
     const TRAIN_PRECISION: model::TrainPrecisionSupport = model::TrainPrecisionSupport { model: "qwen3", state: model::StateSupport::Any, resident: true, layer_streamed: true, f32_streamed: false, projected_gradients: true, emulated_gemm: true };
+    /// The chunked LM head records only the chunks holding a supervised token ([`crate::model::Qwen::enable_head_skipping`]).
+    const HEAD_SKIPPING: bool = true;
+
+    /// The residual-stream width (HiRes, `hires_outer_width`; `null` at one width) and the attention logit scale
+    /// (`inv_sqrt_head_dim`, or muP's `inv_head_dim`) the checkpoint's configuration builds.
+    fn build_options(open: &Path) -> Result<serde_json::Value, String> {
+        let cfg = crate::checkpoint_config(path_str(open)?)?;
+        Ok(serde_json::json!({"hires_outer_width": cfg.hires, "attention_scale": cfg.attention_scale}))
+    }
 
     fn checkpoint_path(weights: &Path, model_dir: &Path) -> std::path::PathBuf {
         crate::store_checkpoint_path(weights, model_dir)
@@ -922,8 +931,14 @@ impl model::finetune::ChatTrainer for Qwen3Trainer {
         trained.save_adapter_with_lineage(path_str(path).map_err(std::io::Error::other)?, lineage.card_id, lineage.base_id, lineage.dataset_id, lineage.provenance.clone())
     }
 
+    /// The `transformers` directory every qwen3 loader opens; a model with HiRes residual streams, which no
+    /// `transformers` class reads, as the brain checkpoint its run trained ([`model::finetune::export_brain_checkpoint`]).
     fn export_checkpoint(trained: &Path, tokenizer_dir: &Path, out: &Path, adapter: Option<&Path>, keep_going: &mut dyn FnMut() -> bool) -> Result<(), String> {
         let (cfg, src) = crate::open_checkpoint(path_str(trained)?)?;
+        if cfg.hires.is_some() {
+            drop(src);
+            return model::finetune::export_brain_checkpoint("qwen3", trained, tokenizer_dir, out, adapter, keep_going);
+        }
         let adapter = adapter.map(path_str).transpose()?;
         // The export keeps the tier the run trained its weights at (bf16 stays bf16), not f32 at twice the size.
         let dtype = crate::export::HfDtype::of_tier(crate::open::source_weight_tier(&cfg, &*src));
@@ -934,18 +949,35 @@ impl model::finetune::ChatTrainer for Qwen3Trainer {
     const FROM_SCRATCH: bool = true;
 
     fn init_params(config: &serde_json::Value) -> Result<u64, String> {
-        let cfg = crate::hf::decoder_config(&config.to_string())?;
+        let cfg = from_scratch_config(config)?;
         Ok(model::ModelConfig::param_list(&cfg).iter().map(|(_, n)| *n as u64).sum())
     }
 
     /// [`crate::init::init_weights_spec`] at `seed`, written as the `transformers` directory a full fine-tune exports
-    /// (`config.json` and one f32 `model.safetensors`), which every qwen3 loader opens.
+    /// (`config.json` and one f32 `model.safetensors`), which every qwen3 loader opens. A configuration with HiRes
+    /// residual streams (`hires_outer_width`), which no `transformers` class reads, is written as the brain checkpoint
+    /// [`model::finetune::BRAIN_WEIGHTS_FILE`] instead (the configuration in its header), which the trainers, the
+    /// exports of a trained run and the model store open the same way.
     fn init_checkpoint(config: &serde_json::Value, init: &model::init_spec::InitSpec, seed: u64, out_dir: &Path) -> Result<model::init_spec::InitManifest, String> {
         // The model trains with the attention scale its initialization selects (muP's 1/head_dim under `mup`).
-        let cfg = QwenConfig { attention_scale: init.attention_scale(), ..crate::hf::decoder_config(&config.to_string())? };
-        let (weights, manifest) = crate::init::init_weights_spec(&cfg, init, seed)?;
-        let opts = crate::export::HfExport { dtype: crate::export::HfDtype::F32, shard_bytes: u64::MAX, tokenizer_dir: None, adapter: None };
-        crate::export::export_hf(&weights, &cfg, out_dir, &opts, &mut || true)?;
+        let cfg = QwenConfig { attention_scale: init.attention_scale(), ..from_scratch_config(config)? };
+        let (mut weights, manifest) = crate::init::init_weights_spec(&cfg, init, seed)?;
+        if cfg.hires.is_none() {
+            let opts = crate::export::HfExport { dtype: crate::export::HfDtype::F32, shard_bytes: u64::MAX, tokenizer_dir: None, adapter: None };
+            crate::export::export_hf(&weights, &cfg, out_dir, &opts, &mut || true)?;
+            return Ok(manifest);
+        }
+        let tensors: Vec<(String, Vec<u64>, Vec<f32>)> = cfg
+            .param_list()
+            .into_iter()
+            .map(|(name, numel)| {
+                let w = weights.remove(&name).ok_or_else(|| format!("qwen3 init: no tensor {name}"))?;
+                Ok((name, vec![numel as u64], w))
+            })
+            .collect::<Result<_, String>>()?;
+        let path = out_dir.join(model::finetune::BRAIN_WEIGHTS_FILE);
+        let card = checkpoint::st::ModelCard::new("brain/qwen3", BRAIN_FAMILY);
+        checkpoint::st::save_safetensors(path_str(&path)?, &tensors, &cfg.to_json(), Some(&card)).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(manifest)
     }
 
@@ -961,6 +993,22 @@ impl model::finetune::ChatTrainer for Qwen3Trainer {
         let reference = reference.map(path_str).transpose().ok()?;
         Some(crate::eval::preference_margins(weights, reference, Some(path_str(policy).ok()?), pairs, block, base))
     }
+}
+
+/// The card family a brain-format qwen3 checkpoint carries (the registry's `qwen`).
+const BRAIN_FAMILY: &str = "qwen";
+
+/// The configuration of a from-scratch qwen3: the `config.json` spelling, plus brain's own `hires_outer_width` (HiRes
+/// residual streams, [`QwenConfig::hires`]), which no `transformers` class reads and the checkpoint carries in its
+/// brain header ([`model::finetune::ChatTrainer::init_checkpoint`] above).
+fn from_scratch_config(config: &serde_json::Value) -> Result<QwenConfig, String> {
+    let hires = QwenConfig::hires_of(config)?;
+    let mut spelled = config.clone();
+    if let Some(object) = spelled.as_object_mut() {
+        object.remove("hires_outer_width");
+    }
+    let cfg = crate::hf::decoder_config(&spelled.to_string())?;
+    Ok(QwenConfig { hires, ..cfg })
 }
 
 fn path_str(path: &Path) -> Result<&str, String> {

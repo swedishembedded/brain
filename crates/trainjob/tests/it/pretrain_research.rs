@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+//
+// Swedish Embedded AB implements training services that run architecture
+// research options as ordinary served pretraining jobs for its clients. If
+// your team needs expertise in serving reproducible pretraining experiments
+// then you can procure our services by sending an email to
+// info@swedishembedded.com.
+
+//! The research options of a served model from nothing: `init_model` builds Ouro's cross-loop KV memory, qwen3's HiRes
+//! residual streams and a muP initialization from its `config` and `init` documents, and `pretrain` takes `loop_passes`, `head_skipping`,
+//! and `mup`, states each in `resolved` with what the base builds, and refuses an architecture that cannot
+//! run one by name at the door.
+
+use serde_json::{json, Value};
+
+use crate::create::{corpus, init_params};
+use crate::pretrain::pretrain_params;
+use crate::support::{assert_reservation_returned, data_digest, rig_qwen3, run_action, work_is_clean, Frames, Rig};
+
+fn qwen3_config() -> Value {
+    json!({"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3", "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 2, "num_key_value_heads": 1, "head_dim": 16, "intermediate_size": 64, "max_position_embeddings": 512, "rope_theta": 10000.0, "rms_norm_eps": 1e-6, "tie_word_embeddings": false})
+}
+
+/// `init_model` of `arch` with `config` (and `init`, when given), installed as `local/<name>`.
+fn create(rig: &Rig, name: &str, arch: &str, config: Value, init: Option<Value>) {
+    let digest = data_digest(rig, &corpus(400)).hex();
+    let mut p = init_params(&digest, name);
+    p["arch"] = json!(arch);
+    p["config"] = json!(config.to_string());
+    if let Some(init) = init {
+        p["init"] = json!(init.to_string());
+    }
+    run_action(rig, trainjob::create::ACTION, &trainjob::create::spec(), p, &[], &Frames::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
+}
+
+#[test]
+fn served_pretraining_takes_the_research_options_its_base_can_run() {
+    use trainjob::pretrain::{spec, ACTION};
+    let rig = rig_qwen3("pretrain-research", 16 << 30);
+    let mut ouro = crate::create::ouro_config();
+    ouro["total_ut_steps"] = json!(3);
+    ouro["loop_memory"] = json!("same_layer");
+    create(&rig, "looped", "ouro", ouro, None);
+    create(&rig, "mup", "qwen3", qwen3_config(), Some(json!({"mup": {"base_width": 16, "width": 32}})));
+    let mut wide = qwen3_config();
+    wide["hires_outer_width"] = json!(48);
+    create(&rig, "wide", "qwen3", wide, None);
+    let params = |base: &str, patch: Value| {
+        let mut p = pretrain_params(&rig, base, "pre-research");
+        p["steps"] = json!(2);
+        p.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+        p
+    };
+
+    let forced = run_action(&rig, ACTION, &spec(), params("local/looped", json!({"loop_passes": 2})), &[], &Frames::default()).expect("the forced run").outputs;
+    assert_eq!((forced["status"].as_str(), &forced["resolved"]["loop_passes"]), (Some("completed"), &json!(2)), "{forced}");
+    assert_eq!(forced["resolved"]["build"], json!({"total_ut_steps": 3, "loop_arrangement": "repeat", "loop_memory": "same_layer"}), "{forced}");
+    assert_reservation_returned(&rig);
+
+    let valid = run_action(&rig, ACTION, &spec(), params("local/mup", json!({"mup": true, "head_skipping": true, "validate_only": true})), &[], &Frames::default()).expect("the check").outputs;
+    let r = &valid["resolved"];
+    assert_eq!((&r["mup"], &r["head_skipping"], &r["build"]["attention_scale"]), (&json!({"base_width": 16, "width": 32, "lr_scale": 0.5}), &json!(true), &json!("inv_head_dim")), "{valid}");
+
+    let hires = run_action(&rig, ACTION, &spec(), params("local/wide", json!({"install_as": "pre-wide"})), &[], &Frames::default()).expect("the HiRes run").outputs;
+    assert_eq!((hires["status"].as_str(), &hires["resolved"]["build"]["hires_outer_width"]), (Some("completed"), &json!(48)), "{hires}");
+    assert_eq!(hires["installed_as"], "local/pre-wide");
+    assert_reservation_returned(&rig);
+
+    for (base, patch, needle) in [
+        ("local/mup", json!({"loop_passes": 2}), "loop forcing"),
+        ("local/looped", json!({"head_skipping": true}), "head skipping"),
+        ("local/looped", json!({"mup": true}), "muP"),
+        ("local/looped", json!({"loop_passes": 0}), "loop_passes"),
+    ] {
+        let e = run_action(&rig, ACTION, &spec(), params(base, patch.clone()), &[], &Frames::default()).unwrap_err();
+        assert!(e.contains(needle), "{patch}: {e}");
+    }
+    assert!(work_is_clean(&rig.work_root));
+    assert_reservation_returned(&rig);
+}

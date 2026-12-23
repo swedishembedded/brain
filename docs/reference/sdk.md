@@ -557,6 +557,20 @@ for d in &report.documents {
 }
 ```
 
+### Research options of a pretraining run
+
+The research components a model's build takes are options of an ordinary `brain::Pretrain` run, each stated in
+`PretrainOutcome::resolved` (and `Pretrain::check`): `head_skipping` (`.head_skipping(true)`: the LM head skips the
+chunks that hold no supervised token, qwen3), `loop_passes` (`.loop_passes(k)`: a looped model trains its first `k`
+loops only, Ouro), `mup` (`.mup(true)`: a muP-initialized base trains with the learning-rate scales its `init.json`
+recorded, as optimizer role groups) and `build`, what the base's configuration builds into the model (Ouro's
+`loop_arrangement` and `loop_memory`, qwen3's `hires_outer_width` and `attention_scale`). Those last come from the
+from-scratch configuration (`ModelInit::config`, `ModelInit::init`): `"loop_memory": "same_layer"` gives Ouro's
+passes cross-loop KV memory, `"hires_outer_width": N` gives qwen3 HiRes residual streams (written as a brain
+checkpoint, which no `transformers` class reads) and `InitSpec::mup` muP's initialization and attention scale. An
+architecture that cannot run an option is refused by name before anything is read; `head_skipping`, `loop_passes`
+and `mup` are part of the run's resume identity, the build options through the base's digest.
+
 ### Exporting a checkpoint as a quantized GGUF
 
 `brain::GgufExport` (the `study` feature) writes a checkpoint (a directory of

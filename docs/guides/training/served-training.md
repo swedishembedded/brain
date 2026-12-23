@@ -147,7 +147,7 @@ initialised checkpoint. It is host work and takes no card.
 | param | meaning |
 |---|---|
 | `arch` | the architecture, a registry id that declares the capability (required) |
-| `config` | the model's configuration, a JSON object in the architecture's `config.json` spelling, at most 64 KiB (required); `vocab_size` may be left out, and given must equal the tokenizer's |
+| `config` | the model's configuration, a JSON object in the architecture's `config.json` spelling, at most 64 KiB (required); `vocab_size` may be left out, and given must equal the tokenizer's. It also takes brain's research options: Ouro's `loop_arrangement` (`"repeat"` or `"mirror"`) and `loop_memory` (`"own"` or `"same_layer"`: every pass's attention also reads the keys and values of the same layer's earlier passes), qwen3's `hires_outer_width` (HiRes residual streams this wide around the `hidden_size`-wide sublayers) |
 | `tokenizer` | `{"vocab_size": N, "special_tokens": [...], "eos_token": T, "bos_token"?: T, "pad_token"?: T, "split_digits"?: bool}` (required): the vocabulary is the 256 bytes, the merges learned on the corpus, then the special tokens in declared order; the special tokens are matched whole and never learned as pieces, and the eos/bos/pad tokens must be among them. `split_digits` (default off) makes every digit its own pre-token, so a number is read one token per digit and no merge holds a digit; the `tokenizer.json` declares the split (a `Digits` step before the byte-level one) |
 | `chat_template` | the Jinja chat template; without one the model is a base model. It is refused unless it holds to the contract in [Ouro](../../reference/models/ouro.md#the-chat-template-a-from-scratch-model-meets) |
 | `sampling` | a JSON object in `generation_config.json` spelling (`do_sample`, `temperature`, `top_k`, `top_p`, `min_p`, `repetition_penalty`): the sampling the model is served with when a request names none, written into its `generation_config.json` and carried by every checkpoint trained from it (`{"do_sample": false}` serves it greedily). Without it a chat model is served with the chat fallback (temperature 0.7, top-k 20, top-p 0.95). An unknown key or an out-of-range value is refused |
@@ -158,8 +158,8 @@ initialised checkpoint. It is host work and takes no card.
 | `seed` | the initialization's seed (random when omitted; reported). The same request writes the same files |
 | `install_as`, `resume_key` | as for `full_train` |
 
-The checkpoint holds the weights (`model.brain.safetensors` for a brain-format family, a `transformers` directory
-for qwen3), `tokenizer.json`, `tokenizer_config.json` (the template and the special tokens) and
+The checkpoint holds the weights (`model.brain.safetensors` for a brain-format family and for a qwen3 with HiRes
+streams, which no `transformers` class reads; a `transformers` directory for any other qwen3), `tokenizer.json`, `tokenizer_config.json` (the template and the special tokens) and
 `generation_config.json` (the eos id) and `init.json`, the record of the initialization (`brain.init/v1`: the spec,
 the generator and seed, every parameter's role, distribution, standard deviation, bound and muP learning-rate scale,
 the shared and the vocabulary-dependent parameters). The report adds `arch`, `seed`, `vocab_size`, `merges`, `params`, `config`,
@@ -189,7 +189,14 @@ the tokens its forward passes computed, over every rank, or the seconds in its t
 reach the limit; counted over the whole run, a resumed run's earlier steps included; the report's `budget.stopped`
 is `{limit, step, max, used, overshoot}`, null when no limit was reached), `pipeline_schedule` (`gpipe`, the
 default, or `1f1b`: the order a pipelined model's stages run each step's micro-batches in, the same gradients either
-way; an architecture whose trainer cuts no pipeline stages refuses `1f1b`), and
+way; an architecture whose trainer cuts no pipeline stages refuses `1f1b`), the research options `head_skipping`
+(the LM head skips the chunks that hold no supervised token: the unskipped loss and gradients up to the order of the
+head's weight-gradient sum; qwen3), `loop_passes` (a looped model trains its first that-many loops only, the exit
+distribution over them; the checkpoint keeps every loop; Ouro) and `mup` (a base `init_model` drew with `init.mup`
+trains with the learning-rate scale its `init.json` records for each tensor, the hidden matrices, routers and head at
+`base_width / width`, applied as optimizer role groups; refused for a base not initialized with muP, a tied embedding
+or an `optimizer` that already groups those roles), each refused by name for an architecture that cannot run it and
+part of the run's identity, and
 `validate_only`, which answers with what the run would train with (`arch`, `separator`, `exit_entropy`,
 `train_precision`, `cards`, `sharding`, `device_bytes`) without training. A precision or stage count the
 architecture's trainer does not run is refused at submission. The report adds `parallel`, as `full_train`'s does.
@@ -233,7 +240,9 @@ step carries `eval_loss`; the report adds `evaluations` (`[{step, train_loss, ev
   `steps`, `batch`, `block`, `grad_accum`, `lr`, `min_lr`, `warmup`, `weight_decay`, `grad_clip`, `objectives`,
   `teacher`, `eval_every`, `eval_batches`, `separator`, `seed`, `exit_entropy`, `train_precision`, `cards`, `job`,
   `sharding`, `world_size`, `stages`, `strict_updates`, `checkpoint_every`, `budget`, `mixture` `{weights,
-  exhaustion}`, `mixture_exhaustion`, `checkpoint_at`), `optimizer` `{rule, lr, weight_decay, beta1, beta2, eps,
+  exhaustion}`, `mixture_exhaustion`, `checkpoint_at`, `head_skipping`, `loop_passes`, `mup` `{base_width, width,
+  lr_scale}`), `build` (what the base's configuration builds into the model: Ouro's `total_ut_steps`,
+  `loop_arrangement` and `loop_memory`, qwen3's `hires_outer_width` and `attention_scale`), `optimizer` `{rule, lr, weight_decay, beta1, beta2, eps,
   grad_clip}` (a selected rule as `{spec, lr, weight_decay, grad_clip, groups}`, `groups` the parameter groups it
   resolved over the model's tensors: per group its rule, `lr_scale`, tensors and parameters) and `schedule` `{kind,
   unit, warmup, decay_steps, peak_lr, min_lr}`; `validate_only` answers the same document under `resolved`, with
@@ -483,7 +492,9 @@ one but `init_model` a `checkpoint_every`. The key names one run:
   the newest one every rank committed. It resumes only on the layout it began on: the same number of ranks, the same
   ranks on this server and the same `sharding`, since each rank's state is its own shard of the records (and of the
   optimizer); the same key on another layout is refused naming both (`its run began on 2 rank(s), ranks 0..2 on this
-  server, sharding gradients, and this request asks 1 rank(s), ...`).
+  server, sharding gradients, and this request asks 1 rank(s), ...`). A layout that committed nothing hands on the state it was
+  continuing (and with nothing committed anywhere the run is refused, never started over), and the same request on
+  the cards that committed it resumes that state plainly.
 - A key whose job is still running is refused, as is a record or a training state that cannot be read or that
   belongs to another run: nothing is silently restarted; submit under a new key. The training state is removed
   when the run completes; the record stays.

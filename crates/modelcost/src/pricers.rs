@@ -102,6 +102,23 @@ pub(crate) fn train_qwen3(config: &Value, block: u32) -> Result<crate::TrainCost
     let mut cfg = qwen3::QwenConfig::from_json_checked(config).or_else(|_| qwen3::hf::decoder_config(&config.to_string()))?;
     cfg.block_size = block;
     let layers = u64::from(cfg.n_layers);
+    if cfg.hires.is_some() {
+        // HiRes streams run only in a whole model (no stage of a pipeline): whole stacks of 1-3 layers, checked affine.
+        let probes: Vec<(CostReport, CostReport)> = (1..4)
+            .map(|n| {
+                let probe = qwen3::QwenConfig { n_layers: n, ..cfg.clone() };
+                let init = qwen3::init_weights(&probe, 0);
+                let m = gpu_core::with_backend(gpu_core::Backend::Cpu, || qwen3::Qwen::new(probe.clone(), 1, block, &init));
+                (m.cost_fwd(), m.cost_bwd())
+            })
+            .collect();
+        let whole = |pick: fn(&(CostReport, CostReport)) -> &CostReport| -> Result<CostSummary, String> {
+            let (mut total, per_layer) = extrapolate(1, |n| pick(&probes[n - 1]).clone())?;
+            total.merge(&per_layer.scaled(layers));
+            Ok(CostSummary::from(&total))
+        };
+        return Ok(crate::TrainCost { forward: whole(|p| &p.0)?, backward: whole(|p| &p.1)? });
+    }
     let probe_cfg = qwen3::QwenConfig { n_layers: 2, ..cfg.clone() };
     let init = qwen3::init_weights(&probe_cfg, 0);
     // One probe at a time, each dropped once costed: three models are never held at once.
@@ -617,6 +634,10 @@ mod tests {
         routed_experts(&mut f, layers, u64::from(block), top_k, d, moe_ff, false);
         routed_experts(&mut b, layers, u64::from(block), top_k, d, moe_ff, true);
         assert_eq!(priced(train_qwen35moe(&cfg.to_json(), block).unwrap()), (f.total.flops, b.total.flops), "qwen35moe");
+
+        let cfg = qwen3::QwenConfig { n_layers: 4, hires: Some(24), tie_embeddings: false, block_size: block, max_position_embeddings: block, ..qwen3::QwenConfig::tiny() };
+        let m = gpu_core::with_backend(gpu_core::Backend::Cpu, || qwen3::Qwen::new(cfg.clone(), 1, block, &qwen3::init_weights(&cfg, 0)));
+        assert_eq!(priced(train_qwen3(&cfg.to_json(), block).unwrap()), (m.cost_fwd().total.flops, m.cost_bwd().total.flops), "qwen3 with HiRes streams");
     }
 
     /// Priced training work against the 6 N D rule on configs whose matrices dominate (hidden width 256, rows of 64

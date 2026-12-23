@@ -603,6 +603,14 @@ pub trait Model {
         }
     }
 
+    /// The loop passes this build of a looped model runs (loop forcing: a training build may run fewer than its
+    /// configuration's loops); `None` (the default) for a model without loops. The fit loop holds a run that asks for
+    /// [`FitOpts::loop_passes`] to the build its trainer made, so a trainer that cannot force its loops is refused by
+    /// name rather than training every pass.
+    fn loop_passes(&self) -> Option<u32> {
+        None
+    }
+
     /// Train the global-attention layers with native sparse attention ([`NativeSparse`]), before the first step. A
     /// model that has such layers and the kernels overrides this; the default refuses by name.
     fn enable_native_sparse_attention(&mut self, _sparse: NativeSparse) -> Result<(), String> {

@@ -26,6 +26,7 @@ mod door;
 mod export;
 mod http;
 mod pretrain;
+mod pretrain_research;
 mod resume;
 mod run;
 mod score_text;

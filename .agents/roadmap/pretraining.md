@@ -234,8 +234,8 @@ carry it). Tests: `qwen3` `it::head_skipping` (rule 2b step parity over the A2 r
 fine-tune: loss, log-probabilities, every gradient and post-step weight inside the old path's band, measured identical;
 the eliminated work equals the test's own count of all-IGNORE chunks priced per GEMM; the refusal), `model`
 `train::tests::a_steps_work_sums_the_work_each_micro_batch_eliminated`. Open: other families opting in (their heads use
-the same `HeadCe`); the trainers do not enable it by default (a `FitOpts`/`Pretrain` switch is not wired), and the
-overlapped (pipeline) micro-step path reports no eliminated work.
+the same `HeadCe`); the overlapped (pipeline) micro-step path reports no eliminated work. The run switch is built
+(below, research options through a standard run).
 
 PT-B20 MoE diagnostics (done 2026-12-23): `model::moe_diagnostics` (`MoeProbe` through `Model::moe_probe`,
 `MoeDiagnostics<O>` wrapping any objective): per MoE layer router entropy (softmax of the recorded logits, f64), expert
@@ -291,8 +291,8 @@ every former `total_ut_steps` use in the graph reads the plan's passes. An infer
 outside the plan is refused by name. Tests: `ouro` `it::loop_forcing` (for k = 1, 2 of 3 passes every pass's hidden
 state, gate and logits equal the unforced build's bit for bit, and the objective equals a golden computed in f64 on the
 host from the unforced build's logits and gates, within 1e-5 relative; refusals), `gradcheck`
-`it::ouro_fd::ouro_forced_passes_accumulate_the_passes_they_run`. Open: forcing is a build option, not yet a
-`full_train`/`Pretrain` parameter.
+`it::ouro_fd::ouro_forced_passes_accumulate_the_passes_they_run`. A `Pretrain` parameter since 2026-12-23 (below); not
+a `full_train` parameter.
 
 PT-B19 Ouro cross-loop KV memory in training (done 2026-12-23): `OuroConfig::loop_memory` (`"same_layer"`, written only
 when set) puts `LoopMemory::SameLayer` on the plan. Every visit keeps its rotated keys and values in its slot; a visit
@@ -308,8 +308,9 @@ from its own keys alone; pass 0 equal to the released plan bit for bit; refusals
 `it::ouro_fd::ouro_cross_loop_memory_sends_gradient_to_the_earlier_passes` (directional, unforced and forced to two
 passes, and the key and value projections entry by entry on sharpened queries and keys at 4e-4: a backward without the
 remembered keys' gradient fails it, mutation-checked). Open: the paged engine and cached decode reading the remembered
-pages; the memory visits run the materialized attention (`S^2 t^2` scores), not the flash kernels; a `Pretrain`/
-`full_train` switch.
+pages; the memory visits run the
+materialized attention (`S^2 t^2` scores), not the flash kernels. A from-scratch
+configuration option of a standard run since 2026-12-23 (below).
 
 PT-B19 qwen3 opts into HiRes (done 2026-12-23): `QwenConfig::hires` (outer width; inner = `d_model`; brain header
 `hires_outer_width`, written only when set; a `config.json` naming it is refused) widens the residual stream, the
@@ -325,9 +326,32 @@ gradient and objective terms, the `transformers`, GGUF and NPU exports. Tests: `
 `it::decoder_variants_fd::hires_streams_match_finite_differences` (every tensor directionally at a 1.25e-3 step: the
 write norm makes the loss sharply curved along `wo` as a whole, a 5e-3 step misses by 1.48 while each entry alone
 agrees to 1.1e-3; read/write norms and projections, `wo` and the final norm entry by entry), `qwen3` `it::hires`
-(header round trip, tensor shapes, init, roles, AdamW lowers the loss, refusals). Open: the serving paths, LoRA, the
-exports and `Pretrain`/`init_model` (whose from-scratch checkpoint is a `transformers` directory, which cannot carry
-HiRes) taking it.
+(header round trip, tensor shapes, init, roles, AdamW lowers the loss, refusals). Open: the serving paths, LoRA and the
+`transformers`/GGUF/NPU exports. `init_model`/`Pretrain` take it since 2026-12-23 (below).
+
+PT-B17/PT-B19 research options through a standard run (done 2026-12-23, `pt/switches`): `FitOpts::head_skipping`
+(the fit loop asks `Model::enable_head_skipping` only when on, so a default run dispatches what it did) and
+`FitOpts::loop_passes` (the trainer builds the forced model, `Ouro::new_train_forced_with`, and the fit loop holds the
+build to it through `Model::loop_passes`, so a trainer that ignores the field is refused by name), both in the resume
+fingerprint only when set (a default state's fingerprint is unchanged: `model --lib train::tests::
+research_options_are_in_the_fingerprint_only_when_set`); `ChatTrainer::{HEAD_SKIPPING, LOOP_FORCING}` refuse by name
+before anything is read, `ChatTrainer::build_options` states what a checkpoint's configuration builds (Ouro
+`total_ut_steps`/`loop_arrangement`/`loop_memory`, qwen3 `hires_outer_width`/`attention_scale`) as `resolved.build`.
+`Pretrain::{head_skipping, loop_passes, mup}` and the served `pretrain` params of the same names; `resolved` states each.
+muP's learning rates: `Pretrain::mup` reads the base's `init.json` (refused without muP widths or with a tied head) and
+runs the run's optimizer (AdamW at `weight_decay` by default) with role groups head/hidden_matrix/router/expert at
+`base_width / width`, which is exactly the per-tensor `lr_scale` the initialization recorded (asserted parameter for
+parameter); a group the caller already gives one of those roles is refused. Ouro's cross-loop memory and arrangement
+and muP's initialization and attention scale come from the from-scratch configuration (`ModelInit::config`/`init`,
+served `init_model` `config`/`init`). HiRes from nothing: qwen3's `init_checkpoint` reads `hires_outer_width` beside the
+`config.json` spelling and writes a brain checkpoint (`model.brain.safetensors`, card family `qwen`) instead of a
+`transformers` directory (unchanged without it), and `export_checkpoint` exports a HiRes model as the brain checkpoint
+it trained. Tests: `sdk it::from_scratch_research` (default run states every option at its default; head skipping
+trains the plain run's loss within 1e-4; Ouro forced to two of three loops over cross-loop memory trains other weights
+than unforced, resumes bit-identical, and its state is refused by an unforced run; muP per-tensor rate scales equal the
+init record's; a HiRes qwen3 initialized, pretrained with held-out evaluations, resumed bit-identical, exported with its
+header and scored through `TextScoring`; refusals by name), `trainjob it::pretrain_research` (served `init_model` builds
+Ouro memory, HiRes and muP; `pretrain` takes `loop_passes`, `head_skipping`, `mup` and states them; door refusals).
 
 PT-B26 Nestor (done 2026-12-23, component): `model::nestor`: per query its own coarse group, the `keep_coarse`
 earlier groups whose mean key scores highest and inside each the `keep_fine` best fine blocks (hard routing, ties to
@@ -531,7 +555,8 @@ Done (WP-02 token data, data part of WP-09):
   1F1B with `S - 1 - i` warm-up forwards, at most `S - i` micro-batches in flight), `simulate` (the timeline under
   per-stage op costs: makespan, busy and idle per stage, the bubble; equal costs give `(m + S - 1)(f + b)` and
   `(S - 1)/(m + S - 1)`), and `TempoStage`, PipeTempo's version rule (arXiv:2612.17260, read 2026-12-23: window
-  `max(1, S - s)`, forward reads the newest version, backward uses that one; staleness at most one update and at
+  `max(1, S - 1 - s)` for 0-based `s`, forward reads the newest version, backward uses that one; staleness at most one
+  update and at
   most two versions, the paper's Proposition 1 and Eq. 1 checked over a 64-micro-batch stream for 1-8 stages).
   `Pipeline::pipelined_fwd_bwd_over` runs either schedule from that data on one thread per stage, skips the
   recomputation where a backward follows its own forward, and reports per stage busy/idle seconds and op counts
@@ -600,12 +625,12 @@ WP-05 optimizers and schedules (B-007..B-011, B-010)
   offered.
 
 WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
-- PT-B17 (rest, see Status) `init`/tokenizer in the served `init_model`; selective-head skipping enabled from the
-  trainers' options.
+- PT-B17 (rest, see Status) selective-head skipping as a `full_train` option (it is a `Pretrain` one).
 
 WP-07 architecture (B-016..B-020)
 - PT-B18 (rest, see Status) `initial_moments` through `Pretrain` and the served action.
-- PT-B19 (rest, see Status) HiRes and Ouro's memory and forcing in the serving engines and as run parameters; LLAL on qwen35moe through PT-B14's `intermediate_head`.
+- PT-B19 (rest, see Status) HiRes and Ouro's memory in the serving engines (both are run options since 2026-12-23);
+  loop forcing as a `full_train` option; LLAL on qwen35moe through PT-B14's `intermediate_head`.
 
 WP-09 distributed (B-025..B-035, CPU part)
 - PT-B23 a reshard through the SDK's `DataParallel` and the served job layer (the fit loop takes one,

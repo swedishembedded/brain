@@ -71,6 +71,9 @@ pub fn spec() -> ActionSpec {
         .param(ParamSpec::new("mixture_exhaustion", ParamType::Str, "what a mixture domain that has delivered every document once does: `repeat` (a fresh shuffled epoch of it, counted in its epochs), `renormalize` (dropped, its weight shared among the others) or `error` (the run stops naming it)").default(json!("repeat")))
         .param(ParamSpec::new("checkpoint_at", ParamType::Str, "JSON document of the milestones whose weights the run keeps, {\"steps\"?: [N], \"tokens\"?: [N], \"score\"?: bool}: after the step reaching each (a token milestone counts the tokens forwarded over every rank) the weights are exported and published like the final checkpoint, listed in the report's checkpoints as {step, tokens, flops, digest, weights_sha256, installed_as?, scored?}; with install_as each is installed as `local/<install_as>-step-<step>`, a base a new run forks from; with score (needs held_out) each scores the held-out texts, its totals per domain in scored and the per-text values in a published file (scored.digest). At most 64 milestones, each within the run"))
         .param(ParamSpec::new("pipeline_schedule", ParamType::Str, "the order a pipelined model's stages run each step's micro-batches in: `gpipe` (the default; every forward, then every backward) or `1f1b` (warm-up forwards, then a forward and a backward in turn), which train the same gradients; each step frame of a pipelined step carries its stages' measurement under `pipeline`. An architecture whose trainer cuts no pipeline stages refuses `1f1b` by name"))
+        .param(ParamSpec::new("head_skipping", ParamType::Bool, "skip the LM-head chunks that hold no supervised token in the forward and the backward: the loss and gradients are the unskipped ones up to the order of the head's weight-gradient sum, and each step frame's work states what was not computed. Part of the run's identity when on; an architecture whose model cannot skip (anything but qwen3) is refused by name"))
+        .param(ParamSpec::new("loop_passes", ParamType::Int, "a looped architecture (ouro): train only the first this-many loops (loop forcing; the exit distribution over them, the last taking the remaining mass), the checkpoint keeping every loop its configuration declares. Part of the run's identity; refused by name for an architecture without loops, and when it exceeds the base's loops").min(1.0).max(f64::from(MAX_LOOP_PASSES)).step(1.0))
+        .param(ParamSpec::new("mup", ParamType::Bool, "train a muP-initialized base (init_model with init.mup) with muP's learning rates: each tensor's rate is lr times the lr_scale its init.json records (the hidden matrices, routers and the head at base_width / width), applied as optimizer role groups (AdamW at weight_decay unless optimizer names a rule; one that already groups those roles is refused). Refused by name for a base not initialized with muP or with a tied embedding"))
         .param(ParamSpec::new("validate_only", ParamType::Bool, "check the request against the base and its architecture's trainer (train_precision, stages of the plan, lr, warmup, block against the model's positions, the separator, exit_entropy, arch, cards and sharding, the memory each card needs) and answer with what the run would train with, without training: host work that takes no card. A setting the run would refuse is refused the same way, at submission").default(json!(false)))
         .input(BlobSpec::new("dataset", Media::Bytes, "the training corpus (JSONL)"))
         .input(BlobSpec::new("held_out", Media::Bytes, "the held-out corpus (JSONL)"))
@@ -116,8 +119,14 @@ pub struct Params {
     pub mixture: Option<String>,
     pub mixture_exhaustion: String,
     pub pipeline_schedule: Option<String>,
+    pub head_skipping: Option<bool>,
+    pub loop_passes: Option<u32>,
+    pub mup: Option<bool>,
     pub validate_only: bool,
 }
+
+/// The most loop passes `loop_passes` names: far beyond any looped model's configured loops.
+pub const MAX_LOOP_PASSES: u32 = 256;
 
 /// The longest `budget` document accepted, in bytes.
 pub const MAX_BUDGET_DOCUMENT_BYTES: usize = 1024;
@@ -290,6 +299,8 @@ impl Request {
             .eval_every(p.eval_every)
             .eval_batches(p.eval_batches)
             .strict_updates(p.strict_updates)
+            .head_skipping(p.head_skipping.unwrap_or(false))
+            .mup(p.mup.unwrap_or(false))
             .objectives(self.objectives.clone())
             .checkpoint_at(self.checkpoint_at.clone());
         if let Some((weights, exhaustion)) = &self.mixture {
@@ -310,6 +321,9 @@ impl Request {
         }
         if let Some(arch) = &p.arch {
             run = run.arch(arch.as_str());
+        }
+        if let Some(passes) = p.loop_passes {
+            run = run.loop_passes(passes);
         }
         if let Some(schedule) = &p.pipeline_schedule {
             run = run.pipeline_schedule(brain::PipelineSchedule::parse(schedule).map_err(|e| format!("{ACTION}: pipeline_schedule: {e}"))?);

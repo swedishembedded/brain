@@ -203,14 +203,15 @@ steps when cancelled, writing the checkpoint with the steps that ran.
 
 ### Research variants of the training graph
 
-Two configuration fields change the trained model; the training forward and
-backward implement them and the serving paths refuse a checkpoint that sets
-either, by name, until they do:
+Two configuration fields change the trained model:
 
 - `attention_scale: "inv_head_dim"` (written by a from-scratch init under
   muP, `attention_multiplier` in a `config.json`): attention at muP's
-  `1/head_dim` logit scale instead of `1/sqrt(head_dim)`.
-- `hires_outer_width: W` (brain-format checkpoints only): HiRes residual
+  `1/head_dim` logit scale instead of `1/sqrt(head_dim)`. The training
+  forward and backward implement it; the serving paths and the exports refuse
+  such a checkpoint by name.
+- `hires_outer_width: W` (brain-format checkpoints only; `init_model` writes
+  one when its `config` names it): HiRes residual
   streams. The residual stream, the embedding, the final norm and the head
   are `W` wide; each attention and MLP sublayer keeps `d_model`, reading the
   stream through an RMSNorm and a `[d_model, W]` projection

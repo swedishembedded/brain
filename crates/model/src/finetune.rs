@@ -281,6 +281,22 @@ pub trait ChatTrainer {
     /// ([`crate::Model::set_exit_entropy`]); the trainers' default weight applies only where this is true.
     const EXIT_GATES: bool = false;
 
+    /// The trainer builds a looped model forced to fewer passes on request ([`FitOpts::loop_passes`]); a run that asks
+    /// a trainer without it is refused by name before anything is read.
+    const LOOP_FORCING: bool = false;
+
+    /// The trained model skips the LM-head chunks holding no supervised token on request ([`FitOpts::head_skipping`],
+    /// [`crate::Model::enable_head_skipping`]); a run that asks a trainer without it is refused by name before anything
+    /// is read.
+    const HEAD_SKIPPING: bool = false;
+
+    /// The research options the checkpoint at `open` builds into the model (a looped decoder's arrangement and
+    /// cross-loop memory, a decoder's residual-stream width or attention scale), each by its configuration name, as a
+    /// run states them in its resolved settings; an empty object (the default) for a family with none.
+    fn build_options(_open: &Path) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({}))
+    }
+
     /// The vocabulary of the checkpoint at `open`.
     fn vocab(open: &Path) -> Result<usize, String>;
 
