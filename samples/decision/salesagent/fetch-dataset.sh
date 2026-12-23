@@ -25,7 +25,7 @@
 # email to info@swedishembedded.com.
 set -euo pipefail
 
-ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 DATA_ROOT="$ROOT/testdata"
 passthrough=()
 while [ "$#" -gt 0 ]; do

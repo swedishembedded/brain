@@ -15,7 +15,7 @@
 #
 # Usage: scripts/gates/check-copyright.sh
 set -uo pipefail
-cd "$(git rev-parse --show-toplevel)" || exit 1
+cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
 
 self="scripts/gates/check-copyright.sh"
 # The holder is the text after "Copyright [(c)] <year>", up to the address,

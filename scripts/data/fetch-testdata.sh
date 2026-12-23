@@ -57,7 +57,7 @@
 #   XDG_DATA_HOME=/scratch make testdata/fetch
 set -euo pipefail
 
-ROOT="$(git -C "$(dirname "$0")/.." rev-parse --show-toplevel)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DEST="${BRAIN_TESTDATA:-$ROOT/testdata}"
 if [ -n "${XDG_DATA_HOME:-}" ]; then
   MODELS_DIR="$XDG_DATA_HOME/brain/models"

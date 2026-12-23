@@ -161,6 +161,7 @@ package/deb/release: build/release
 # a signing key) before the release build, so a missing one costs seconds.
 ## package/deb/publish - sign the release package and attach it to the GitHub release of v<version> (created if missing; an earlier upload is replaced); needs gh, a GnuPG key and the tag on GitHub (RELEASE_REMOTE, default upstream)
 package/deb/publish: release/notes
+	@[ -z "$(SUBDIRECTORY)" ] || { echo "error: publish from brain's own repository, not from one that contains it" >&2; exit 1; }
 	bash scripts/build/publish-deb.sh --check --version $(BRAIN_VERSION) --remote $(RELEASE_REMOTE)
 	$(MAKE) package/deb/release
 	bash scripts/build/publish-deb.sh --version $(BRAIN_VERSION) --remote $(RELEASE_REMOTE) \
@@ -2356,6 +2357,11 @@ hooks/install:
 release:
 	$(LIST_CHILDREN)
 
+# A project kept in a directory of a larger repository has its release tags
+# named after that directory (brain/v1.2.3); in its own repository they are v1.2.3.
+SUBDIRECTORY := $(notdir $(patsubst %/,%,$(shell git rev-parse --show-prefix 2>/dev/null)))
+RELEASE_TAG = $(if $(SUBDIRECTORY),$(SUBDIRECTORY)/)v$(BRAIN_VERSION)
+
 # Everything a bump needs, checked before any file is touched, so a missing
 # tool or an empty changelog never strands a half-made release.
 _release/preflight:
@@ -2393,7 +2399,7 @@ _release/finalize:
 	cargo update --workspace
 	sed -i 's/^## \[Unreleased\]$$/## [Unreleased]\n\n## [$(BRAIN_VERSION)] - '"$$(date -u +%F)"'/' CHANGELOG.md
 	git commit -m "chore: release v$(BRAIN_VERSION)" -- .bumpversion.cfg Cargo.toml Cargo.lock Makefile CHANGELOG.md
-	git tag -a "v$(BRAIN_VERSION)" -m "Release v$(BRAIN_VERSION)"
+	git tag -a "$(RELEASE_TAG)" -m "Release v$(BRAIN_VERSION)"
 
 # Slice the tag's own CHANGELOG section, no running header: this is the GitHub
 # release body, not the cumulative changelog.
@@ -2419,6 +2425,7 @@ release/notes:
 # that section's note above.
 ## release/publish - push main and the tag v<version> to RELEASE_REMOTE (swedishembedded/brain); CI builds and publishes the release
 release/publish:
+	@[ -z "$(SUBDIRECTORY)" ] || { echo "error: publish from brain's own repository, not from one that contains it" >&2; exit 1; }
 	@url="$$(git remote get-url $(RELEASE_REMOTE) 2>/dev/null)" || \
 		{ echo "error: no git remote '$(RELEASE_REMOTE)'; add it with: git remote add $(RELEASE_REMOTE) git@github.com:$(RELEASE_REPO).git" >&2; exit 1; }; \
 	case "$$url" in *$(RELEASE_REPO)|*$(RELEASE_REPO).git) ;; \

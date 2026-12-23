@@ -29,7 +29,7 @@
 #   BASELINE=n scripts/gates/clippy-gate.sh # override for a one-off check
 set -uo pipefail
 
-ROOT="$(git -C "$(dirname "$0")/.." rev-parse --show-toplevel)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 # The number of clippy warnings the workspace currently carries. It is now
