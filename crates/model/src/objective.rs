@@ -111,6 +111,13 @@ pub trait Objective<M: Model> {
         Err(std::io::Error::other("this training objective cannot split its batch stream across ranks"))
     }
 
+    /// Draw the next batches from the data's domains in these proportions (a [`crate::runctl::RunControl`] update,
+    /// applied at a step boundary). The default refuses: an objective whose stream has no weighted domains cannot
+    /// honour one, and an update it refuses is recorded as refused, not silently ignored.
+    fn set_domain_weights(&mut self, _weights: &[f32]) -> Result<(), String> {
+        Err("this run's objective draws from no weighted domains".to_string())
+    }
+
     /// Run exactly one micro-step: draw a batch, upload it via
     /// [`Model::set_batch`], forward, decide any per-position loss weights,
     /// and backward - returning the scalar loss [`Model::forward`] produced.

@@ -527,6 +527,7 @@ pub struct Pretrain {
     stages: u32,
     budget: model::Budget,
     clock: Option<std::sync::Arc<dyn model::RunClock>>,
+    control: Option<model::RunControl>,
 }
 
 /// What one pretraining run did.
@@ -635,6 +636,7 @@ impl PretrainOutcome {
                 "counted_from_step": ledger.counted_from,
             },
             "work": work,
+            "control": ledger.control.to_json(false),
             "budget": {
                 "max_tokens": self.resolved["budget"]["max_tokens"],
                 "max_seconds": self.resolved["budget"]["max_seconds"],
@@ -715,7 +717,18 @@ impl Pretrain {
             stages: 0,
             budget: model::Budget::default(),
             clock: None,
+            control: None,
         }
+    }
+
+    /// Steer the run while it trains through `handle` ([`crate::RunControl`]): every [`crate::ControlUpdate`] sent
+    /// on it (a learning-rate scale, a checkpoint now, a step to stop after, domain weights) applies at the next step
+    /// boundary, is recorded with that step in the report's `control`, and is carried by the [`Self::resume_state`],
+    /// so a resumed run stays under it. A checkpoint now needs a resume state; domain weights need data with
+    /// weighted domains; an update the run cannot honour is recorded as refused and changes nothing.
+    pub fn run_control(mut self, handle: crate::RunControl) -> Self {
+        self.control = Some(handle);
+        self
     }
 
     /// Stop after the step at which the run has forwarded this many tokens, completed: the checkpoint is written as at
@@ -1020,6 +1033,7 @@ impl Pretrain {
             exit_entropy,
             budget: self.budget,
             clock: self.clock.clone(),
+            control: self.control.clone(),
             // The initial loss is the first step's: a pretraining step is long, and five probe forwards cost a
             // third of one.
             initial_probe_batches: 0,

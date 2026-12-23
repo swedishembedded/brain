@@ -173,6 +173,10 @@ pub struct FitOpts {
     /// counted by; `None` is the system's monotonic clock. A test hands the run a clock it owns. Not part of a run's
     /// arithmetic.
     pub clock: Option<std::sync::Arc<dyn crate::runctl::RunClock>>,
+    /// The live control handle of the run ([`crate::runctl::RunControl`]): learning-rate scale, a checkpoint now, a
+    /// step to stop after and domain weights, applied at step boundaries and recorded in the resume state. `None`:
+    /// the run is not steered.
+    pub control: Option<crate::runctl::RunControl>,
 }
 
 impl FitOpts {
@@ -293,6 +297,7 @@ impl Default for FitOpts {
             initial_moments: None,
             budget: crate::runctl::Budget::default(),
             clock: None,
+            control: None,
         }
     }
 }
@@ -2907,7 +2912,31 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
     let system_clock = crate::runctl::MonotonicClock::default();
     let clock: &dyn crate::runctl::RunClock = opts.clock.as_deref().unwrap_or(&system_clock);
     let clock_origin = clock.now_secs();
+    // A checkpoint a control update asked for, written after the step it took effect before.
+    let mut checkpoint_asked = false;
     for step in first_step..steps_end {
+        // What the caller sent since the last boundary applies from this step on (rank 0's view, in a group).
+        if let Some(handle) = &opts.control {
+            let mut taken = handle.take();
+            if let Some(sync) = &grad_sync {
+                let (header, weights) = crate::runctl::RunControl::to_words(taken.as_ref().filter(|_| sync.rank == 0));
+                let header = health.guarded(step + 1, "agreement on the run control", || crate::collective::broadcast_words(sync.collective, sync.rank, &header, 0))?;
+                let count = header.get(5).map_or(0, |n| n.saturating_sub(1)) as usize;
+                let padded: Vec<u64> = (0..count).map(|i| weights.get(i).copied().unwrap_or(0)).collect();
+                let weights = if count > 0 { health.guarded(step + 1, "agreement on the run control's domain weights", || crate::collective::broadcast_words(sync.collective, sync.rank, &padded, 0))? } else { Vec::new() };
+                taken = crate::runctl::RunControl::from_words(&header, &weights);
+            }
+            if let Some(update) = taken {
+                let refused = if update.checkpoint_now && control.state.is_none() {
+                    Some("checkpoint_now writes the run's resume state, and this run has none".to_string())
+                } else {
+                    update.domain_weights.as_ref().and_then(|w| obj.set_domain_weights(w).err())
+                };
+                checkpoint_asked |= refused.is_none() && update.checkpoint_now;
+                eprintln!("step {:>6}: run control {}{}", step + 1, ledger.control.version() + 1, refused.as_deref().map(|why| format!(" refused: {why}")).unwrap_or_default());
+                ledger.control.record(update, step, refused);
+            }
+        }
         // The schedule counts applied updates (AdamW's `t` counts the same), so a step that applies none does not
         // consume warmup or shorten the decay. A cooldown is a window of loop steps with its own end, so it is
         // positioned by the loop step.
@@ -2918,7 +2947,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
             }
             None => (cosine_lr(applied, opts), 1.0),
         };
-        let lr = selection.cooldown.map_or(scheduled, |c| c.lr(step, opts.min_lr));
+        let lr = selection.cooldown.map_or(scheduled, |c| c.lr(step, opts.min_lr)) * ledger.control.lr_scale;
         let wd = opts.weight_decay * wd_factor;
         let mut host_step = crate::optimizer::HostStep::default();
         let step_clock = std::time::Instant::now();
@@ -3247,14 +3276,16 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         let periodic = control.state_every > 0 && completed.is_multiple_of(control.state_every);
         let mut saved_now = false;
         let saving = std::time::Instant::now();
-        if keep_going && periodic {
+        if keep_going && (periodic || checkpoint_asked) {
             save_state!(completed);
             saved_now = true;
+            checkpoint_asked = false;
         }
         time.checkpoint_secs += saving.elapsed().as_secs_f64();
         // An objective fed while the run goes on waits here for the next step's records, after this step's state is
         // safe, so what it trained is durable however long the wait.
-        let next = match (keep_going, completed < opts.steps && ledger.budget_stop.is_none()) {
+        let stop_asked = ledger.control.stops_at(completed);
+        let next = match (keep_going, completed < opts.steps && ledger.budget_stop.is_none() && !stop_asked) {
             (false, _) => crate::objective::Supply::Stopped,
             (true, true) => {
                 let waiting = std::time::Instant::now();
@@ -3278,6 +3309,10 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         }
         if let Some(stop) = &ledger.budget_stop {
             eprintln!("stopping at step {completed}: the run's budget is spent ({})", stop.to_json());
+            break;
+        }
+        if stop_asked && completed < opts.steps {
+            eprintln!("stopping at step {completed}: the run control asked to stop after step {}", ledger.control.stop_after.unwrap_or(completed));
             break;
         }
     }
@@ -4461,6 +4496,59 @@ mod tests {
         assert_eq!((g.group.as_str(), g.elements, g.nonfinite_grads), ("all", 1, 0));
         assert!((g.grad_norm - 0.5).abs() < 1e-6 && g.update_norm > 0.0 && g.momentum_norm > 0.0, "{g:?}");
         assert!((g.update_weight_ratio - g.update_norm / g.weight_norm).abs() < 1e-12);
+    }
+
+    /// A control update applies at the next step boundary and stays in force: a learning-rate scale from the step
+    /// after it is sent, a checkpoint written after that step, domain weights the objective cannot take recorded as
+    /// refused; the resume state carries the control, so a resumed run under a fresh handle keeps the scale, and a
+    /// stop asked of it ends the run completed.
+    #[test]
+    fn run_control_applies_at_step_boundaries_and_resumes_with_the_run() {
+        let lrs = |opts: &FitOpts, control: FitControl| fit_controlled(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), Verdicts(Default::default()), opts, None, control).map(|(r, _)| r);
+        let opts = FitOpts { steps: 6, eval_interval: 0, warmup: 2, decay_iters: 6, ..Default::default() };
+        let mut planned = Vec::new();
+        let mut record = |s: &StepReport| {
+            planned.push(s.lr);
+            true
+        };
+        lrs(&opts, FitControl { on_step: Some(&mut record), ..Default::default() }).expect("the plain run");
+
+        let dir = tmp("run-control");
+        let state = dir.join("train.state");
+        let identity = serde_json::json!({"run": 1});
+        let handle = crate::runctl::RunControl::new();
+        let steered = FitOpts { control: Some(handle.clone()), ..opts.clone() };
+        let (mut taken, mut saved_after_three) = (Vec::new(), false);
+        let mut steer = |s: &StepReport| {
+            taken.push(s.lr);
+            match s.step {
+                2 => drop(handle.send(crate::runctl::ControlUpdate { lr_scale: Some(0.5), checkpoint_now: true, ..Default::default() }).unwrap()),
+                3 => drop(handle.send(crate::runctl::ControlUpdate { domain_weights: Some(vec![1.0, 1.0]), ..Default::default() }).unwrap()),
+                4 => saved_after_three = state.exists(),
+                _ => {}
+            }
+            s.step < 4
+        };
+        let first = lrs(&steered, FitControl { on_step: Some(&mut steer), state: Some(&state), identity: identity.clone(), ..Default::default() }).expect("the steered run");
+        assert!(first.interrupted && saved_after_three, "checkpoint_now wrote the state after step 3");
+        assert_eq!(taken, vec![planned[0], planned[1], planned[2] * 0.5, planned[3] * 0.5], "the scale applies from the step after it was sent");
+
+        let fresh = crate::runctl::RunControl::new();
+        fresh.send(crate::runctl::ControlUpdate { stop_after: Some(5), ..Default::default() }).unwrap();
+        let resumed_opts = FitOpts { control: Some(fresh), ..opts.clone() };
+        let mut resumed_lrs = Vec::new();
+        let mut watch = |s: &StepReport| {
+            resumed_lrs.push(s.lr);
+            true
+        };
+        let resumed = lrs(&resumed_opts, FitControl { on_step: Some(&mut watch), state: Some(&state), identity, ..Default::default() }).expect("the resumed run");
+        assert_eq!(resumed_lrs, vec![planned[4] * 0.5], "the resumed run keeps the scale and stops after step 5");
+        assert!(!resumed.interrupted && resumed.steps_completed == 5, "a stop asked by the control completes the run");
+        let control = &resumed.ledger.control;
+        assert_eq!((control.lr_scale, control.stop_after, control.version()), (0.5, Some(5), 3));
+        assert_eq!(control.history.iter().map(|r| (r.version, r.after_step, r.refused.is_some())).collect::<Vec<_>>(), vec![(1, 2, false), (2, 3, true), (3, 4, false)]);
+        assert!(control.history[1].refused.as_deref().is_some_and(|why| why.contains("no weighted domains")), "{control:?}");
+        assert!(crate::runctl::RunControl::new().send(crate::runctl::ControlUpdate { lr_scale: Some(0.0), ..Default::default() }).is_err(), "a scale no run can take is refused when sent");
     }
 
     /// A run publishes its own weights as versions: the model's weights as saved at the start (when asked), then after

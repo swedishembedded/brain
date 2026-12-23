@@ -57,6 +57,8 @@ pub struct RunLedger {
     pub scope: LedgerScope,
     /// The limit of the run's [`Budget`] that stopped it, when one did.
     pub budget_stop: Option<BudgetStop>,
+    /// The run control the run is under and every update it took ([`RunControl`]).
+    pub control: AppliedControl,
 }
 
 impl RunLedger {
@@ -73,6 +75,7 @@ impl RunLedger {
             "loss_tokens": self.loss_tokens,
             "seconds": self.seconds,
             "counted_from": self.counted_from,
+            "control": self.control.to_json(true),
         })
     }
 
@@ -92,6 +95,7 @@ impl RunLedger {
             counted_from: narrow("counted_from")?,
             scope: LedgerScope::Run,
             budget_stop: None,
+            control: AppliedControl::from_state(saved.get("control"))?,
         };
         if ledger.counted_from > step || ledger.skipped_nonfinite > step - applied {
             return Err(format!("the run ledger counts {} skipped steps from step {}, which {step} steps with {applied} applied cannot hold", ledger.skipped_nonfinite, ledger.counted_from));
@@ -192,6 +196,184 @@ impl RunClock for MonotonicClock {
     }
 }
 
+/// What a caller asks of a running fit through its [`RunControl`]: each field it sets replaces the run's current
+/// setting at the next step boundary.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ControlUpdate {
+    /// Multiply the schedule's learning rate by this from the next step on (1 is the schedule as planned).
+    pub lr_scale: Option<f32>,
+    /// Write the exact-resume state after the next step (the run needs a [`crate::FitControl::state`]).
+    pub checkpoint_now: bool,
+    /// End the run, completed, after this many steps (or at the next boundary when it has taken them already).
+    pub stop_after: Option<u32>,
+    /// Draw the data's domains in these proportions from the next step on (an objective with weighted domains).
+    pub domain_weights: Option<Vec<f32>>,
+}
+
+impl ControlUpdate {
+    fn validate(&self) -> Result<(), String> {
+        if let Some(s) = self.lr_scale.filter(|s| !(s.is_finite() && *s > 0.0)) {
+            return Err(format!("lr_scale must be a positive finite number, got {s}"));
+        }
+        if let Some(w) = &self.domain_weights {
+            if w.is_empty() || w.iter().any(|v| !(v.is_finite() && *v >= 0.0)) || w.iter().sum::<f32>() <= 0.0 {
+                return Err("domain_weights must be finite, not negative, and not all zero".to_string());
+            }
+        }
+        Ok(())
+    }
+
+    /// `newer` laid over this one: what it sets replaces, a checkpoint asked by either is asked.
+    fn merged(&self, newer: &ControlUpdate) -> ControlUpdate {
+        ControlUpdate {
+            lr_scale: newer.lr_scale.or(self.lr_scale),
+            checkpoint_now: self.checkpoint_now || newer.checkpoint_now,
+            stop_after: newer.stop_after.or(self.stop_after),
+            domain_weights: newer.domain_weights.clone().or_else(|| self.domain_weights.clone()),
+        }
+    }
+}
+
+/// The live control handle of a running fit ([`crate::FitOpts::control`]): a caller on another thread sends
+/// [`ControlUpdate`]s, each numbered by the handle, and the loop applies what has arrived since it last looked at the
+/// next step boundary, records it with the step in the run's [`AppliedControl`] and carries that in the exact-resume
+/// state. A data-parallel group applies rank 0's view on every rank. Clones share the handle.
+#[derive(Clone, Debug, Default)]
+pub struct RunControl(std::sync::Arc<std::sync::Mutex<(u64, ControlUpdate)>>);
+
+impl RunControl {
+    /// A handle with nothing sent.
+    pub fn new() -> RunControl {
+        RunControl::default()
+    }
+
+    /// Send `update`; returns its number on this handle. A value no run can take is refused here.
+    pub fn send(&self, update: ControlUpdate) -> Result<u64, String> {
+        update.validate()?;
+        let mut pending = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        pending.0 += 1;
+        pending.1 = pending.1.merged(&update);
+        Ok(pending.0)
+    }
+
+    /// The updates sent and not yet taken, merged, cleared from the handle.
+    pub(crate) fn take(&self) -> Option<ControlUpdate> {
+        let mut pending = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let update = std::mem::take(&mut pending.1);
+        (update != ControlUpdate::default()).then_some(update)
+    }
+
+    /// `update` as words a collective carries exactly (a header of six, then the domain weights' bits).
+    pub(crate) fn to_words(update: Option<&ControlUpdate>) -> (Vec<u64>, Vec<u64>) {
+        let Some(u) = update else { return (vec![0; 6], Vec::new()) };
+        let weights: Vec<u64> = u.domain_weights.iter().flatten().map(|w| u64::from(w.to_bits())).collect();
+        let header = vec![1, u64::from(u.lr_scale.is_some()), u64::from(u.lr_scale.unwrap_or(1.0).to_bits()), u64::from(u.checkpoint_now), u.stop_after.map_or(0, |s| u64::from(s) + 1), if u.domain_weights.is_some() { weights.len() as u64 + 1 } else { 0 }];
+        (header, weights)
+    }
+
+    /// The update [`Self::to_words`] encoded, `None` for none.
+    pub(crate) fn from_words(header: &[u64], weights: &[u64]) -> Option<ControlUpdate> {
+        let narrow = |w: u64| f32::from_bits(w as u32);
+        (header.first() == Some(&1)).then(|| ControlUpdate {
+            lr_scale: (header[1] == 1).then(|| narrow(header[2])),
+            checkpoint_now: header[3] == 1,
+            stop_after: header[4].checked_sub(1).map(|s| s as u32),
+            domain_weights: (header[5] > 0).then(|| weights.iter().map(|w| narrow(*w)).collect()),
+        })
+    }
+}
+
+/// One update as a run applied it: the run-wide sequence number, the step boundary it took effect after (the steps
+/// completed when it did), and the refusal when the run could not honour it (nothing of a refused update applies).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ControlRecord {
+    pub version: u64,
+    pub after_step: u32,
+    pub update: ControlUpdate,
+    pub refused: Option<String>,
+}
+
+/// The control settings a run is under and every update it took, those before a resume included.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppliedControl {
+    pub lr_scale: f32,
+    pub stop_after: Option<u32>,
+    pub domain_weights: Option<Vec<f32>>,
+    pub history: Vec<ControlRecord>,
+}
+
+impl Default for AppliedControl {
+    fn default() -> Self {
+        AppliedControl { lr_scale: 1.0, stop_after: None, domain_weights: None, history: Vec::new() }
+    }
+}
+
+impl AppliedControl {
+    /// The number the next applied update takes.
+    pub fn version(&self) -> u64 {
+        self.history.len() as u64
+    }
+
+    /// Whether the run should end, completed, having taken `completed` steps.
+    pub(crate) fn stops_at(&self, completed: u32) -> bool {
+        self.stop_after.is_some_and(|last| completed >= last)
+    }
+
+    /// Record `update` after `step` steps, refused when `refused` names why, else applied.
+    pub(crate) fn record(&mut self, update: ControlUpdate, step: u32, refused: Option<String>) {
+        if refused.is_none() {
+            self.lr_scale = update.lr_scale.unwrap_or(self.lr_scale);
+            self.stop_after = update.stop_after.or(self.stop_after);
+            self.domain_weights = update.domain_weights.clone().or_else(|| self.domain_weights.clone());
+        }
+        self.history.push(ControlRecord { version: self.version() + 1, after_step: step, update, refused });
+    }
+
+    /// As the report and the exact-resume state state it (rates by their bits in the state: `bits`).
+    pub fn to_json(&self, bits: bool) -> serde_json::Value {
+        let f = |v: f32| if bits { serde_json::json!(v.to_bits()) } else { serde_json::json!(v) };
+        let weights = |w: &Option<Vec<f32>>| w.as_ref().map(|w| w.iter().map(|v| f(*v)).collect::<Vec<_>>());
+        serde_json::json!({
+            "version": self.version(),
+            "lr_scale": f(self.lr_scale),
+            "stop_after": self.stop_after,
+            "domain_weights": weights(&self.domain_weights),
+            "history": self.history.iter().map(|r| serde_json::json!({
+                "version": r.version,
+                "after_step": r.after_step,
+                "lr_scale": r.update.lr_scale.map(f),
+                "checkpoint_now": r.update.checkpoint_now,
+                "stop_after": r.update.stop_after,
+                "domain_weights": weights(&r.update.domain_weights),
+                "refused": r.refused,
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    /// The control a state recorded (`to_json(true)`); a state without one ran under none.
+    pub(crate) fn from_state(saved: Option<&serde_json::Value>) -> Result<AppliedControl, String> {
+        let Some(saved) = saved else { return Ok(AppliedControl::default()) };
+        let rate = |v: &serde_json::Value| v.as_u64().and_then(|b| u32::try_from(b).ok()).map(f32::from_bits).ok_or_else(|| format!("the run control holds {v}, not a rate's bits"));
+        let weights = |v: &serde_json::Value| -> Result<Option<Vec<f32>>, String> {
+            match v {
+                serde_json::Value::Null => Ok(None),
+                serde_json::Value::Array(w) => w.iter().map(rate).collect::<Result<Vec<_>, _>>().map(Some),
+                other => Err(format!("the run control's domain weights are {other}")),
+            }
+        };
+        let step = |v: &serde_json::Value| -> Result<Option<u32>, String> { if v.is_null() { Ok(None) } else { v.as_u64().and_then(|s| u32::try_from(s).ok()).map(Some).ok_or_else(|| format!("the run control names step {v}")) } };
+        let history = saved["history"].as_array().ok_or("the run control has no history")?.iter().map(|r| {
+            Ok(ControlRecord {
+                version: r["version"].as_u64().ok_or("a control record has no version")?,
+                after_step: step(&r["after_step"])?.ok_or("a control record has no step")?,
+                update: ControlUpdate { lr_scale: if r["lr_scale"].is_null() { None } else { Some(rate(&r["lr_scale"])?) }, checkpoint_now: r["checkpoint_now"].as_bool().unwrap_or(false), stop_after: step(&r["stop_after"])?, domain_weights: weights(&r["domain_weights"])? },
+                refused: r["refused"].as_str().map(str::to_string),
+            })
+        }).collect::<Result<Vec<_>, String>>()?;
+        Ok(AppliedControl { lr_scale: rate(&saved["lr_scale"])?, stop_after: step(&saved["stop_after"])?, domain_weights: weights(&saved["domain_weights"])?, history })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,7 +382,7 @@ mod tests {
     /// step instead of claiming nothing happened before; a record that cannot be true is refused.
     #[test]
     fn a_ledger_round_trips_through_the_resume_state_and_an_older_state_counts_from_its_step() {
-        let ledger = RunLedger { attempted: 7, applied: 5, skipped_nonfinite: 2, forwarded_tokens: 1 << 40, loss_tokens: 99, seconds: 12.5, counted_from: 0, scope: LedgerScope::Run, budget_stop: None };
+        let ledger = RunLedger { attempted: 7, applied: 5, skipped_nonfinite: 2, forwarded_tokens: 1 << 40, loss_tokens: 99, seconds: 12.5, counted_from: 0, scope: LedgerScope::Run, budget_stop: None, control: AppliedControl::default() };
         let state: serde_json::Value = serde_json::from_str(&ledger.to_state().to_string()).unwrap();
         assert_eq!(RunLedger::from_state(Some(&state), 7, 5).unwrap(), ledger);
         assert_eq!(ledger.declined(), 0);

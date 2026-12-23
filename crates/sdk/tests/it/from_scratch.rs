@@ -519,6 +519,43 @@ fn a_pretraining_report_prices_every_operation_and_names_the_hardware() {
     assert_eq!(flops["six_nd"]["ratio"], serde_json::Value::Null);
 }
 
+/// A pretraining run under a control handle takes a learning-rate scale and a stop sent while it trains at the next
+/// step boundary and reports each update with the step it took effect after; refused domain weights change nothing.
+#[brain_testutil::test]
+fn a_pretraining_run_is_steered_through_its_control_handle() {
+    let dir = TempDir::new("pretrain-control");
+    write_corpus(&dir.join("corpus.jsonl"), 200, 0);
+    let made = init("qwen3", &dir.join("corpus.jsonl"), &dir.join("base"), 7).unwrap();
+    let handle = brain::RunControl::new();
+    let mut lrs = Vec::new();
+    let outcome = Pretrain::from_pretrained(made.checkpoint.to_str().unwrap())
+        .corpus(dir.join("corpus.jsonl"))
+        .steps(8)
+        .batch(2)
+        .block(32)
+        .seed(3)
+        .run_control(handle.clone())
+        .device(crate::chat_fixture::cpu())
+        .out_dir(dir.join("run"))
+        .run_with(&brain::CancelToken::default(), |p| {
+            lrs.push(p.lr);
+            if p.step == 2 {
+                handle.send(brain::ControlUpdate { lr_scale: Some(0.25), stop_after: Some(4), ..Default::default() }).unwrap();
+            }
+            if p.step == 3 {
+                handle.send(brain::ControlUpdate { domain_weights: Some(vec![1.0]), ..Default::default() }).unwrap();
+            }
+        })
+        .unwrap();
+    assert_eq!((outcome.status, outcome.steps_completed), (FineTuneStatus::Completed, 4), "the stop completes the run");
+    assert!(outcome.checkpoint.is_some());
+    let control = &outcome.report()["control"];
+    assert_eq!((&control["lr_scale"], &control["stop_after"], &control["version"]), (&serde_json::json!(0.25), &serde_json::json!(4), &serde_json::json!(2)), "{control:#}");
+    assert_eq!((&control["history"][0]["after_step"], &control["history"][1]["after_step"]), (&serde_json::json!(2), &serde_json::json!(3)));
+    assert!(control["history"][1]["refused"].as_str().is_some_and(|why| why.contains("weighted domains")), "{control:#}");
+    assert!(lrs[2] < lrs[1] * 0.5, "step 3 trains at a quarter of the planned rate: {lrs:?}");
+}
+
 /// Pretraining and a chat fine-tune weigh the exit-distribution entropy into the objective of a family with exit
 /// gates at the reference recipe's weights unless the run names one; a family without gates trains the plain
 /// objective and refuses a weight by name.

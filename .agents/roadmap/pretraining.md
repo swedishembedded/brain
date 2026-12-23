@@ -270,6 +270,15 @@ Done (WP-01, WP-10, run control):
   work within 0.5-1.5 x 6ND on the tiny model; ouro unknown). Open: training pricers for ouro, qwen35, qwen35moe and
   huginn; per-step `work.flops` on the step frames (the run totals only today); a `measured` figure needs device
   counters (GPU).
+- PT-B16 (2026-12-23): `model::runctl::RunControl` on `FitOpts::control` (a shared handle; `send` numbers and
+  merges `ControlUpdate`s: `lr_scale`, `checkpoint_now`, `stop_after`, `domain_weights`) is applied at the next step
+  boundary, rank 0's view broadcast to a group; `RunLedger::control` (`AppliedControl`: settings in force and every
+  update with the step it took effect after, refused ones with the reason) rides the resume state, so a resumed run
+  under a fresh handle keeps the scale. `Objective::set_domain_weights` refuses by default until a weighted-domain
+  source takes it (PT-B05). SDK `Pretrain::run_control`; report `control`. Tests:
+  `model --lib train::tests::run_control_applies_at_step_boundaries_and_resumes_with_the_run`,
+  `sdk it from_scratch::a_pretraining_run_is_steered_through_its_control_handle`. Open: no served control action
+  (an orchestrator steers an SDK run today; a served `pretrain` would need a control endpoint keyed by its run).
 
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
@@ -395,8 +404,6 @@ WP-05 optimizers and schedules (B-007..B-011, B-010)
   offered.
 
 WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
-- PT-B16 Run control: a versioned control handle (sampling weights, learning-rate scale, checkpoint now,
-  stop after) applied at step boundaries and recorded in the resume state.
 - PT-B17 (rest, see Status) huginn `FROM_SCRATCH` (needs a full `ChatTrainer`), `init`/tokenizer in the served
   `init_model`; selective-head work skipped for rows with no supervised token (training-efficiency A6), with
   eliminated work reported, not inferred.

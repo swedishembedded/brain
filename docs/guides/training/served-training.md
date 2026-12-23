@@ -237,7 +237,10 @@ step carries `eval_loss`; the report adds `evaluations` (`[{step, train_loss, ev
   architecture's exact training pricing, every kernel covered), `estimated` (a stated rule, or pricing that leaves
   kernels uncovered; `coverage` says how much) or `unknown` (an architecture without a training pricer; `flops` is
   then null, never 0). `six_nd` compares the priced forward and backward with `6 x params x tokens.forwarded`;
-- `hardware`: the backend, adapter, device capabilities, CPU, memory, OS and build the run ran on.
+- `hardware`: the backend, adapter, device capabilities, CPU, memory, OS and build the run ran on;
+- `control`: the run-control settings in force (`lr_scale`, `stop_after`, `domain_weights`) and every update the run
+  took with the step it took effect after (`history`, a refused update with its `refused` reason). A served run is
+  not steered (the SDK's `brain::Pretrain::run_control` is), so it reports none.
 
 Every step frame (of every training action) carries `work` (that step's phase seconds, `useful_tokens`,
 `computed_tokens`, `supervised_positions`, `device_peak_bytes`, null when the backend does not account for its
