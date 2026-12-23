@@ -528,12 +528,13 @@ pub fn plan(env: &JobEnv, request: &Request, base_dir: &std::path::Path) -> Resu
     Ok((checked, sharded))
 }
 
-/// The run's resolved settings with the ones only the request knows (the base and teacher by name, the cards, the job
-/// and the mixture's exhaustion policy), so `resolved` states every param the action declares that changes what is
+/// The run's resolved settings with the ones only the request knows (the base and teachers by name, the cards, the job,
+/// the mixture's exhaustion policy, the utility probe), so `resolved` states every param the action declares that changes what is
 /// trained.
 fn served_resolved(p: &Params, mut resolved: serde_json::Value) -> serde_json::Value {
     resolved["base"] = json!(p.base);
     resolved["teacher"] = json!(p.teacher);
+    resolved["utility"] = p.utility.as_deref().and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok()).unwrap_or(serde_json::Value::Null);
     resolved["ensemble_teachers"] = p.ensemble_teachers.as_deref().and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok()).unwrap_or_else(|| json!([]));
     resolved["cards"] = json!(p.cards);
     resolved["job"] = json!(p.job);

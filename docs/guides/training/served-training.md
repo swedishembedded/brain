@@ -251,7 +251,7 @@ step carries `eval_loss`; the report adds `evaluations` (`[{step, train_loss, ev
 
 - `resolved`: every setting the run trained with, defaults included, each param by its own name (`base`, `arch`,
   `steps`, `batch`, `block`, `grad_accum`, `lr`, `min_lr`, `warmup`, `weight_decay`, `grad_clip`, `objectives`,
-  `teacher`, `eval_every`, `eval_batches`, `separator`, `seed`, `exit_entropy`, `train_precision`, `cards`, `job`,
+  `teacher`, `ensemble_teachers`, `utility`, `eval_every`, `eval_batches`, `separator`, `seed`, `exit_entropy`, `train_precision`, `cards`, `job`,
   `sharding`, `world_size`, `stages`, `strict_updates`, `checkpoint_every`, `budget`, `mixture` `{weights,
   exhaustion}`, `mixture_exhaustion`, `checkpoint_at`, `head_skipping`, `loop_passes`, `mup` `{base_width, width,
   lr_scale}`), `build` (what the base's configuration builds into the model: Ouro's `total_ut_steps`,
