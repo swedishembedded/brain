@@ -221,11 +221,17 @@ measures the communication part of C9.
   neighbour's disagreement is a typed error, and any error breaks the whole
   ring at once. Tests (loopback, threads): bit-exact against a fixed-order
   oracle for 2-5 ranks and lengths that do not divide, gather/broadcast, a
-  disagreeing or aborting rank failing every rank promptly. Open: a plan field
-  (`JobPlan`) and `JobContext` constructor that select it for a job, a tree for
-  latency-bound small ops, its measured bandwidth against the star across
-  nodes (sealing at about 1.3 GB/s per connection is what it spreads), and the
-  star's worker-side validation of every op.
+  disagreeing or aborting rank failing every rank promptly. Selectable per job
+  (2026-12-23): `JobPlan::host_reduce` (`star`, the default a plan leaves out,
+  so every existing plan keeps its bytes; or `ring`, part of the identity every
+  rank compares at join), and `JobContext::job_collective`/`host_group` form
+  the ring over the star (kept open for the job's life), each rank listening on
+  its interface toward the coordinator. Test: `model` lib
+  `job::tests::a_plan_selects_the_ring_for_its_host_reductions` (three loopback
+  ranks: a star plan sums in rank order, a ring plan in the ring's). Open: a
+  tree for latency-bound small ops, its measured bandwidth against the star
+  across nodes (sealing at about 1.3 GB/s per connection is what it spreads),
+  and the star's worker-side validation of every op.
 - Sharded optimizer state is built (`model::zero`: ZeRO-1/2 over the fit
   loop's step transaction, ZeRO-3 through the layer-streamed resident build;
   see C8 above); a checkpoint reshards between world sizes through

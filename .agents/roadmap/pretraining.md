@@ -478,7 +478,9 @@ Done (WP-02 token data, data part of WP-09):
   job's star; chunk `c` is summed from rank `c + 1` around the ring, a fixed order the loopback test holds bit for
   bit against an oracle written from that definition (2-5 ranks, lengths that do not divide the world, an element
   whose ring sum differs from the rank-order sum), plus gather, broadcast and prompt failure of every rank when one
-  disagrees or aborts (`model` lib `ringcollective::tests`). Not yet selectable by a job plan.
+  disagrees or aborts (`model` lib `ringcollective::tests`). A job selects it with its plan's `host_reduce: "ring"`
+  (additive: a plan without the field reduces through the star and keeps its bytes; ranks that disagree are refused
+  at join), formed by `JobContext::job_collective` over the star (`job::tests::a_plan_selects_the_ring_*`).
 - PT-B23 resharding and per-rank generator state (2026-12-23): `zero::read_logical_in` reads a step's shard files
   from each rank's own directory (the fit loop's per-rank state layout) as well as one shared one;
   `LogicalState::digests` (`sha256` of every logical master/moment tensor, layout-free) and `extras` (every saved

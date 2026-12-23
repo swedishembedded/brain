@@ -35,10 +35,11 @@ use serde::{Deserialize, Serialize};
 
 use sha2::{Digest as _, Sha256};
 
-use crate::collective::CollectiveError;
+use crate::collective::{Collective, CollectiveError, CollectiveFuture, Payload, TransportReport};
 use crate::devcollective::{CollectivePath, JobCollective};
 use crate::grid::Grid;
 use crate::netcollective::{GroupHello, NetworkCollective};
+use crate::ringcollective::RingCollective;
 use crate::sealedwire::JobSecret;
 
 /// How long a rank waits for its peers to join, when the plan does not say.
@@ -94,6 +95,29 @@ pub struct JobPlan {
     /// (`gradients`). Every rank must shard alike, which is why it is part of the plan.
     #[serde(default, skip_serializing_if = "crate::zero::Sharding::is_replicated")]
     pub sharding: crate::zero::Sharding,
+    /// How the host transport sums a reduction ([`HostReduce`]): through the coordinator star (`star`, the default a
+    /// plan leaves out) or around a ring of neighbour connections (`ring`). The two sum in different orders, so every
+    /// rank must reduce alike, which is why it is part of the plan.
+    #[serde(default, skip_serializing_if = "HostReduce::is_star")]
+    pub host_reduce: HostReduce,
+}
+
+/// The host transport's topology for a job's payload ops (reductions, gathers, broadcasts).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostReduce {
+    /// Every rank's payload through rank 0 ([`NetworkCollective`]), summed in rank order.
+    #[default]
+    Star,
+    /// Each rank sealed to its two neighbours ([`RingCollective`], formed over the star), moving `2 (world - 1) /
+    /// world` of the payload per rank whatever the world size; sums in the ring's fixed order.
+    Ring,
+}
+
+impl HostReduce {
+    fn is_star(&self) -> bool {
+        *self == HostReduce::Star
+    }
 }
 
 /// The bucket cap a plan that names none uses: none. Packing copies every small tensor into its bucket and back one
@@ -135,6 +159,7 @@ impl JobPlan {
             collectives: CollectivePath::Auto,
             bucket_mib: DEFAULT_BUCKET_MIB,
             sharding: crate::zero::Sharding::Replicated,
+            host_reduce: HostReduce::Star,
         }
     }
 
@@ -274,8 +299,86 @@ impl JobContext {
     /// `collectives` field allows ([`JobCollective`]). Forming the device group
     /// waits on the plan's handshake timeout, each device reduction on its op
     /// timeout.
-    pub fn job_collective(&self) -> Result<JobCollective<NetworkCollective>, CollectiveError> {
-        Ok(JobCollective::new(self.collective()?, self.plan.collectives, self.plan.handshake_timeout(), self.plan.op_timeout()).with_bucket_bytes(u64::from(self.plan.bucket_mib) << 20))
+    pub fn job_collective(&self) -> Result<JobCollective<HostGroup>, CollectiveError> {
+        Ok(JobCollective::new(self.host_group()?, self.plan.collectives, self.plan.handshake_timeout(), self.plan.op_timeout()).with_bucket_bytes(u64::from(self.plan.bucket_mib) << 20))
+    }
+
+    /// The host transport the plan's `host_reduce` selects: the star ([`Self::collective`]) alone, or a ring formed
+    /// over it. A ring rank listens on the address of its own interface toward the coordinator (the one its
+    /// neighbours reach it by on the job's network) and connects within the plan's handshake timeout.
+    pub fn host_group(&self) -> Result<HostGroup, CollectiveError> {
+        let star = self.collective()?;
+        match self.plan.host_reduce {
+            HostReduce::Star => Ok(HostGroup::Star(star)),
+            HostReduce::Ring => {
+                let listener = self.ring_listener().map_err(|e| CollectiveError::Transport(format!("job {:?} rank {}: a ring listener: {e}", self.plan.job, self.rank)))?;
+                let ring = RingCollective::form(&star, self.rank, listener, &self.secret, self.plan.handshake_timeout(), self.plan.op_timeout())?;
+                Ok(HostGroup::Ring { ring: Box::new(ring), star })
+            }
+        }
+    }
+
+    /// A listener on this host's address toward the coordinator, any free port: the route a connected datagram
+    /// socket picks (no packet is sent) names the interface the other ranks reach this one through.
+    fn ring_listener(&self) -> io::Result<std::net::TcpListener> {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs, UdpSocket};
+        let coordinator = self.plan.coordinator.to_socket_addrs()?.next().ok_or_else(|| io::Error::other(format!("coordinator {:?} resolves to nothing", self.plan.coordinator)))?;
+        let unspecified = if coordinator.is_ipv4() { IpAddr::V4(Ipv4Addr::UNSPECIFIED) } else { IpAddr::V6(Ipv6Addr::UNSPECIFIED) };
+        let probe = UdpSocket::bind((unspecified, 0))?;
+        probe.connect(coordinator)?;
+        std::net::TcpListener::bind((probe.local_addr()?.ip(), 0))
+    }
+}
+
+/// A job's host transport as its plan selects it ([`HostReduce`]). A ring keeps the star it was formed over open for
+/// the job's life, so rank 0's coordinator sees no member leave; every op after forming runs on the ring.
+#[derive(Debug)]
+pub enum HostGroup {
+    /// The coordinator star.
+    Star(NetworkCollective),
+    /// A ring, and the star it was formed over (the ring boxed: its two sealed streams would size every star too).
+    Ring { ring: Box<RingCollective>, star: NetworkCollective },
+}
+
+impl HostGroup {
+    fn ops(&self) -> &dyn Collective {
+        match self {
+            HostGroup::Star(star) => star,
+            HostGroup::Ring { ring, .. } => &**ring,
+        }
+    }
+}
+
+impl Collective for HostGroup {
+    fn world_size(&self) -> usize {
+        self.ops().world_size()
+    }
+    fn transport(&self) -> TransportReport {
+        self.ops().transport()
+    }
+    fn all_reduce<'a>(&'a self, rank: usize, local: Payload) -> CollectiveFuture<'a, Payload> {
+        self.ops().all_reduce(rank, local)
+    }
+    fn all_gather<'a>(&'a self, rank: usize, local: Payload) -> CollectiveFuture<'a, Payload> {
+        self.ops().all_gather(rank, local)
+    }
+    fn reduce_scatter<'a>(&'a self, rank: usize, local: Payload) -> CollectiveFuture<'a, Payload> {
+        self.ops().reduce_scatter(rank, local)
+    }
+    fn broadcast<'a>(&'a self, rank: usize, local: Payload, root: usize) -> CollectiveFuture<'a, Payload> {
+        self.ops().broadcast(rank, local, root)
+    }
+    fn all_to_all_v<'a>(&'a self, rank: usize, parts: Vec<Payload>) -> CollectiveFuture<'a, Vec<Payload>> {
+        self.ops().all_to_all_v(rank, parts)
+    }
+    /// Breaks both: the ring's neighbours fail at once, and the star's coordinator sees the member go.
+    fn abort(&self, why: &str) {
+        if let HostGroup::Ring { ring, star } = self {
+            ring.abort(why);
+            star.abort(why);
+        } else {
+            self.ops().abort(why);
+        }
     }
 }
 
@@ -491,6 +594,52 @@ mod tests {
         assert!(host.identity().contains(r#""collectives":"host""#), "{}", host.identity());
         assert_ne!(host.identity(), plan.identity(), "ranks that disagree on the path are refused at join");
         assert!(serde_json::from_str::<JobPlan>(&old.replace("}", r#","collectives":"nccl"}"#)).is_err());
+    }
+
+    /// A loopback address free when asked: rank 0 binds it again as the job's coordinator.
+    fn free_address() -> String {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string()
+    }
+
+    /// A plan selects the host reduction's topology: one that leaves it out reduces through the star and keeps the
+    /// bytes it had before the field existed; `ring` is part of the identity every rank compares at join; and a ring
+    /// job's ranks sum in the ring's order, not the star's.
+    #[test]
+    fn a_plan_selects_the_ring_for_its_host_reductions() {
+        let plan = JobPlan::new("run", 3, "127.0.0.1:7000");
+        assert!(!plan.identity().contains("host_reduce"), "{}", plan.identity());
+        let old = r#"{"job":"run","world_size":2,"tp":1,"pp":1,"dp":2,"coordinator":"127.0.0.1:7000","handshake_timeout_ms":1,"op_timeout_ms":1}"#;
+        assert_eq!(serde_json::from_str::<JobPlan>(old).unwrap().host_reduce, HostReduce::Star);
+        assert!(serde_json::from_str::<JobPlan>(&old.replace("}", r#","host_reduce":"tree"}"#)).is_err());
+        let mut ring = plan.clone();
+        ring.host_reduce = HostReduce::Ring;
+        assert!(ring.identity().contains(r#""host_reduce":"ring""#), "{}", ring.identity());
+        assert_ne!(ring.identity(), plan.identity(), "ranks that disagree on the topology are refused at join");
+
+        // Element 0 of each rank: 1, 1e8, -1e8. The star sums in rank order, (1 + 1e8) - 1e8 = 0 in f32; the ring
+        // starts chunk 0 at rank 1, (1e8 - 1e8) + 1 = 1.
+        let reduce = |topology: HostReduce| -> Vec<f32> {
+            let mut plan = JobPlan::new("ring", 3, free_address());
+            plan.host_reduce = topology;
+            plan.handshake_timeout_ms = 60_000;
+            plan.op_timeout_ms = 60_000;
+            let secret = crate::sealedwire::JobSecret::random();
+            let handles: Vec<_> = (0..3)
+                .map(|rank| {
+                    let context = JobContext::new(plan.clone(), secret.clone(), rank).unwrap();
+                    std::thread::spawn(move || {
+                        let group = context.job_collective().unwrap();
+                        let local = [1.0f32, 1e8, -1e8][rank];
+                        let summed = pollster::block_on(group.all_reduce(rank, Payload::f32(vec![local, rank as f32, 0.5]))).unwrap();
+                        assert_eq!(summed.data[1..], [3.0, 1.5], "rank {rank}");
+                        summed.data[0]
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        };
+        assert_eq!(reduce(HostReduce::Star), vec![0.0; 3]);
+        assert_eq!(reduce(HostReduce::Ring), vec![1.0; 3]);
     }
 
     #[test]

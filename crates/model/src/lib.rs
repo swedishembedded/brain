@@ -162,7 +162,7 @@ pub use distributed::{federated_average, reduce_grads, reduce_grads_weighted, Dd
 pub use netcollective::NetworkCollective;
 pub use ringcollective::RingCollective;
 pub use devcollective::{CollectivePath, JobCollective};
-pub use job::{CheckpointCommit, CommitFile, JobContext, JobPlan};
+pub use job::{CheckpointCommit, CommitFile, HostGroup, HostReduce, JobContext, JobPlan};
 pub use sealedwire::JobSecret;
 pub use grid::{Axis, Coord, Grid, LocalGroups};
 pub use parallel::DataParallel;
