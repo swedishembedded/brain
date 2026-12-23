@@ -1057,8 +1057,16 @@ impl Pretrain {
             "batch": opts.batch_size,
             "block": opts.block_size,
             "grad_accum": opts.grad_accum,
-            "optimizer": {"rule": "adamw", "lr": opts.lr, "weight_decay": opts.weight_decay, "beta1": opts.adam.beta1, "beta2": opts.adam.beta2, "eps": opts.adam.eps, "grad_clip": opts.grad_clip},
-            "schedule": {"kind": "warmup_cosine", "unit": "steps", "warmup": opts.warmup, "decay_steps": opts.decay_iters, "peak_lr": opts.lr, "min_lr": opts.min_lr},
+            // A selected optimizer and schedule as their own documents state them (every constant written out); the
+            // defaults as the model's own AdamW step and warmup-cosine curve run them.
+            "optimizer": match &opts.optimizer {
+                Some(spec) => serde_json::json!({"spec": spec.to_json(), "lr": opts.lr, "weight_decay": opts.weight_decay, "grad_clip": opts.grad_clip}),
+                None => serde_json::json!({"rule": "adamw", "lr": opts.lr, "weight_decay": opts.weight_decay, "beta1": opts.adam.beta1, "beta2": opts.adam.beta2, "eps": opts.adam.eps, "grad_clip": opts.grad_clip}),
+            },
+            "schedule": match &opts.schedule {
+                Some(schedule) => serde_json::json!({"spec": schedule.to_json(), "peak_lr": opts.lr}),
+                None => serde_json::json!({"kind": "warmup_cosine", "unit": "steps", "warmup": opts.warmup, "decay_steps": opts.decay_iters, "peak_lr": opts.lr, "min_lr": opts.min_lr}),
+            },
             "eval_every": opts.eval_interval,
             "eval_batches": opts.eval_batches,
             "separator": separator,

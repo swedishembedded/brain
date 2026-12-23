@@ -692,5 +692,6 @@ fn pretraining_trains_with_the_optimizer_and_schedule_it_names() {
         assert!(outcome.final_loss.is_some_and(|l| l < outcome.initial_loss), "{arch}: {} -> {:?}", outcome.initial_loss, outcome.final_loss);
         assert_eq!(outcome.optimizer.as_ref(), Some(&spec.to_json()));
         assert_eq!(outcome.schedule.as_ref().and_then(|s| s["unit"].as_str()), Some("steps"));
+        assert_eq!((&outcome.resolved["optimizer"]["spec"], &outcome.resolved["schedule"]["spec"]), (&spec.to_json(), outcome.schedule.as_ref().unwrap()), "resolved states the selected optimizer and schedule");
     }
 }

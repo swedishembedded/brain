@@ -252,7 +252,8 @@ Done (WP-01, WP-10, run control):
   gains `resolved`, `updates`, `tokens` (now an object; breaking, in CHANGELOG), `work`; every training step frame
   gains `work` and `updates`. Tests: `model --lib train::tests::a_non_finite_loss_or_gradient_is_never_applied`
   (forced non-finite step reported skipped), `runctl::tests`, `sdk it from_scratch::a_pretraining_run_with_every_default_*`,
-  `trainjob it pretrain::a_created_model_*`. In a data-parallel run the token totals are this rank's (`scope: rank`).
+  `trainjob it pretrain::a_created_model_*`. In a data-parallel run the token totals are this rank's (`scope: rank`). `resolved.optimizer`/`schedule` state a selected spec's own document (`spec`); the per-tensor groups of
+  `optimizer::resolved_json` need the model's roles, resolved inside the fit loop, and are not in `resolved` yet: open.
 - PT-B03 (2026-12-23): `model::runctl::Budget` on `FitOpts::budget` (not in the resume fingerprint: a resumed run
   may take another budget; its spend is the ledger's, which the state carries) stops `fit_controlled` at the first
   step boundary past `max_tokens` (forwarded) or `max_seconds` (loop seconds by `FitOpts::clock`, an injectable
