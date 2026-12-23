@@ -242,7 +242,9 @@ Training is a model of the same server, so every item above applies to it; these
       datagram; `checkpoint_at` keeps at most 64 milestones inside the run, each installed only under
       `<install_as>-step-<step>` (the longest such name checked at the door); a token corpus is named by the digest of
       a manifest of published files, each fetched by digest and verified, its tokenizer checked against the base's;
-      `mixture`, `checkpoint_at` and the `init` document are bounded JSON with unknown fields refused. Tests
+      `mixture`, `checkpoint_at`, `utility` and the `init` document are bounded JSON with unknown fields refused;
+      `utility` measures at most 256 candidates at most 8 times a run, its blobs only `utility_candidates` and
+      `utility_target`. Tests
       `trainjob` `it::score_text`, `it::pretrain::{milestone_checkpoints_*, a_tokenized_corpus_*}`.
 - [ ] A request that could never run (unknown base, digest not in the store, objective-specific settings on the
       wrong objective, a run larger than the largest card) is refused at the door (`ResidentModel::check_job`, a 400

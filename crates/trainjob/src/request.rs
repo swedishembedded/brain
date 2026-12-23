@@ -546,7 +546,14 @@ impl Request {
 
 /// Every blob `data` names is in the call, and every blob the call carries is used.
 pub(crate) fn check_attached(data: &DataRefs, inv: &Invocation) -> Result<(), String> {
-    let named = data.blob_names();
+    check_attached_also(data, &[], inv)
+}
+
+/// [`check_attached`] for an action whose other params name the input blobs `also` (each already checked to be
+/// attached by them).
+pub(crate) fn check_attached_also(data: &DataRefs, also: &[&str], inv: &Invocation) -> Result<(), String> {
+    let mut named = data.blob_names();
+    named.extend_from_slice(also);
     for name in &named {
         if !inv.blobs.contains_key(*name) {
             return Err(format!("data: the input blob \"{name}\" is named but not attached"));

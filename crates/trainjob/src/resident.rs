@@ -284,10 +284,10 @@ impl TrainResident {
         if self.env.store.is_none() && p.install_as.is_none() {
             return Err(format!("{}: this server has no artifact store (--artifact-store) to publish the checkpoint to: set install_as to keep it in the model store", pretrain::ACTION));
         }
-        if self.env.store.is_none() && !request.data.digests().is_empty() {
+        if self.env.store.is_none() && !request.digests().is_empty() {
             return Err(format!("{}: this server has no artifact store (--artifact-store), so a corpus cannot be named by digest", pretrain::ACTION));
         }
-        self.check_digests(&request.data.digests())?;
+        self.check_digests(&request.digests())?;
         request.spread.admit(pretrain::ACTION, self.devices, self.env.job_access.as_ref())?;
         let base_dir = job::resolve_base(self.env.models_dir.as_deref(), &p.base)?;
         // Every setting the trainer would refuse is refused here, before the run is queued: the architecture and its

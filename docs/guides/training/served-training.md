@@ -299,6 +299,14 @@ or `error` (the run stops naming it). The report's `exposure.domains` states eac
 `delivered_share`. A weight that is not finite or below 0, all weights 0, or a policy outside the three is refused at
 submission, and a domain the corpus does not declare when the corpus is staged.
 
+`utility` (a JSON document, `{"candidates": SRC, "target": SRC, "every": N, "sketch_dim"?: K}`, SRC a digest or
+the blob `utility_candidates` / `utility_target`) measures, as the run trains, each candidate document's loss and the
+estimated inner product of its gradient with the target corpus's (a `K`-row sketch, default 1024), as
+`document_utility` does: before the first step, every `N` steps, and on the final weights when the cadence lands on
+the end. The report's `utility` lists each measurement, `{step, documents: [{document, tokens, nll, utility}],
+target_loss, target_grad_norm, sketch_dim, relative_error_bound, seed, rows, block, cost}`. It changes nothing the
+run trains with. At most 256 candidate documents and 8 measurements a run; a probe outside them is refused.
+
 **`tokenize_corpus`** encodes a JSONL corpus (`data` `{"train": SRC}`, the blob `dataset`) with a base's tokenizer
 into a token corpus ([format](../../reference/token-corpus.md)): each document followed by the separator `pretrain`
 uses (`separator`, default the vocabulary's document separator), in its record's domain, shards closed at

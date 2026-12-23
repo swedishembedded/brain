@@ -481,6 +481,11 @@ Served contract, integration pass (2026-12-23, `pt/served`):
   `mixture_exhaustion`) and `resolved.optimizer.groups` from `FitReport::optimizer_groups` (the host optimizer's
   `resolved_json`). Test `trainjob` `it::pretrain::a_tokenized_corpus_trains_by_its_manifest_under_a_domain_mixture`
   (idempotent tokenize, pretrain by manifest digest, requested/delivered shares, resolved groups, refusals).
+- Served utility probe (2026-12-23): `pretrain` `utility` (`{candidates, target, every, sketch_dim}`, its own
+  blobs `utility_candidates`/`utility_target`, kept out of the `data` document every other action shares) runs
+  `Pretrain::utility_probe`; the report's `utility` lists each measurement with its step. Bounded at 256 candidates
+  and 8 measurements. Test `trainjob` `it::pretrain::a_utility_probe_measures_the_candidates_as_the_run_trains`
+  (steps 0, 2, 4; the probed run's weights equal the unprobed run's; refusals).
 - Decided, not built here: a served run-control action (PT-B16) does not fit the action model: a control request
   must reach the one running job of its caller, and an action invocation carries no job id and is not owner-scoped;
   it belongs on the job surface as `POST /v1/jobs/{id}/control` (D-Bus `Control(id, update)`), resolved through
@@ -488,8 +493,7 @@ Served contract, integration pass (2026-12-23, `pt/served`):
   needs a per-job control channel). Until then an orchestrator applies a mixture per segment. Ensemble teacher
   (mean of several teachers' distributions as the `distill` target) is tractable on CPU (the term's target is a
   host distribution already) but `model::objectives` is being changed on `pt/objectives`; it is left to that
-  workstream. The served pretrain utility probe needs `Pretrain::utility_probe`, which is on `pt/objectives`, not
-  main. The `progress.json` an orchestrator's job launcher asks of a `brain train pretrain` worker (`{"step",
+  workstream. The `progress.json` an orchestrator's job launcher asks of a `brain train pretrain` worker (`{"step",
   "seconds"}` beside commit manifests in an attempt directory) has no brain contract yet: the CLI run of an action has
   no attempt directory; open below.
 
@@ -687,8 +691,6 @@ WP-10 accounting (B-037..B-041)
 - `brain train pretrain` (the CLI run of the action by a job launcher) writing `progress.json` (`{"step", "seconds"}`)
   beside the launcher's commit manifests in its attempt directory, with the contract of that directory defined.
 - Ensemble teacher for `distill` (mean of several teachers' distributions), after `pt/objectives` lands.
-- Served utility probe in `pretrain` (`data` slots for candidate and target corpora), after `Pretrain::utility_probe`
-  lands from `pt/objectives`.
 
 ## Needs a GPU run or hardware
 

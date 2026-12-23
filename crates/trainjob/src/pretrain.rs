@@ -21,7 +21,7 @@ use serde_json::json;
 
 use crate::consolidate::{allow_cpu_param, check_install_name, check_resume, checkpoint_every_param, checkpoint_outcome_of, exit_entropy_param, open_run_resharding, resume_key_param, train_precision_of, train_precision_param};
 use crate::job::{self, trainer_failure, utf8, JobEnv, Workdir};
-use crate::request::{check_attached, DataRefs};
+use crate::request::{DataRefs, Source};
 
 /// The action's name.
 pub const ACTION: &str = "pretrain";
@@ -69,6 +69,7 @@ pub fn spec() -> ActionSpec {
         .param(ParamSpec::new("budget", ParamType::Str, "JSON document of the run's budget, {\"max_tokens\"?: N, \"max_seconds\"?: S}: the run stops, completed, after the step at which the tokens its forward passes computed (over every rank) or the seconds in its training loop reach the limit, and the report's budget.stopped states the limit, what was used and the overshoot. Counted over the whole run, a resumed run's earlier steps included"))
         .param(ParamSpec::new("mixture", ParamType::Str, "JSON object of domain weights, {\"<domain>\": w, ...}: the training documents are drawn from the corpus's domains at these shares instead of shuffled epochs (a domain left out is not trained, every named one must be a domain of the corpus: a token corpus's declared domains, a JSONL corpus's records' `domain`s, `text` for a record without one); the report's exposure states each domain's requested and delivered share. Part of the run's identity"))
         .param(ParamSpec::new("mixture_exhaustion", ParamType::Str, "what a mixture domain that has delivered every document once does: `repeat` (a fresh shuffled epoch of it, counted in its epochs), `renormalize` (dropped, its weight shared among the others) or `error` (the run stops naming it)").default(json!("repeat")))
+        .param(ParamSpec::new("utility", ParamType::Str, "JSON document of a utility probe measured as the run trains: {\"candidates\": SRC, \"target\": SRC, \"every\": N, \"sketch_dim\"?: K} where SRC is {\"digest\": \"<blake3 hex>\"} or {\"blob\": \"utility_candidates\" | \"utility_target\"}: every N steps (before the first, and on the final weights when the cadence lands on the end) each candidate document's loss and the estimated inner product of its gradient with the target corpus's (a K-row sketch, default 1024), as document_utility measures it; the report's utility lists each measurement with its step. At most 256 candidate documents and 8 measurements; changes nothing the run trains with"))
         .param(ParamSpec::new("checkpoint_at", ParamType::Str, "JSON document of the milestones whose weights the run keeps, {\"steps\"?: [N], \"tokens\"?: [N], \"score\"?: bool}: after the step reaching each (a token milestone counts the tokens forwarded over every rank) the weights are exported and published like the final checkpoint, listed in the report's checkpoints as {step, tokens, flops, digest, weights_sha256, installed_as?, scored?}; with install_as each is installed as `local/<install_as>-step-<step>`, a base a new run forks from; with score (needs held_out) each scores the held-out texts, its totals per domain in scored and the per-text values in a published file (scored.digest). At most 64 milestones, each within the run"))
         .param(ParamSpec::new("pipeline_schedule", ParamType::Str, "the order a pipelined model's stages run each step's micro-batches in: `gpipe` (the default; every forward, then every backward) or `1f1b` (warm-up forwards, then a forward and a backward in turn), which train the same gradients; each step frame of a pipelined step carries its stages' measurement under `pipeline`. An architecture whose trainer cuts no pipeline stages refuses `1f1b` by name"))
         .param(ParamSpec::new("head_skipping", ParamType::Bool, "skip the LM-head chunks that hold no supervised token in the forward and the backward: the loss and gradients are the unskipped ones up to the order of the head's weight-gradient sum, and each step frame's work states what was not computed. Part of the run's identity when on; an architecture whose model cannot skip (anything but qwen3) is refused by name"))
@@ -79,6 +80,8 @@ pub fn spec() -> ActionSpec {
         .param(ParamSpec::new("validate_only", ParamType::Bool, "check the request against the base and its architecture's trainer (train_precision, stages of the plan, lr, warmup, block against the model's positions, the separator, exit_entropy, arch, cards and sharding, the memory each card needs) and answer with what the run would train with, without training: host work that takes no card. A setting the run would refuse is refused the same way, at submission").default(json!(false)))
         .input(BlobSpec::new("dataset", Media::Bytes, "the training corpus (JSONL)"))
         .input(BlobSpec::new("held_out", Media::Bytes, "the held-out corpus (JSONL)"))
+        .input(BlobSpec::new("utility_candidates", Media::Bytes, "the utility probe's candidate documents (JSONL)"))
+        .input(BlobSpec::new("utility_target", Media::Bytes, "the utility probe's target corpus (JSONL)"))
         .output(BlobSpec::new("report", Media::Text, "the report (JSON) when the server has no artifact store to publish a checkpoint to"))
 }
 
@@ -126,6 +129,7 @@ pub struct Params {
     pub mup: Option<bool>,
     pub stages: Option<u32>,
     pub pipetempo: Option<String>,
+    pub utility: Option<String>,
     pub validate_only: bool,
 }
 
@@ -223,6 +227,79 @@ fn mixture_of(text: Option<&str>, exhaustion: &str) -> Result<Option<DomainWeigh
     Ok(Some((weights, exhaustion)))
 }
 
+/// The most documents the utility probe measures (its report lists each), and the most measurements a run takes.
+pub const MAX_UTILITY_DOCUMENTS: usize = crate::utility::MAX_DOCUMENTS;
+pub const MAX_UTILITY_PROBES: u32 = 8;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UtilityDoc {
+    candidates: crate::request::SourceDoc,
+    target: crate::request::SourceDoc,
+    every: u32,
+    #[serde(default = "default_sketch_dim")]
+    sketch_dim: usize,
+}
+
+fn default_sketch_dim() -> usize {
+    1024
+}
+
+/// A utility probe a request asks for: where its candidates and target come from, its cadence and sketch.
+#[derive(Debug)]
+pub struct UtilityProbe {
+    pub candidates: Source,
+    pub target: Source,
+    pub every: u32,
+    pub sketch_dim: usize,
+}
+
+impl UtilityProbe {
+    fn sources(&self) -> [&Source; 2] {
+        [&self.candidates, &self.target]
+    }
+}
+
+/// The `utility` document `text` of a run of `steps` steps, checked: bounded, no unknown field, each source a digest
+/// or its own blob (attached), a cadence that takes at most [`MAX_UTILITY_PROBES`] measurements and a sketch within
+/// bounds.
+fn utility_of(text: Option<&str>, steps: u32, inv: &Invocation) -> Result<Option<UtilityProbe>, String> {
+    let Some(text) = text else { return Ok(None) };
+    if text.len() > crate::request::MAX_DATA_DOCUMENT_BYTES {
+        return Err(format!("{ACTION}: utility: the document is {} bytes; at most {} are accepted", text.len(), crate::request::MAX_DATA_DOCUMENT_BYTES));
+    }
+    let doc: UtilityDoc = serde_json::from_str(text).map_err(|e| format!("{ACTION}: utility: {e}"))?;
+    let source = |doc: crate::request::SourceDoc, slot: &str, blob: &str| -> Result<Source, String> {
+        let source = doc.resolve(&format!("utility.{slot}")).map_err(|e| format!("{ACTION}: {e}"))?;
+        match &source {
+            Source::Blob(name) if name != blob => Err(format!("{ACTION}: utility.{slot}: the blob of the {slot} is \"{blob}\", not \"{name}\"")),
+            Source::Blob(name) if !inv.blobs.contains_key(name) => Err(format!("{ACTION}: the input blob \"{name}\" is named but not attached")),
+            _ => Ok(source),
+        }
+    };
+    let probe = UtilityProbe { candidates: source(doc.candidates, "candidates", "utility_candidates")?, target: source(doc.target, "target", "utility_target")?, every: doc.every, sketch_dim: doc.sketch_dim };
+    if probe.every == 0 || steps / probe.every + 1 > MAX_UTILITY_PROBES {
+        return Err(format!("{ACTION}: utility.every {} must be at least 1 and take at most {MAX_UTILITY_PROBES} measurements of a run of {steps} steps", probe.every));
+    }
+    if probe.sketch_dim == 0 || probe.sketch_dim > brain::document_utility::MAX_SKETCH_DIM {
+        return Err(format!("{ACTION}: utility.sketch_dim must be 1 to {}", brain::document_utility::MAX_SKETCH_DIM));
+    }
+    Ok(Some(probe))
+}
+
+/// The non-blank lines of the JSONL file `path`, counted without parsing them (the run's reader names a bad one).
+fn count_documents(path: &std::path::Path) -> Result<usize, String> {
+    use std::io::BufRead;
+    let file = std::fs::File::open(path).map_err(|e| format!("{ACTION}: reading the utility candidates: {e}"))?;
+    let mut count = 0;
+    for line in std::io::BufReader::new(file).lines() {
+        if !line.map_err(|e| format!("{ACTION}: reading the utility candidates: {e}"))?.trim().is_empty() {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 /// The name the milestone checkpoint at `step` of a run installed as `install_as` is installed under.
 pub fn milestone_name(install_as: &str, step: u32) -> String {
     format!("{install_as}-step-{step}")
@@ -244,6 +321,8 @@ pub struct Request {
     pub checkpoint_at: brain::CheckpointAt,
     /// The domain mixture the run draws from.
     pub mixture: Option<DomainWeights>,
+    /// The utility probe measured as the run trains.
+    pub utility: Option<UtilityProbe>,
 }
 
 impl Request {
@@ -293,7 +372,9 @@ impl Request {
         pipetempo_of(params.pipetempo.as_deref())?;
         let spread = crate::parallel::Spread::parse(ACTION, params.cards, params.job.as_deref(), params.seed, true)?;
         let sharding = spread.sharding(ACTION, params.sharding.as_deref())?;
-        check_attached(&data, inv)?;
+        let utility = utility_of(params.utility.as_deref(), params.steps, inv)?;
+        let probe_blobs: Vec<&str> = utility.iter().flat_map(|u| u.sources()).filter_map(|s| if let Source::Blob(n) = s { Some(n.as_str()) } else { None }).collect();
+        crate::request::check_attached_also(&data, &probe_blobs, inv)?;
         let objectives = match &params.objectives {
             Some(json) => brain::ObjectiveSpec::parse(json).map_err(|e| format!("{ACTION}: {e}"))?,
             None => brain::ObjectiveSpec::default(),
@@ -306,7 +387,14 @@ impl Request {
         let document = |name: &str, text: &str| serde_json::from_str::<serde_json::Value>(text).map_err(|e| format!("{ACTION}: {name} is not a JSON document: {e}"));
         let optimizer = params.optimizer.as_deref().map(|t| document("optimizer", t).and_then(|v| brain::OptimizerSpec::from_json(&v).map_err(|e| format!("{ACTION}: {e}")))).transpose()?;
         let schedule = params.schedule.as_deref().map(|t| document("schedule", t).and_then(|v| brain::Schedule::from_json(&v).map_err(|e| format!("{ACTION}: {e}")))).transpose()?;
-        Ok(Request { params, data, objectives, optimizer, schedule, spread, sharding, checkpoint_at, mixture })
+        Ok(Request { params, data, objectives, optimizer, schedule, spread, sharding, checkpoint_at, mixture, utility })
+    }
+
+    /// Every digest the request names: its corpora's and its utility probe's.
+    pub fn digests(&self) -> Vec<crate::store::Digest> {
+        let mut digests = self.data.digests();
+        digests.extend(self.utility.iter().flat_map(|u| u.sources()).filter_map(|s| if let Source::Digest(d) = s { Some(*d) } else { None }));
+        digests
     }
 
     /// The SDK run over the staged corpora, every setting applied.
@@ -505,6 +593,17 @@ pub fn run(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], progre
     inv.cancel.check()?;
     let out_dir = work.path().join("run");
     let mut run = request.pretrain(&base_dir, teacher_dir.as_deref(), &staged, &out_dir)?;
+    if let Some(probe) = &request.utility {
+        let candidates = work.path().join("utility-candidates.jsonl");
+        let target = work.path().join("utility-target.jsonl");
+        job::bring(&probe.candidates, &inv.blobs, env.store.as_ref(), work.staging(), &candidates)?;
+        job::bring(&probe.target, &inv.blobs, env.store.as_ref(), work.staging(), &target)?;
+        let documents = count_documents(&candidates)?;
+        if documents == 0 || documents > MAX_UTILITY_DOCUMENTS {
+            return Err(format!("{ACTION}: the utility candidates hold {documents} documents; a probe measures 1 to {MAX_UTILITY_DOCUMENTS}"));
+        }
+        run = run.utility_probe(candidates, target, probe.every, probe.sketch_dim);
+    }
     if let Some(r) = &resumable {
         run = run.seed(r.seed()).resume_state(r.state_path()).checkpoint_every(p.checkpoint_every.unwrap_or(crate::runs::DEFAULT_CHECKPOINT_EVERY)).milestones_dir(r.milestones_dir());
     }
@@ -553,6 +652,15 @@ pub fn run(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], progre
     let checkpoint = outcome.checkpoint.clone().ok_or("pretrain: the run completed with no checkpoint")?;
     let mut report = outcome.report();
     report["resolved"] = served_resolved(p, report["resolved"].take());
+    report["utility"] = serde_json::Value::Array(outcome.utility.iter().map(|(step, measured)| {
+        let mut entry = crate::utility::report(measured);
+        if let Some(fields) = entry.as_object_mut() {
+            fields.remove("status");
+            fields.remove("objective");
+            fields.insert("step".into(), json!(step));
+        }
+        entry
+    }).collect());
     let resumed = resumable.as_ref().is_some_and(|r| r.resumed);
     report["checkpoints"] = serde_json::Value::Array(outcome.checkpoints.iter().map(|kept| publish_milestone(env, kept, p.install_as.as_deref(), resumed)).collect::<Result<_, _>>()?);
     let mut result = checkpoint_outcome_of(env, &checkpoint, p.install_as.as_deref(), report, resumable.map(|r| (r, outcome.resumed_at)))?;

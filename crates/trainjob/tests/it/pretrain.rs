@@ -293,3 +293,50 @@ fn a_tokenized_corpus_trains_by_its_manifest_under_a_domain_mixture() {
     assert!(work_is_clean(&rig.work_root));
     assert_reservation_returned(&rig);
 }
+
+/// `utility`: a probe measured as the run trains, every `every` steps (before the first and on the final weights),
+/// each candidate's loss and gradient utility against the target listed with its step; it trains the same weights as
+/// a run without it, and a probe the run cannot take is refused at the door.
+#[test]
+fn a_utility_probe_measures_the_candidates_as_the_run_trains() {
+    use trainjob::pretrain::{spec, ACTION};
+    let rig = rig_qwen3("pretrain-utility", 16 << 30);
+    let train = data_digest(&rig, &corpus(120)).hex();
+    let target = data_digest(&rig, &corpus(12)).hex();
+    let base = json!({"base": crate::support::BASE, "data": json!({"train": {"digest": train}}).to_string(), "steps": 4, "batch": 2, "block": 16, "lr": 5e-3, "seed": 3});
+    let with = |patch: Value| {
+        let mut p = base.clone();
+        p.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+        p
+    };
+    let probe = json!({"candidates": {"blob": "utility_candidates"}, "target": {"digest": target}, "every": 2, "sketch_dim": 64}).to_string();
+    let candidates = corpus(5);
+    let out = run_action(&rig, ACTION, &spec(), with(json!({"utility": probe})), &[("utility_candidates", candidates.clone())], &Frames::default()).expect("the probed run").outputs;
+    let measured = out["utility"].as_array().unwrap();
+    assert_eq!(measured.iter().map(|m| m["step"].as_u64().unwrap()).collect::<Vec<_>>(), [0, 2, 4], "{out}");
+    for m in measured {
+        assert_eq!((m["documents"].as_array().unwrap().len(), m["sketch_dim"].as_u64()), (5, Some(64)), "{m}");
+        assert!(m["documents"].as_array().unwrap().iter().all(|d| d["utility"].as_f64().unwrap().is_finite() && d["nll"].as_f64().unwrap() > 0.0));
+    }
+    let plain = run_action(&rig, ACTION, &spec(), base.clone(), &[], &Frames::default()).expect("the plain run").outputs;
+    assert_eq!(plain["weights_sha256"], out["weights_sha256"], "the probe changes nothing the run trains");
+
+    let refuse = |doc: Value, blobs: &[(&str, Vec<u8>)]| run_action(&rig, ACTION, &spec(), with(json!({"utility": doc.to_string()})), blobs, &Frames::default()).unwrap_err();
+    let many = (0..257).map(|i| json!({"text": format!("t{i}")}).to_string()).collect::<Vec<_>>().join("\n").into_bytes();
+    for (doc, blobs, needle) in [
+        (json!({"candidates": {"digest": target}, "target": {"digest": target}, "every": 0}), vec![], "utility.every"),
+        (json!({"candidates": {"digest": target}, "target": {"digest": target}, "every": 1, "sketch_dim": 0}), vec![], "sketch_dim"),
+        (json!({"candidates": {"blob": "dataset"}, "target": {"digest": target}, "every": 2}), vec![("dataset", candidates.clone())], "utility_candidates"),
+        (json!({"candidates": {"blob": "utility_candidates"}, "target": {"digest": target}, "every": 2}), vec![], "not attached"),
+        (json!({"candidates": {"path": "/etc/passwd"}, "target": {"digest": target}, "every": 2}), vec![], "unknown field"),
+        (json!({"candidates": {"digest": target}, "target": {"digest": target}, "every": 2, "rows": 4}), vec![], "unknown field"),
+        (json!({"candidates": {"blob": "utility_candidates"}, "target": {"digest": target}, "every": 2}), vec![("utility_candidates", many)], "257 documents"),
+    ] {
+        let e = refuse(doc.clone(), &blobs);
+        assert!(e.contains(needle), "{doc}: {e}");
+    }
+    let too_often = with(json!({"steps": 20, "utility": json!({"candidates": {"digest": target}, "target": {"digest": target}, "every": 2}).to_string()}));
+    assert!(run_action(&rig, ACTION, &spec(), too_often, &[], &Frames::default()).unwrap_err().contains("at most 8 measurements"));
+    assert!(work_is_clean(&rig.work_root));
+    assert_reservation_returned(&rig);
+}

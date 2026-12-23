@@ -803,6 +803,8 @@ train_body() { # train_body <extra params json fragment, with a leading comma or
   [ "$STATUS" -eq 400 ]; grep -q "unknown param" "$RESP"
   post_json openai /v1/jobs "$(printf '{"model":"brain/train","action":"pretrain","params":{"base":"x/y","data":"{\\"train\\":{\\"digest\\":\\"%s\\"}}","checkpoint_at":"{\\"steps\\":[1],\\"path\\":\\"/tmp\\"}"}}' "$TRAIN_DIGEST")"
   [ "$STATUS" -eq 400 ]; grep -q "unknown field" "$RESP"
+  post_json openai /v1/jobs "$(printf '{"model":"brain/train","action":"pretrain","params":{"base":"x/y","data":"{\\"train\\":{\\"digest\\":\\"%s\\"}}","utility":"{\\"candidates\\":{\\"path\\":\\"/etc/passwd\\"},\\"target\\":{\\"digest\\":\\"%s\\"},\\"every\\":1}"}}' "$TRAIN_DIGEST" "$TRAIN_DIGEST")"
+  [ "$STATUS" -eq 400 ]; grep -q "unknown field" "$RESP"
   # An export names its checkpoint by a model id or a manifest digest, never a path, and writes nowhere it is told.
   post_json openai /v1/jobs '{"model":"brain/train","action":"export","params":{"checkpoint_digest":"../../etc/passwd"}}'
   [ "$STATUS" -eq 400 ]; grep -q "64 lowercase hexadecimal" "$RESP"
