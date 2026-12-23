@@ -103,9 +103,16 @@ full-parameter trainer through `ChatEntry::utility`). Tests: `qwen3/tests/it/doc
 equal masked full forwards and sum to their row; estimates within `6 sqrt(2/k) |g_d| |g_T|` of the exact inner
 products of exact per-example gradients read from the model, k = 4096; refresh and refusal), `model::utility` unit
 tests (segment sums, sketch unbiased over 2000 seeds with a stated bound, order-free), `sdk/tests/it/
-from_scratch.rs::every_document_gets_a_loss_and_a_gradient_utility_against_the_target`. Open: a served action
-(admission, footprint and API-security tests not written); utility measured inside a running pretrain (the tracker
-supports refresh, nothing drives it from the fit loop); the per-document backward costs one backward per document.
+from_scratch.rs::every_document_gets_a_loss_and_a_gradient_utility_against_the_target`. Served as the
+`document_utility` action of the training model (candidates as `train`, target as `held_out`, 1 to 256 candidates so
+the report fits a datagram; admission reserves the full-parameter footprint of one batch; door refusals in
+`trainjob/tests/it/utility.rs` and `tests/e2e/api_conformance.bats`; a measurement through the executor in the same
+file). Driven from a running pretrain by `FitOpts::utility` (`model::utility::UtilityProbe`, measured at the step
+boundary before the step's gradients are set up, results in `FitReport::utility`), exposed as
+`Pretrain::utility_probe` with results and cost in `PretrainOutcome::utility`; a probed run trains the same weights as
+an unprobed one (`sdk/tests/it/from_scratch.rs::a_pretraining_run_measures_document_utility_periodically_without_
+changing_what_it_trains`). Open: the probe on the served `pretrain` action (its `data` document has no slot for the
+candidate and target corpora yet); the per-document cost is one backward per document.
 
 Built (WP-05, `pt/optim`):
 - PT-B09 reference matrix ops in `model::hostmath::matrix`, generic over f32/f64: products, quintic

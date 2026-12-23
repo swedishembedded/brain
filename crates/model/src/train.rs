@@ -148,6 +148,12 @@ pub struct FitOpts {
     /// The checkpoint a `distill` or `hidden_align` term reads its teacher from (of the model's family); `None`
     /// without such a term. Part of a run's identity through the caller's digest of it.
     pub teacher: Option<std::path::PathBuf>,
+    /// Measure each candidate document's loss and gradient utility against a target ([`crate::utility`]) every
+    /// [`crate::utility::UtilityProbe::every`] steps of the run, the first before the first step and the last on the
+    /// final weights when the cadence lands on the end; the measurements are in [`FitReport::utility`]. `None` (the
+    /// default) measures nothing. Not part of a run's arithmetic: a measurement leaves the weights, the optimizer and
+    /// the batch stream as they were.
+    pub utility: Option<std::sync::Arc<crate::utility::UtilityProbe>>,
     /// The weight `beta` of the KL-to-champion term on the dataset's rehearsal tokens (`<split>.champion.bin`,
     /// [`crate::kl`]); [`crate::kl::DEFAULT_CHAMPION_BETA`] by default. A value that is not a finite number of at least
     /// 0 is refused when the dataset is loaded. Part of a run's arithmetic when the dataset rehearses; inert otherwise.
@@ -291,6 +297,7 @@ impl Default for FitOpts {
             exit_entropy: 0.0,
             objectives: crate::objectives::ObjectiveSpec::default(),
             teacher: None,
+            utility: None,
             champion_beta: crate::kl::DEFAULT_CHAMPION_BETA,
             optimizer: None,
             schedule: None,
@@ -2118,6 +2125,9 @@ pub struct FitReport {
     /// What the run did in total: steps attempted, applied and skipped for non-finite values, tokens forwarded and
     /// supervised, seconds in the loop ([`crate::runctl::RunLedger`]).
     pub ledger: crate::runctl::RunLedger,
+    /// The utility measurements of this call ([`FitOpts::utility`]): the steps completed when each was taken, and what
+    /// it found and cost.
+    pub utility: Vec<(u32, crate::utility::UtilityReport)>,
     /// Each linear's emulated low-precision GEMM numerics the run trained with ([`crate::Model::emulated_gemm_report`],
     /// every line says "emulated"); `None` when every GEMM ran in f32.
     pub emulated_gemm: Option<String>,
@@ -2945,6 +2955,14 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
     let clock_origin = clock.now_secs();
     // A checkpoint a control update asked for, written after the step it took effect before.
     let mut checkpoint_asked = false;
+    if let Some(probe) = &opts.utility {
+        crate::utility::UtilityTracker::new(probe.opts).map_err(std::io::Error::other)?;
+        if probe.every == 0 || probe.batches.is_empty() || probe.target.is_empty() {
+            return Err(std::io::Error::other("utility: every must be at least 1 and the candidate and target batches non-empty"));
+        }
+    }
+    let mut utility_tracker: Option<crate::utility::UtilityTracker> = None;
+    let mut measured: Vec<(u32, crate::utility::UtilityReport)> = Vec::new();
     for step in first_step..steps_end {
         // What the caller sent since the last boundary applies from this step on (rank 0's view, in a group).
         if let Some(handle) = &opts.control {
@@ -2984,6 +3002,13 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         let step_clock = std::time::Instant::now();
         if let Some(parts) = model.optimizer_parts() {
             parts.gpu.reset_memory_peak();
+        }
+        if let Some(probe) = opts.utility.as_ref().filter(|p| step.is_multiple_of(p.every.max(1))) {
+            // At the step boundary, before the step's update index and gradients are set up: the measurement's own
+            // forwards and backwards leave nothing the step reads (its gradients are zeroed below).
+            let tracker = utility_tracker.get_or_insert_with(|| crate::utility::UtilityTracker::new(probe.opts).expect("checked when the run began"));
+            let report = tracker.measure_all(&model, applied + 1, &probe.batches, &probe.target).map_err(|e| std::io::Error::other(format!("utility measurement at step {step}: {e}")))?;
+            measured.push((step, report));
         }
         model.begin_update(applied + 1);
         model.zero_grads();
@@ -3404,7 +3429,13 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
     let kept_best = kept_best.then(|| selection.best_step.map(|step| KeptBest { step, eval_loss: selection.watch.best() })).flatten();
     // A run that took no step (resumed at its end) has no first step to take the estimate from: one probe.
     let initial = initial.unwrap_or_else(|| obj.loss_probe(&model, &mut rng.clone()));
-    let report = FitReport { emulated_gemm: model.emulated_gemm_report(), initial_loss: initial, final_loss: last_train, steps_completed: completed, resumed_at, interrupted, evaluations: selection.evaluations, kept_best, stopped_early, applied_steps: applied, exposure: obj.exposure_ledger(), ledger };
+    // The run's last weights are measured too when the cadence lands on its end.
+    if let Some(probe) = opts.utility.as_ref().filter(|p| !interrupted && completed.is_multiple_of(p.every.max(1)) && measured.last().map(|m| m.0) != Some(completed)) {
+        let tracker = utility_tracker.get_or_insert_with(|| crate::utility::UtilityTracker::new(probe.opts).expect("checked when the run began"));
+        let report = tracker.measure_all(&model, applied + 1, &probe.batches, &probe.target).map_err(|e| std::io::Error::other(format!("utility measurement at step {completed}: {e}")))?;
+        measured.push((completed, report));
+    }
+    let report = FitReport { utility: measured, emulated_gemm: model.emulated_gemm_report(), initial_loss: initial, final_loss: last_train, steps_completed: completed, resumed_at, interrupted, evaluations: selection.evaluations, kept_best, stopped_early, applied_steps: applied, exposure: obj.exposure_ledger(), ledger };
     Ok((report, model))
 }
 

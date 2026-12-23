@@ -70,6 +70,7 @@ pub mod surgery;
 pub mod store;
 pub mod stream;
 pub mod timeline;
+pub mod utility;
 pub mod install;
 pub mod served;
 pub mod vision;

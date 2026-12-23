@@ -278,6 +278,19 @@ kinds are `constant`; `linear` and `warmup_cosine` (`warmup`, `total`, `final_fa
 `lr_scale` multiplies the scheduled rate. Both documents are part of a run's resume identity, and the report carries
 them with every default written out (`optimizer`, `schedule`).
 
+**`document_utility`** measures, for every candidate document, its loss under a base and the estimated inner
+product of its gradient with the gradient of a target corpus, through a random sketch of `sketch_dim` rows (no
+model-sized gradient is kept per document; each estimate's standard deviation is at most
+`relative_error_bound * |g_d| |g_T|`, `relative_error_bound = sqrt(2 / sketch_dim)`). Nothing is trained or installed.
+`data` is `{"train": SRC, "held_out": SRC}`: the candidates (JSONL `{"text"}` documents, 1 to 256 of them) and the
+target (blobs `dataset` and `held_out`). Params `base`, `rows` (rows per measured batch, default 4, at most 64),
+`block` (default 256), `sketch_dim` (default 1024, at most 65536), `seed`, `separator`, `arch`, `allow_cpu`. Each
+document is followed by the separator and the documents are packed into rows; a document spanning rows reports the sum
+of its parts. The report: `documents` (`[{document, tokens, nll, utility}]`, `document` the 0-based line), `target_loss`,
+`target_grad_norm`, `sketch_dim`, `relative_error_bound`, `seed`, `rows`, `block` and `cost` (`forwards`, `backwards`,
+`projected` values, `seconds`). The card it reserves is the full-parameter footprint of one batch, since each document
+takes a backward. An architecture without per-token log-probabilities (ouro today) is refused by name.
+
 ## Speech fine-tuning
 
 **`speech_sft`** fine-tunes a Qwen3-TTS checkpoint (Talker and code predictor) on recorded speech, with new languages

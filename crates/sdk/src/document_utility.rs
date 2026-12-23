@@ -14,10 +14,10 @@
 
 use std::path::{Path, PathBuf};
 
-use model::utility::{UtilityOpts, NO_DOCUMENT};
+use model::utility::UtilityOpts;
 
-pub use crate::utility_fit::{DocumentScore, DocumentUtilityReport};
-use crate::utility_fit::{PackedRow, UtilityJob};
+pub use crate::utility_fit::{DocumentScore, DocumentUtilityReport, MAX_SKETCH_DIM};
+use crate::utility_fit::{pack_documents, UtilityJob};
 
 use crate::from_scratch::read_text_corpus;
 use crate::{Device, Error, Result};
@@ -39,8 +39,6 @@ pub struct DocumentUtility {
     placed: bool,
 }
 
-/// The longest sketch a request may ask for: the projection costs `parameters x sketch_dim` per document.
-pub const MAX_SKETCH_DIM: usize = 65_536;
 
 impl DocumentUtility {
     /// Measure the documents of a corpus against `base`: a checkpoint file or directory, or a `vendor/repo` reference.
@@ -132,21 +130,13 @@ impl DocumentUtility {
             None => data::text_record::document_separator(&tok).map_err(|e| Error::InvalidRequest(format!("DocumentUtility: {e}; name a separator")))?,
         };
         let vocab = (chat.vocab)(&open).map_err(Error::Backend)?;
-        let pack = |path: &Path| -> Result<Vec<PackedRow>> {
+        let pack = |path: &Path| -> Result<Vec<model::utility::OwnedBatch>> {
             let docs = read_text_corpus(path, None)?;
-            let mut stream: Vec<(u32, usize)> = Vec::new();
-            for (d, doc) in docs.iter().enumerate() {
-                let ids = data::text_record::encode_documents(&tok, std::slice::from_ref(doc), &separator, separator_id);
-                if let Some(id) = ids.iter().find(|id| **id as usize >= vocab) {
-                    return Err(Error::Backend(format!("{}: document {d} encodes to token {id}, past the model's vocabulary of {vocab}", path.display())));
-                }
-                stream.extend(ids.into_iter().map(|id| (id, d)));
-            }
-            Ok(pack_rows(&stream, self.block as usize))
+            pack_documents(&docs, &tok, (&separator, separator_id), vocab, self.rows as usize, self.block as usize).map_err(|e| Error::Backend(format!("{}: {e}", path.display())))
         };
-        let rows = pack(corpus)?;
-        let target_rows = pack(target)?;
-        if rows.is_empty() || target_rows.is_empty() {
+        let batches = pack(corpus)?;
+        let target_batches = pack(target)?;
+        if batches.is_empty() || target_batches.is_empty() {
             return Err(Error::InvalidRequest("DocumentUtility: the corpus and the target must each encode to at least two tokens".to_string()));
         }
         if !self.placed {
@@ -154,29 +144,7 @@ impl DocumentUtility {
         }
         let seed = self.seed.unwrap_or_else(data::rng::random_seed);
         let opts = model::FitOpts { batch_size: self.rows, ..crate::finetune::fit_opts(1, self.block, 0.0, seed) };
-        let job = UtilityJob { rows: &rows, target: &target_rows, batch: self.rows as usize, block: self.block as usize, opts: UtilityOpts { sketch_dim: self.sketch_dim, seed, refresh_every: 1 } };
-        let measured = (chat.utility)(&open, &opts, job).map_err(|e| crate::error::training_error("document utility", e))?;
-        Ok(DocumentUtilityReport { relative_error_bound: (2.0 / self.sketch_dim as f64).sqrt(), sketch_dim: self.sketch_dim, seed, block: self.block, rows: self.rows, ..measured })
+        let job = UtilityJob { batches, target: target_batches, rows: self.rows, block: self.block, opts: UtilityOpts { sketch_dim: self.sketch_dim, seed, refresh_every: 1 } };
+        (chat.utility)(&open, &opts, job).map_err(|e| crate::error::training_error("document utility", e))
     }
 }
-
-/// The token stream cut into rows of `block` inputs, each label the next token, labelled with its document; the last
-/// row padded with unsupervised positions.
-fn pack_rows(stream: &[(u32, usize)], block: usize) -> Vec<PackedRow> {
-    let mut rows = Vec::new();
-    let mut at = 0;
-    while at + 1 < stream.len() {
-        let end = (at + block).min(stream.len() - 1);
-        let n = end - at;
-        let mut row = PackedRow { tokens: vec![0; block], targets: vec![model::IGNORE; block], documents: vec![NO_DOCUMENT; block] };
-        for i in 0..n {
-            row.tokens[i] = stream[at + i].0;
-            row.targets[i] = stream[at + i + 1].0;
-            row.documents[i] = stream[at + i + 1].1 as u32;
-        }
-        rows.push(row);
-        at = end;
-    }
-    rows
-}
-

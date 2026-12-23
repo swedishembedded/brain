@@ -750,3 +750,27 @@ fn a_resumed_run_with_auxiliary_heads_ends_where_the_straight_run_ends() {
     assert_eq!(resumed.terms, straight.terms, "and its heads, so the last step's terms agree");
     assert!(resumed.terms.iter().any(|t| t.name == "intermediate_head@1" && !t.active));
 }
+
+/// A pretraining run measures its candidate documents' loss and gradient utility as it trains (PT-B15): before the
+/// first step, every `every` steps and on the final weights, each measurement reporting every candidate and its cost,
+/// and the measurements change nothing the run trains (the weights equal a run without them).
+#[brain_testutil::test]
+fn a_pretraining_run_measures_document_utility_periodically_without_changing_what_it_trains() {
+    let dir = TempDir::new("pretrain-utility");
+    write_corpus(&dir.join("corpus.jsonl"), 200, 0);
+    write_corpus(&dir.join("candidates.jsonl"), 3, 0);
+    write_corpus(&dir.join("target.jsonl"), 2, 400);
+    let made = init("qwen3", &dir.join("corpus.jsonl"), &dir.join("base"), 7).unwrap();
+    let run = |out: &str| Pretrain::from_pretrained(made.checkpoint.to_str().unwrap()).corpus(dir.join("corpus.jsonl")).steps(4).batch(2).block(16).seed(3).device(crate::chat_fixture::cpu()).out_dir(dir.join(out));
+    let plain = run("plain").run().unwrap();
+    let probed = run("probed").utility_probe(dir.join("candidates.jsonl"), dir.join("target.jsonl"), 2, 64).run().unwrap();
+    assert_eq!(probed.weights_digest, plain.weights_digest, "measuring changes nothing the run trains");
+    assert_eq!(probed.utility.iter().map(|(step, _)| *step).collect::<Vec<_>>(), [0, 2, 4]);
+    for (step, m) in &probed.utility {
+        assert_eq!(m.documents.iter().map(|d| d.document).collect::<Vec<_>>(), [0, 1, 2], "step {step}");
+        assert!(m.documents.iter().all(|d| d.nll > 0.0 && d.utility.is_finite()) && m.cost.backwards >= 3 && m.cost.seconds > 0.0, "step {step}: {m:?}");
+    }
+    let (first, last) = (&probed.utility[0].1, &probed.utility[2].1);
+    assert!(first.documents.iter().zip(&last.documents).any(|(a, b)| a.nll != b.nll), "the later measurement reads the trained weights");
+    assert!(run("bad").utility_probe(dir.join("candidates.jsonl"), dir.join("target.jsonl"), 0, 64).run().is_err());
+}

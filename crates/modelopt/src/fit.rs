@@ -22,7 +22,7 @@ fn lm(owned: &[(Vec<u32>, Vec<u32>)]) -> Vec<Batch<'_>> {
 
 /// A report for a visit that trained nothing.
 fn no_steps(loss: f64) -> FitReport {
-    FitReport { emulated_gemm: None, initial_loss: loss as f32, final_loss: None, steps_completed: 0, resumed_at: None, interrupted: false, evaluations: Vec::new(), kept_best: None, stopped_early: false, applied_steps: 0, exposure: None, ledger: Default::default() }
+    FitReport { utility: Vec::new(), emulated_gemm: None, initial_loss: loss as f32, final_loss: None, steps_completed: 0, resumed_at: None, interrupted: false, evaluations: Vec::new(), kept_best: None, stopped_early: false, applied_steps: 0, exposure: None, ledger: Default::default() }
 }
 
 /// [`search_weights`] over the model a trainer builds, on the prepared

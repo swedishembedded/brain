@@ -134,8 +134,6 @@ pub struct DocumentUtility {
     pub nll: f64,
     /// `<S g_d, S g_T>`, the estimate of `<g_d, g_T>`.
     pub utility: f64,
-    /// `|S g_d|`, the estimate of the document gradient's norm.
-    pub grad_norm: f64,
 }
 
 /// What a measurement cost.
@@ -176,6 +174,31 @@ pub struct UtilityTracker {
     target: Option<Target>,
 }
 
+/// [`DocumentBatch`] owning its rows: what a measurement repeated during a run keeps ([`UtilityProbe`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnedBatch {
+    pub tokens: Vec<u32>,
+    pub targets: Vec<u32>,
+    pub documents: Vec<u32>,
+}
+
+impl OwnedBatch {
+    pub fn view(&self) -> DocumentBatch<'_> {
+        DocumentBatch { tokens: &self.tokens, targets: &self.targets, documents: &self.documents }
+    }
+}
+
+/// A utility measurement a training run takes every [`Self::every`] steps ([`crate::FitOpts::utility`]): the candidate
+/// documents' batches and the target's, at the model's batch shape.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UtilityProbe {
+    /// Steps between measurements (at least 1); the first is taken before the first step.
+    pub every: u32,
+    pub opts: UtilityOpts,
+    pub batches: Vec<OwnedBatch>,
+    pub target: Vec<OwnedBatch>,
+}
+
 /// One batch of rows: tokens, labels and the document of each position.
 pub struct DocumentBatch<'a> {
     pub tokens: &'a [u32],
@@ -202,6 +225,36 @@ impl UtilityTracker {
     /// Whether the target sketch must be (re)taken before measuring at update `update`.
     pub fn stale(&self, update: u32) -> bool {
         self.target.as_ref().is_none_or(|t| update < t.update || update - t.update >= self.opts.refresh_every)
+    }
+
+    /// [`Self::measure`] over several batches: a document spanning batches reports the sum of its parts (losses and
+    /// utilities are sums over its tokens), in order of first appearance; the costs add up.
+    pub fn measure_all<M: Model>(&mut self, model: &M, update: u32, batches: &[OwnedBatch], target: &[OwnedBatch]) -> Result<UtilityReport, String> {
+        let target: Vec<DocumentBatch<'_>> = target.iter().map(OwnedBatch::view).collect();
+        let mut total: Option<UtilityReport> = None;
+        for b in batches {
+            let r = self.measure(model, update, &b.view(), &target)?;
+            match total.as_mut() {
+                None => total = Some(r),
+                Some(t) => {
+                    t.cost.forwards += r.cost.forwards;
+                    t.cost.backwards += r.cost.backwards;
+                    t.cost.projected += r.cost.projected;
+                    t.cost.seconds += r.cost.seconds;
+                    for d in r.documents {
+                        match t.documents.iter_mut().find(|x| x.document == d.document) {
+                            Some(x) => {
+                                x.tokens += d.tokens;
+                                x.nll += d.nll;
+                                x.utility += d.utility;
+                            }
+                            None => t.documents.push(d),
+                        }
+                    }
+                }
+            }
+        }
+        total.ok_or_else(|| "utility: no batch to measure".to_string())
     }
 
     /// Each document of `batch`'s loss and utility at the model's current weights (update `update`), the target
@@ -244,7 +297,7 @@ impl UtilityTracker {
         model.set_batch(Batch::Lm { tokens: batch.tokens, targets: batch.targets });
         model.forward();
         cost.forwards += 1;
-        let logprobs = crate::training::objectives(model).batch_token_logprobs();
+        let logprobs = model.token_objectives().ok_or_else(|| crate::training::Unsupported::of::<M>(crate::training::Capability::TokenObjectives).to_string())?.batch_token_logprobs();
         let losses = document_losses(&logprobs, batch.targets, batch.documents);
         let mut documents = Vec::with_capacity(losses.len());
         for d in losses {
@@ -258,8 +311,7 @@ impl UtilityTracker {
             let s: Vec<f64> = sketch.project(&read_grads(model)).into_iter().map(|x| x * f64::from(d.tokens)).collect();
             cost.projected += params * sketch.dim as u64;
             let utility = s.iter().zip(&t.sketch).map(|(a, b)| a * b).sum();
-            let grad_norm = s.iter().map(|x| x * x).sum::<f64>().sqrt();
-            documents.push(DocumentUtility { document: d.document, tokens: d.tokens, nll: d.nll, utility, grad_norm });
+            documents.push(DocumentUtility { document: d.document, tokens: d.tokens, nll: d.nll, utility });
         }
         model.zero_grads();
         cost.seconds = clock.elapsed().as_secs_f64();

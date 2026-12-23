@@ -10,8 +10,11 @@
 //! pipeline so the architecture table ([`crate::chat_trainer`]) needs nothing of the pipeline.
 
 use model::finetune::ModelFit;
-use model::utility::{DocumentBatch, UtilityCost, UtilityOpts, UtilityTracker, NO_DOCUMENT};
+use model::utility::{OwnedBatch, UtilityCost, UtilityOpts, UtilityReport, UtilityTracker, NO_DOCUMENT};
 use model::{FitReport, Model};
+
+/// The longest sketch a request may ask for: the projection costs `parameters x sketch_dim` per document.
+pub const MAX_SKETCH_DIM: usize = 65_536;
 
 /// One document's measurement.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -43,81 +46,80 @@ pub struct DocumentUtilityReport {
     pub relative_error_bound: f64,
 }
 
-/// One row of `block + 1` tokens and the document each position's label belongs to.
-pub(crate) struct PackedRow {
-    pub tokens: Vec<u32>,
-    pub targets: Vec<u32>,
-    pub documents: Vec<u32>,
+impl DocumentUtilityReport {
+    /// The report of a measurement `r` over rows of `block` tokens in batches of `rows`, its documents in corpus order.
+    pub(crate) fn of(r: UtilityReport, seed: u64, block: u32, rows: u32) -> DocumentUtilityReport {
+        let mut documents: Vec<DocumentScore> = r.documents.into_iter().map(|d| DocumentScore { document: d.document as usize, tokens: d.tokens, nll: d.nll, utility: d.utility }).collect();
+        documents.sort_by_key(|d| d.document);
+        DocumentUtilityReport { documents, target_loss: r.target_loss, target_grad_norm: r.target_grad_norm, sketch_dim: r.sketch_dim, seed, block, rows, cost: r.cost, relative_error_bound: (2.0 / r.sketch_dim as f64).sqrt() }
+    }
+}
+
+/// The documents `docs` (already read), each encoded with `tok` and followed by the separator, packed into batches of
+/// `batch` rows of `block` inputs: each label the next token, labelled with its document's index, a document longer
+/// than a row continuing on the next, the last batch filled with unsupervised rows. A token past `vocab` is refused.
+pub(crate) fn pack_documents(docs: &[String], tok: &dyn data::tokenizer::Tokenizer, (separator, separator_id): (&str, u32), vocab: usize, batch: usize, block: usize) -> Result<Vec<OwnedBatch>, String> {
+    let mut stream: Vec<(u32, u32)> = Vec::new();
+    for (d, doc) in docs.iter().enumerate() {
+        let ids = data::text_record::encode_documents(tok, std::slice::from_ref(doc), separator, separator_id);
+        if let Some(id) = ids.iter().find(|id| **id as usize >= vocab) {
+            return Err(format!("document {d} encodes to token {id}, past the model's vocabulary of {vocab}"));
+        }
+        stream.extend(ids.into_iter().map(|id| (id, d as u32)));
+    }
+    let mut rows: Vec<(Vec<u32>, Vec<u32>, Vec<u32>)> = Vec::new();
+    let mut at = 0;
+    while at + 1 < stream.len() {
+        let end = (at + block).min(stream.len() - 1);
+        let mut row = (vec![0; block], vec![model::IGNORE; block], vec![NO_DOCUMENT; block]);
+        for i in 0..end - at {
+            row.0[i] = stream[at + i].0;
+            row.1[i] = stream[at + i + 1].0;
+            row.2[i] = stream[at + i + 1].1;
+        }
+        rows.push(row);
+        at = end;
+    }
+    Ok(rows
+        .chunks(batch)
+        .map(|chunk| {
+            let mut b = OwnedBatch { tokens: Vec::with_capacity(batch * block), targets: Vec::with_capacity(batch * block), documents: Vec::with_capacity(batch * block) };
+            for (t, y, d) in chunk {
+                b.tokens.extend(t);
+                b.targets.extend(y);
+                b.documents.extend(d);
+            }
+            let missing = (batch - chunk.len()) * block;
+            b.tokens.extend(std::iter::repeat_n(0, missing));
+            b.targets.extend(std::iter::repeat_n(model::IGNORE, missing));
+            b.documents.extend(std::iter::repeat_n(NO_DOCUMENT, missing));
+            b
+        })
+        .collect())
 }
 
 /// A measurement handed to an architecture's trainer ([`crate::chat_trainer::ChatEntry::utility`]).
-pub(crate) struct UtilityJob<'a> {
-    pub rows: &'a [PackedRow],
-    pub target: &'a [PackedRow],
-    pub batch: usize,
-    pub block: usize,
+pub(crate) struct UtilityJob {
+    pub batches: Vec<OwnedBatch>,
+    pub target: Vec<OwnedBatch>,
+    pub rows: u32,
+    pub block: u32,
     pub opts: UtilityOpts,
 }
 
-/// The measurement over whichever model the trainer builds: the target sketch once, then each batch of rows.
-pub(crate) struct UtilityFit<'a> {
-    pub job: UtilityJob<'a>,
+/// The measurement over whichever model the trainer builds, at its weights as loaded.
+pub(crate) struct UtilityFit {
+    pub job: UtilityJob,
     pub report: Option<DocumentUtilityReport>,
 }
 
-/// `batch` rows of `rows` from `at` as one flat batch, short batches filled with unsupervised rows.
-fn flatten(rows: &[PackedRow], at: usize, batch: usize, block: usize) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
-    let (mut t, mut y, mut d) = (Vec::with_capacity(batch * block), Vec::with_capacity(batch * block), Vec::with_capacity(batch * block));
-    for r in at..at + batch {
-        match rows.get(r) {
-            Some(row) => {
-                t.extend(&row.tokens);
-                y.extend(&row.targets);
-                d.extend(&row.documents);
-            }
-            None => {
-                t.extend(std::iter::repeat_n(0, block));
-                y.extend(std::iter::repeat_n(model::IGNORE, block));
-                d.extend(std::iter::repeat_n(NO_DOCUMENT, block));
-            }
-        }
-    }
-    (t, y, d)
-}
-
-impl ModelFit for UtilityFit<'_> {
+impl ModelFit for UtilityFit {
     fn fit<M: Model>(&mut self, model: M) -> std::io::Result<(FitReport, M)> {
-        let UtilityJob { rows, target, batch, block, opts } = &self.job;
-        let mut tracker = UtilityTracker::new(*opts).map_err(std::io::Error::other)?;
-        let targets: Vec<_> = (0..target.len()).step_by(*batch).map(|at| flatten(target, at, *batch, *block)).collect();
-        let target_batches: Vec<DocumentBatch<'_>> = targets.iter().map(|(t, y, d)| DocumentBatch { tokens: t, targets: y, documents: d }).collect();
-        let mut documents: Vec<DocumentScore> = Vec::new();
-        let mut cost = UtilityCost::default();
-        let (mut target_loss, mut target_grad_norm) = (0.0, 0.0);
-        for (k, at) in (0..rows.len()).step_by(*batch).enumerate() {
-            let (t, y, d) = flatten(rows, at, *batch, *block);
-            // One update: the target sketch is taken at the first batch and kept, the weights never moving.
-            let report = tracker.measure(&model, 1, &DocumentBatch { tokens: &t, targets: &y, documents: &d }, if k == 0 { &target_batches } else { &[] }).map_err(std::io::Error::other)?;
-            (target_loss, target_grad_norm) = (report.target_loss, report.target_grad_norm);
-            cost.forwards += report.cost.forwards;
-            cost.backwards += report.cost.backwards;
-            cost.projected += report.cost.projected;
-            cost.seconds += report.cost.seconds;
-            for m in report.documents {
-                let id = m.document as usize;
-                match documents.iter_mut().find(|s| s.document == id) {
-                    Some(s) => {
-                        s.tokens += m.tokens;
-                        s.nll += m.nll;
-                        s.utility += m.utility;
-                    }
-                    None => documents.push(DocumentScore { document: id, tokens: m.tokens, nll: m.nll, utility: m.utility }),
-                }
-            }
-        }
-        documents.sort_by_key(|s| s.document);
-        self.report = Some(DocumentUtilityReport { documents, target_loss, target_grad_norm, sketch_dim: opts.sketch_dim, seed: opts.seed, block: *block as u32, rows: *batch as u32, cost, relative_error_bound: 0.0 });
-        let report = FitReport { emulated_gemm: None, initial_loss: 0.0, final_loss: None, steps_completed: 0, resumed_at: None, interrupted: false, evaluations: Vec::new(), kept_best: None, stopped_early: false, applied_steps: 0, exposure: None, ledger: Default::default() };
+        let job = &self.job;
+        let mut tracker = UtilityTracker::new(job.opts).map_err(std::io::Error::other)?;
+        let measured = tracker.measure_all(&model, 1, &job.batches, &job.target).map_err(std::io::Error::other)?;
+        self.report = Some(DocumentUtilityReport::of(measured, job.opts.seed, job.block, job.rows));
+        let report = FitReport { utility: Vec::new(), emulated_gemm: None, initial_loss: 0.0, final_loss: None, steps_completed: 0, resumed_at: None, interrupted: false, evaluations: Vec::new(), kept_best: None, stopped_early: false, applied_steps: 0, exposure: None, ledger: Default::default() };
         Ok((report, model))
     }
 }

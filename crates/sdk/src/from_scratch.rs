@@ -513,6 +513,7 @@ pub struct Pretrain {
     exit_entropy: Option<f32>,
     objectives: crate::ObjectiveSpec,
     teacher: Option<String>,
+    utility: Option<UtilityProbeRequest>,
     seed: Option<u64>,
     out_dir: Option<PathBuf>,
     device: Device,
@@ -528,6 +529,15 @@ pub struct Pretrain {
     budget: model::Budget,
     clock: Option<std::sync::Arc<dyn model::RunClock>>,
     control: Option<model::RunControl>,
+}
+
+/// The documents a pretraining run measures as it trains ([`Pretrain::utility_probe`]).
+#[derive(Clone, Debug)]
+struct UtilityProbeRequest {
+    candidates: PathBuf,
+    target: PathBuf,
+    every: u32,
+    sketch_dim: usize,
 }
 
 /// What one pretraining run did.
@@ -590,6 +600,9 @@ pub struct PretrainOutcome {
     pub hardware: serde_json::Value,    /// Each linear's emulated low-precision GEMM numerics, every line saying "emulated"; `None` when every GEMM ran in
     /// f32 (the run's `train_precision` names none).
     pub emulated_gemm: Option<String>,
+    /// The utility measurements this call took ([`Pretrain::utility_probe`]): the steps completed at each, and each
+    /// candidate document's loss and gradient utility against the target, with what the measurement cost.
+    pub utility: Vec<(u32, crate::utility_fit::DocumentUtilityReport)>,
 }
 
 impl PretrainOutcome {
@@ -707,6 +720,7 @@ impl Pretrain {
             exit_entropy: None,
             objectives: crate::ObjectiveSpec::default(),
             teacher: None,
+            utility: None,
             seed: None,
             out_dir: None,
             device: Device::default(),
@@ -883,6 +897,15 @@ impl Pretrain {
     /// loss, weight and contribution on every step ([`crate::FineTuneProgress::terms`]). Default: none.
     pub fn objectives(mut self, spec: crate::ObjectiveSpec) -> Self {
         self.objectives = spec;
+        self
+    }
+    /// Measure each document of the JSONL `candidates` corpus (its loss, and its gradient's inner product with the
+    /// gradient of the JSONL `target` corpus through a `sketch_dim`-row sketch, as [`crate::DocumentUtility`]) every
+    /// `every` steps as the run trains, the first before the first step and the last on the final weights when the
+    /// cadence lands on the end: what an orchestrator reads to decide what the run should see next. The measurement
+    /// changes nothing the run trains with; its results and cost are in [`PretrainOutcome::utility`].
+    pub fn utility_probe(mut self, candidates: impl Into<PathBuf>, target: impl Into<PathBuf>, every: u32, sketch_dim: usize) -> Self {
+        self.utility = Some(UtilityProbeRequest { candidates: candidates.into(), target: target.into(), every, sketch_dim });
         self
     }
     /// The teacher a `distill` or `hidden_align` term reads: a checkpoint of the base's architecture (a file,
@@ -1131,6 +1154,27 @@ impl Pretrain {
         }
         std::fs::write(prepared.join("meta.json"), data::binio::Meta::vocab_only(vocab)).map_err(io)?;
 
+        // The documents measured as the run trains, packed at the run's batch shape ([`Self::utility_probe`]).
+        let mut opts = opts;
+        opts.utility = match &self.utility {
+            Some(u) => {
+                if u.every == 0 || u.sketch_dim == 0 || u.sketch_dim > crate::utility_fit::MAX_SKETCH_DIM {
+                    return Err(Error::InvalidRequest(format!("Pretrain: the utility probe needs every at least 1 and sketch_dim 1 to {}", crate::utility_fit::MAX_SKETCH_DIM)));
+                }
+                let pack = |path: &Path| -> Result<Vec<model::utility::OwnedBatch>> {
+                    let docs = read_text_corpus(path, None)?;
+                    crate::utility_fit::pack_documents(&docs, &tok, (&separator, separator_id), vocab, self.batch as usize, self.block as usize).map_err(|e| Error::Backend(format!("{}: {e}", path.display())))
+                };
+                let (batches, target) = (pack(&u.candidates)?, pack(&u.target)?);
+                if batches.is_empty() || target.is_empty() {
+                    return Err(Error::InvalidRequest("Pretrain: the utility candidates and target must each encode to at least two tokens".to_string()));
+                }
+                // The target sketch is refreshed at every measurement: the weights have moved since the last.
+                let opts = model::utility::UtilityOpts { sketch_dim: u.sketch_dim, seed, refresh_every: 1 };
+                Some(std::sync::Arc::new(model::utility::UtilityProbe { every: u.every, opts, batches, target }))
+            }
+            None => None,
+        };
         let base_digest = base_digest(&open)?;
         let mut identity = serde_json::json!({
             "objective": "pretrain",
@@ -1202,6 +1246,7 @@ impl Pretrain {
             operations,
             hardware,
             emulated_gemm: trained.report.emulated_gemm.clone(),
+            utility: trained.report.utility.iter().map(|(step, r)| (*step, crate::utility_fit::DocumentUtilityReport::of(r.clone(), seed, self.block, self.batch))).collect(),
         })
     }
 }

@@ -155,7 +155,7 @@ pub(crate) struct PruneJob<'a> {
 
 type TeacherFn = fn(&Path, &Path, &FitOpts, usize) -> std::io::Result<Vec<DistillExample>>;
 /// Each document's loss and gradient utility against a target ([`crate::DocumentUtility`]) on the full-parameter build.
-type UtilityFn = for<'j> fn(&Path, &FitOpts, crate::utility_fit::UtilityJob<'j>) -> std::io::Result<crate::utility_fit::DocumentUtilityReport>;
+type UtilityFn = fn(&Path, &FitOpts, crate::utility_fit::UtilityJob) -> std::io::Result<crate::utility_fit::DocumentUtilityReport>;
 /// The top-K distributions the base with an adapter applied (its file, rank and alpha) gives a prepared dataset's
 /// train split, over a frozen base at a tier policy.
 type AdapterTeacherFn = fn(&Path, &Path, &FitOpts, usize, (&Path, u32, f32), &TierPolicy) -> std::io::Result<Vec<DistillExample>>;
@@ -429,7 +429,7 @@ fn teacher<T: ChatTrainer>(base: &Path, dir: &Path, opts: &FitOpts, k: usize) ->
 
 /// The measurement runs on the full-parameter build, which every family offers; no step is taken, so its optimizer
 /// state stays on the host.
-fn utility<T: ChatTrainer>(base: &Path, opts: &FitOpts, job: crate::utility_fit::UtilityJob<'_>) -> std::io::Result<crate::utility_fit::DocumentUtilityReport> {
+fn utility<T: ChatTrainer>(base: &Path, opts: &FitOpts, job: crate::utility_fit::UtilityJob) -> std::io::Result<crate::utility_fit::DocumentUtilityReport> {
     let mut fit = crate::utility_fit::UtilityFit { job, report: None };
     T::train_full(base, opts, OptimizerState::HostOffload, &mut fit)?;
     fit.report.ok_or_else(|| std::io::Error::other("the measurement did not run"))

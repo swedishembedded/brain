@@ -537,7 +537,10 @@ estimated inner product of its gradient with the gradient of a target corpus, th
 `sketch_dim` rows (no model-sized gradient is kept per document; each estimate's standard deviation is at most
 `relative_error_bound * |g_d| |g_T|`, `sqrt(2 / sketch_dim)`). The report carries the per-document `DocumentScore`s,
 the target loss and the measurement's cost (forwards, backwards, projected values, seconds). Any architecture with a
-full-parameter trainer runs it; no weight changes.
+full-parameter trainer and per-token log-probabilities runs it; no weight changes. The served `document_utility` action
+calls it. `Pretrain::utility_probe(candidates, target, every, sketch_dim)` takes the same measurement while the run
+trains: before the first step, every `every` steps and on the final weights when the cadence lands on the end, each in
+`PretrainOutcome::utility` as `(steps completed, DocumentUtilityReport)`; it changes nothing the run trains.
 
 A run under emulated low-precision GEMMs (`train_precision` `gemm=`, qwen3) reports each linear's numerics in
 `ChatFullFineTuneOutcome::emulated_gemm` (and the report's `emulated_gemm` lines), every low-precision line saying
