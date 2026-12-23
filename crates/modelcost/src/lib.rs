@@ -191,6 +191,7 @@ pub fn train_pricer(id: &str) -> Option<TrainPriceFn> {
     match id {
         "qwen3" => Some(pricers::train_qwen3),
         "ouro" => Some(pricers::train_ouro),
+        "huginn" => Some(pricers::train_huginn),
         "qwen35" => Some(pricers::train_qwen35),
         "qwen35moe" => Some(pricers::train_qwen35moe),
         _ => None,

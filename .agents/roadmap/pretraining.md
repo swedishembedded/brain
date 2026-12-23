@@ -408,8 +408,13 @@ Done (WP-01, WP-10, run control):
   stated_tolerance_of_six_n_active_d` (width 256, rows of 64: within 0.8-1.25 x 6 N_active D, the input embedding
   excluded, a mixture's idle experts excluded, ouro's blocks and head once per loop and its rule 8 N D because its
   backward replays every block's forward), `sdk it from_scratch::a_pretraining_report_prices_every_operation_*` (all
-  four from-scratch families priced, per-step figures summing to the run's; ricursive unknown, null per step). Open:
-  huginn's pricer; a `measured` figure needs device counters (GPU).
+  four from-scratch families priced, per-step figures summing to the run's; ricursive unknown, null per step). huginn
+  (2026-12-23, `pt/switches`): `pricers::train_huginn` prices the prelude, core and coda groups each from probes of 1-3
+  of its blocks beside one of each other group (the core at `mean_recurrence` steps), exact against a whole dry pass of a
+  2/3/2 stack and within 0.8-1.25 x 6 N_active D (core and adapter counted per recurrence, the tied head once) in
+  `pricers::tests`, and priced by the SDK test with the other four; qwen3 with HiRes streams is priced from whole stacks
+  of 1-3 layers (a pipeline stage cannot carry them), exact against a whole pass. Open: a `measured` figure needs device
+  counters (GPU).
 - PT-B16 (2026-12-23): `model::runctl::RunControl` on `FitOpts::control` (a shared handle; `send` numbers and
   merges `ControlUpdate`s: `lr_scale`, `checkpoint_now`, `stop_after`, `domain_weights`) is applied at the next step
   boundary, rank 0's view broadcast to a group; `RunLedger::control` (`AppliedControl`: settings in force and every

@@ -227,6 +227,41 @@ pub(crate) fn train_ouro(config: &Value, block: u32) -> Result<crate::TrainCost,
     Ok(crate::TrainCost { forward: whole(|p| &p.0)?, backward: whole(|p| &p.1)? })
 }
 
+/// [`crate::TrainCost`] of huginn over one row of `block` tokens: the full-parameter training build (the prelude once,
+/// the recurrent core `mean_recurrence` times with its input adapter, the coda and the head once) on the host CPU
+/// backend. Each of the three groups is a stack of interchangeable blocks, so each is priced from probes of 1-3 of its
+/// blocks with one block in each of the other two, checked affine, and the whole is the one-block-each build plus each
+/// group's further blocks.
+pub(crate) fn train_huginn(config: &Value, block: u32) -> Result<crate::TrainCost, String> {
+    let mut cfg = huginn::HuginnConfig::from_json(config)?;
+    cfg.block_size = block;
+    let one_each = huginn::HuginnConfig { n_prelude: 1, n_recurrent: 1, n_coda: 1, ..cfg.clone() };
+    let pass = |probe: huginn::HuginnConfig| {
+        let init = huginn::init::init_weights(&probe, 0);
+        let m = gpu_core::with_backend(gpu_core::Backend::Cpu, || huginn::model::Huginn::new_train(probe.clone(), 1, block, &init));
+        train_pass(&m, block, probe.vocab)
+    };
+    // The probes of one group: `n` of its blocks, one of each other group's.
+    let group = |with: fn(huginn::HuginnConfig, u32) -> huginn::HuginnConfig| -> Vec<(CostReport, CostReport)> { (1..4).map(|n| pass(with(one_each.clone(), n))).collect() };
+    let prelude = group(|c, n| huginn::HuginnConfig { n_prelude: n, ..c });
+    let core = group(|c, n| huginn::HuginnConfig { n_recurrent: n, ..c });
+    let coda = group(|c, n| huginn::HuginnConfig { n_coda: n, ..c });
+    let side = |pick: fn(&(CostReport, CostReport)) -> &CostReport| -> Result<CostSummary, String> {
+        let per = |probes: &[(CostReport, CostReport)]| per_unit_cost(|n| pick(&probes[n]).clone());
+        let (per_prelude, per_core, per_coda) = (per(&prelude)?, per(&core)?, per(&coda)?);
+        // The one-block-each build less one block of each group is the build of no blocks.
+        let mut blocks = per_prelude.clone();
+        blocks.merge(&per_core);
+        blocks.merge(&per_coda);
+        let mut total = pick(&core[0]).checked_sub(&blocks).ok_or("the probe stack does not contain its own blocks")?;
+        total.merge(&per_prelude.scaled(u64::from(cfg.n_prelude)));
+        total.merge(&per_core.scaled(u64::from(cfg.n_recurrent)));
+        total.merge(&per_coda.scaled(u64::from(cfg.n_coda)));
+        Ok(CostSummary::from(&total))
+    };
+    Ok(crate::TrainCost { forward: side(|p| &p.0)?, backward: side(|p| &p.1)? })
+}
+
 /// [`crate::TrainCost`] of qwen35 over one row of `block` tokens. The stack mixes full-attention and Gated DeltaNet
 /// layers (every `full_attention_interval`-th is full), so each kind is priced from probes of 1-3 layers of that kind
 /// alone (an interval of 1 makes every layer full, a larger interval than the probe every layer linear) and the stack
@@ -638,14 +673,19 @@ mod tests {
         let cfg = qwen3::QwenConfig { n_layers: 4, hires: Some(24), tie_embeddings: false, block_size: block, max_position_embeddings: block, ..qwen3::QwenConfig::tiny() };
         let m = gpu_core::with_backend(gpu_core::Backend::Cpu, || qwen3::Qwen::new(cfg.clone(), 1, block, &qwen3::init_weights(&cfg, 0)));
         assert_eq!(priced(train_qwen3(&cfg.to_json(), block).unwrap()), (m.cost_fwd().total.flops, m.cost_bwd().total.flops), "qwen3 with HiRes streams");
+
+        let cfg = huginn::HuginnConfig { n_prelude: 2, n_recurrent: 3, n_coda: 2, ..huginn::HuginnConfig::tiny() };
+        let m = gpu_core::with_backend(gpu_core::Backend::Cpu, || huginn::model::Huginn::new_train(cfg.clone(), 1, block, &huginn::init::init_weights(&cfg, 0)));
+        assert_eq!(priced(train_huginn(&cfg.to_json(), block).unwrap()), whole(&m, block, cfg.vocab), "huginn");
     }
 
     /// Priced training work against the 6 N D rule on configs whose matrices dominate (hidden width 256, rows of 64
     /// tokens): N is the parameters a token's forward multiplies (the input embedding, a lookup, excluded; a looped
     /// stack's blocks and head counted once per loop; a mixture's experts counted at the `top_k` a token visits), and the
     /// priced forward plus backward is within 0.8-1.25 x 6 N D. The rest of the work (attention scores, the recurrence,
-    /// norms and activations, the backward's input gradient of the first layer) is what moves it off 1. Ouro's backward
-    /// replays every block's forward from its saved residual (it always recomputes), so its rule is 8 N D.
+    /// norms and activations, the backward's input gradient of the first layer) is what moves it off 1. Ouro's and
+    /// huginn's backwards replay every block's forward from its saved residual (they always recompute), so their rule is
+    /// 8 N D.
     #[test]
     fn priced_training_work_is_within_a_stated_tolerance_of_six_n_active_d() {
         let block = 64u32;
@@ -655,6 +695,14 @@ mod tests {
         let ouro = ouro::OuroConfig { vocab: 512, d_model: 256, n_layers: 2, n_heads: 4, n_kv_heads: 4, head_dim: 64, d_ff: 1024, total_ut_steps: 2, ..ouro::OuroConfig::tiny() };
         let per_token: u64 = ouro.param_list().iter().filter(|(n, _)| n != "tok.weight").map(|(_, n)| *n as u64).sum();
         check("ouro", ratio(train_ouro(&ouro.to_json(), block).unwrap(), per_token * u64::from(ouro.total_ut_steps), 8));
+
+        // huginn: the prelude and coda once, the core and its input adapter `mean_recurrence` times, the tied head once
+        // (the embedding it shares is a lookup at the input); its backward recomputes every block application from its
+        // saved residual, as Ouro's does, so its rule is 8 N D.
+        let huginn = huginn::HuginnConfig { vocab: 512, d_model: 256, n_heads: 4, head_dim: 64, d_ff: 1024, n_prelude: 1, n_recurrent: 2, n_coda: 1, mean_recurrence: 2, ..huginn::HuginnConfig::tiny() };
+        let loops = |name: &str| if name.starts_with("core.") || name == "adapter.weight" { u64::from(huginn.mean_recurrence) } else { 1 };
+        let per_token: u64 = huginn.param_list().iter().filter(|(n, _)| n != "tok.weight").map(|(n, c)| loops(n) * *c as u64).sum::<u64>() + u64::from(huginn.vocab) * u64::from(huginn.d_model);
+        check("huginn", ratio(train_huginn(&huginn.to_json(), block).unwrap(), per_token, 8));
 
         let dense = qwen35::config::Qwen35Config {
             vocab: 512,

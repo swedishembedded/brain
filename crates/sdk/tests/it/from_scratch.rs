@@ -560,7 +560,7 @@ fn a_pretraining_report_prices_every_operation_and_names_the_hardware() {
         let outcome = run.corpus(dir.join("corpus.jsonl")).held_out(dir.join("held.jsonl")).eval_every(2).eval_batches(2).steps(2).batch(2).block(32).seed(3).device(crate::chat_fixture::cpu()).out_dir(dir.join(format!("run-{arch}"))).run_with(&brain::CancelToken::default(), |p| steps.push(p.flops)).unwrap();
         (outcome.report(), steps)
     };
-    for arch in ["qwen3", "ouro", "qwen35", "qwen35moe"] {
+    for arch in ["qwen3", "ouro", "qwen35", "qwen35moe", "huginn"] {
         let made = init(arch, &dir.join("corpus.jsonl"), &dir.join(format!("base-{arch}")), 7).unwrap();
         let (report, steps) = run(Pretrain::from_pretrained(made.checkpoint.to_str().unwrap()), arch);
         let flops = &report["work"]["flops"];

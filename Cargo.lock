@@ -2314,6 +2314,7 @@ dependencies = [
  "brain-gemma4",
  "brain-gpt2",
  "brain-gpu-core",
+ "brain-huginn",
  "brain-lfm2",
  "brain-minimaxh3",
  "brain-model",

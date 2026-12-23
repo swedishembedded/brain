@@ -29,6 +29,7 @@ brain-qwen4exp.workspace = true
 brain-gemma4.workspace = true
 brain-minimaxh3.workspace = true
 brain-ouro.workspace = true
+brain-huginn.workspace = true
 
 [dev-dependencies]
 brain-testutil.workspace = true
