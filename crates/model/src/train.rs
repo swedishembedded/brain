@@ -4456,6 +4456,16 @@ mod tests {
         FitOpts { steps: 4, eval_interval: 1, eval_batches: 1, patience: 2, ..Default::default() }
     }
 
+    /// `report` with its ledger's wall-clock seconds cleared and its scope set to `scope`: what two runs that trained
+    /// the same steps agree on whatever time each took and however many ranks counted. The ledger's counts (steps
+    /// attempted, applied and skipped, tokens) stay in and are compared.
+    fn deterministic(report: &FitReport, scope: crate::runctl::LedgerScope) -> FitReport {
+        let mut r = report.clone();
+        r.ledger.seconds = 0.0;
+        r.ledger.scope = scope;
+        r
+    }
+
     /// One [`EvalCurve`] run per rank over a real two-rank [`crate::HostCollective`],
     /// returning each rank's report and how many evaluations it ran itself.
     fn two_rank_run(evals: Vec<f32>) -> (Vec<FitReport>, Vec<usize>) {
@@ -4491,7 +4501,8 @@ mod tests {
     fn only_rank_zero_evaluates_and_every_rank_selects_the_same() {
         let (reports, evals_run) = two_rank_run(vec![1.0, 0.8, 0.9, 1.0]);
         assert_eq!(evals_run, vec![4, 0], "rank 0 runs every due evaluation; a replica must not repeat it");
-        assert_eq!(reports[0], reports[1], "the broadcast must leave every rank with the same selection and score");
+        assert!(reports.iter().all(|r| r.ledger.scope == crate::runctl::LedgerScope::Rank), "each rank counts its own ledger");
+        assert_eq!(deterministic(&reports[0], crate::runctl::LedgerScope::Rank), deterministic(&reports[1], crate::runctl::LedgerScope::Rank), "the broadcast must leave every rank with the same selection and score");
         assert!(reports[0].stopped_early && reports[0].steps_completed == 4, "{:?}", reports[0]);
         assert_eq!(reports[1].kept_best, Some(KeptBest { step: 2, eval_loss: 0.8 }));
     }
@@ -4503,7 +4514,7 @@ mod tests {
     fn every_rank_agrees_when_the_objective_reports_no_evaluation() {
         let (reports, evals_run) = two_rank_run(Vec::new());
         assert_eq!(evals_run, vec![4, 0], "the root still asks its objective at every due step");
-        assert_eq!(reports[0], reports[1]);
+        assert_eq!(deterministic(&reports[0], crate::runctl::LedgerScope::Rank), deterministic(&reports[1], crate::runctl::LedgerScope::Rank));
         assert!(reports[0].evaluations.is_empty(), "no evaluation was reported, so none is recorded");
         assert_eq!(reports[0].steps_completed, 4);
     }
@@ -4517,7 +4528,9 @@ mod tests {
         let (report, _) = fit_controlled(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), obj, &eval_options(), None, FitControl::default()).expect("fit");
         assert_eq!(count.load(Ordering::SeqCst), 4, "a single process keeps evaluating every due step");
         let (distributed, _) = two_rank_run(vec![1.0, 0.8, 0.9, 1.0]);
-        assert_eq!(report, distributed[0], "the single-process run must be unchanged by the distributed path");
+        assert_eq!((report.ledger.scope, distributed[0].ledger.scope), (crate::runctl::LedgerScope::Run, crate::runctl::LedgerScope::Rank), "one process counts the run, a rank its share");
+        let scope = crate::runctl::LedgerScope::Run;
+        assert_eq!(deterministic(&report, scope), deterministic(&distributed[0], scope), "the single-process run must be unchanged by the distributed path");
     }
 
     /// A requested group cannot be reduced to a single-process run: an
