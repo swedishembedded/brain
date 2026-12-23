@@ -68,6 +68,13 @@ pub(crate) fn manifest_files(store: &ArtifactStore, digest: &Digest, action: &st
     listed(&text, action)
 }
 
+/// Whether the artifact `digest` of `store` is a manifest of published files ([`MANIFEST_FORMAT`]) that [`listed`]
+/// accepts: what a `pretrain` corpus by digest is told apart by (a token corpus, published by `tokenize_corpus`, from a
+/// JSONL file).
+pub(crate) fn is_manifest(store: &ArtifactStore, digest: &Digest) -> bool {
+    store.read(digest, MAX_MANIFEST_BYTES).is_ok_and(|text| listed(&text, "").is_ok())
+}
+
 /// Copies the checkpoint whose manifest `digest` names out of `store` into the new directory `dir` of `work`, every file
 /// verified against its digest and charged to the job's budget. Returns the files.
 pub(crate) fn stage_checkpoint(store: &ArtifactStore, digest: &Digest, work: &Workdir, dir: &Path, cancel: &capability::CancelToken, action: &str) -> Result<Vec<Listed>, String> {

@@ -642,7 +642,7 @@ impl ChatFullFineTune {
         if publish.is_none() && self.publish_every > 0 {
             return Err(Error::InvalidRequest("ChatFullFineTune: publish_every hands checkpoints to a publisher; run it with run_publishing".to_string()));
         }
-        let versions = publish.filter(|_| self.publish_every > 0).map(|publish| Versions { every: self.publish_every, initial: self.publish_initial, publish });
+        let versions = publish.filter(|_| self.publish_every > 0).map(|publish| Versions { every: self.publish_every, at: Vec::new(), initial: self.publish_initial, dir: None, publish });
         let run_clock = std::time::Instant::now();
         // A named architecture, and every option it refuses, are refused before anything is read; an
         // architecture read from the checkpoint is held to the same refusals once the base is resolved.
@@ -847,7 +847,11 @@ const VERSIONS_DIR: &str = "versions";
 /// The checkpoints a [`FullRun`] hands to its publisher.
 pub(crate) struct Versions<'a, 'b> {
     pub every: u32,
+    /// Step counts after which a version is also exported (milestones), ascending.
+    pub at: Vec<u32>,
     pub initial: bool,
+    /// Where the `step-<N>` directories are written; `None`: [`VERSIONS_DIR`] under the run's directory.
+    pub dir: Option<PathBuf>,
     pub publish: &'a mut Publisher<'b>,
 }
 
@@ -877,12 +881,16 @@ impl FullRun<'_> {
         };
         // A version is the family's checkpoint export of the file the run saved: the same bytes, the same tier, the
         // same directory a finished run leaves, written under the run's own directory for the publisher to take.
-        let versions_dir = self.out_dir.join(VERSIONS_DIR);
-        let (mut handed, mut publisher) = (None, None);
-        if let Some(Versions { every, initial, publish }) = versions {
+        let mut versions_dir = self.out_dir.join(VERSIONS_DIR);
+        let (mut handed, mut publisher, mut at) = (None, None, Vec::new());
+        if let Some(Versions { every, at: milestones, initial, dir, publish }) = versions {
+            if let Some(dir) = dir {
+                versions_dir = dir;
+            }
             std::fs::create_dir_all(&versions_dir).map_err(|e| Error::Backend(format!("{}: {e}", versions_dir.display())))?;
             handed = Some((every, initial));
             publisher = Some(publish);
+            at = milestones;
         }
         let mut offer = |step: u32, saved: &Path| -> std::io::Result<()> {
             let snapshot = versions_dir.join(format!("step-{step}"));
@@ -892,7 +900,7 @@ impl FullRun<'_> {
             exported.map_err(|e| std::io::Error::other(e.to_string()))?;
             (publisher.as_mut().expect("a publication has a publisher"))(step, &snapshot)
         };
-        let publication = handed.map(|(every, initial)| model::Publication { every, initial, content: model::Published::Weights { dir: &versions_dir }, publish: &mut offer });
+        let publication = handed.map(|(every, initial)| model::Publication { every, at: &at, initial, content: model::Published::Weights { dir: &versions_dir }, publish: &mut offer });
         let control = model::FitControl {
             on_step: Some(&mut on_step),
             state: self.resume_state,
@@ -937,8 +945,7 @@ impl FullRun<'_> {
         model::finetune::stage_time("sdk: export the trained file to the checkpoint directory", export_clock);
         // A family that exports a brain checkpoint writes the store's base file, one with a Hugging Face writer
         // `model.safetensors`.
-        let brain_file = checkpoint.join(model::finetune::BRAIN_WEIGHTS_FILE);
-        let weights = if brain_file.exists() { brain_file } else { checkpoint.join(WEIGHTS_FILE) };
+        let weights = weights_file_of(&checkpoint);
         trained.weights_digest = Some(digest(&weights)?);
         trained.weights = Some(weights);
         trained.checkpoint = Some(checkpoint);
@@ -948,6 +955,17 @@ impl FullRun<'_> {
             std::fs::remove_dir_all(state.with_extension("offdevice")).ok();
         }
         Ok(trained)
+    }
+}
+
+/// The weights file of an exported checkpoint directory: a family that exports a brain checkpoint writes the store's
+/// base file, one with a Hugging Face writer `model.safetensors`.
+pub(crate) fn weights_file_of(checkpoint: &Path) -> PathBuf {
+    let brain_file = checkpoint.join(model::finetune::BRAIN_WEIGHTS_FILE);
+    if brain_file.exists() {
+        brain_file
+    } else {
+        checkpoint.join(WEIGHTS_FILE)
     }
 }
 
@@ -1415,6 +1433,16 @@ pub(crate) fn exit_entropy_for(chat: &crate::chat_trainer::ChatEntry, asked: Opt
         Some(beta) => Ok(beta),
         None => Ok(if chat.exit_gates { default } else { 0.0 }),
     }
+}
+
+/// The positions the checkpoint at `open` holds (`max_position_embeddings`), when its configuration says.
+pub(crate) fn positions_of(open: &Path) -> Option<u64> {
+    let config: serde_json::Value = if open.is_dir() {
+        serde_json::from_slice(&std::fs::read(open.join("config.json")).ok()?).ok()?
+    } else {
+        checkpoint::weightio::WeightReader::open(open.to_str()?).ok()?.config()
+    };
+    config.get("max_position_embeddings").and_then(|v| v.as_u64())
 }
 
 #[cfg(test)]

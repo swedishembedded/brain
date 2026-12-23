@@ -26,7 +26,7 @@ use crate::request::{check_attached, DataRefs};
 /// The action's name.
 pub const ACTION: &str = "pretrain";
 /// The longest separator token named, in bytes.
-pub const MAX_SEPARATOR_BYTES: usize = 128;
+pub use crate::request::MAX_SEPARATOR_BYTES;
 
 /// What `pretrain` is.
 pub fn spec() -> ActionSpec {
@@ -37,7 +37,7 @@ pub fn spec() -> ActionSpec {
         .streaming()
         .cancellable()
         .param(ParamSpec::new("base", ParamType::Str, "the base model, `<vendor>/<repo>` in the server's model store (an init_model checkpoint, or any model of an architecture with a full-parameter trainer)").required())
-        .param(ParamSpec::new("data", ParamType::Str, "JSON document naming the corpora: {\"train\": SRC, \"held_out\"?: SRC} where SRC is {\"digest\": \"<blake3 hex>\"} or {\"blob\": \"dataset\" | \"held_out\"}").required())
+        .param(ParamSpec::new("data", ParamType::Str, "JSON document naming the corpora: {\"train\": SRC, \"held_out\"?: SRC} where SRC is {\"digest\": \"<blake3 hex>\"} or {\"blob\": \"dataset\" | \"held_out\"}; a JSONL corpus has one {\"text\", \"domain\"?} record a line, and train may instead be the manifest_digest of a tokenize_corpus token corpus encoded with the base's tokenizer").required())
         .param(count("steps", "optimiser steps", 100, 1.0, capability::bounds::TRAIN_STEPS))
         .param(count("batch", "rows per micro-batch", 8, 1.0, 4096.0))
         .param(count("block", "tokens per row, at most the model's positions", 256, 2.0, capability::bounds::CONTEXT_TOKENS))
@@ -67,6 +67,9 @@ pub fn spec() -> ActionSpec {
         .param(crate::parallel::job_param("its sharding is the run's", ""))
         .param(crate::parallel::sharding_param())
         .param(ParamSpec::new("budget", ParamType::Str, "JSON document of the run's budget, {\"max_tokens\"?: N, \"max_seconds\"?: S}: the run stops, completed, after the step at which the tokens its forward passes computed (over every rank) or the seconds in its training loop reach the limit, and the report's budget.stopped states the limit, what was used and the overshoot. Counted over the whole run, a resumed run's earlier steps included"))
+        .param(ParamSpec::new("mixture", ParamType::Str, "JSON object of domain weights, {\"<domain>\": w, ...}: the training documents are drawn from the corpus's domains at these shares instead of shuffled epochs (a domain left out is not trained, every named one must be a domain of the corpus: a token corpus's declared domains, a JSONL corpus's records' `domain`s, `text` for a record without one); the report's exposure states each domain's requested and delivered share. Part of the run's identity"))
+        .param(ParamSpec::new("mixture_exhaustion", ParamType::Str, "what a mixture domain that has delivered every document once does: `repeat` (a fresh shuffled epoch of it, counted in its epochs), `renormalize` (dropped, its weight shared among the others) or `error` (the run stops naming it)").default(json!("repeat")))
+        .param(ParamSpec::new("checkpoint_at", ParamType::Str, "JSON document of the milestones whose weights the run keeps, {\"steps\"?: [N], \"tokens\"?: [N], \"score\"?: bool}: after the step reaching each (a token milestone counts the tokens forwarded over every rank) the weights are exported and published like the final checkpoint, listed in the report's checkpoints as {step, tokens, flops, digest, weights_sha256, installed_as?, scored?}; with install_as each is installed as `local/<install_as>-step-<step>`, a base a new run forks from; with score (needs held_out) each scores the held-out texts, its totals per domain in scored and the per-text values in a published file (scored.digest). At most 64 milestones, each within the run"))
         .param(ParamSpec::new("validate_only", ParamType::Bool, "check the request against the base and its architecture's trainer (train_precision, stages of the plan, lr, warmup, block against the model's positions, the separator, exit_entropy, arch, cards and sharding, the memory each card needs) and answer with what the run would train with, without training: host work that takes no card. A setting the run would refuse is refused the same way, at submission").default(json!(false)))
         .input(BlobSpec::new("dataset", Media::Bytes, "the training corpus (JSONL)"))
         .input(BlobSpec::new("held_out", Media::Bytes, "the held-out corpus (JSONL)"))
@@ -108,6 +111,9 @@ pub struct Params {
     pub job: Option<String>,
     pub sharding: Option<String>,
     pub budget: Option<String>,
+    pub checkpoint_at: Option<String>,
+    pub mixture: Option<String>,
+    pub mixture_exhaustion: String,
     pub validate_only: bool,
 }
 
@@ -133,6 +139,54 @@ fn budget_of(text: Option<&str>) -> Result<brain::Budget, String> {
     Ok(budget)
 }
 
+/// The longest `checkpoint_at` document accepted, in bytes.
+pub const MAX_CHECKPOINT_AT_DOCUMENT_BYTES: usize = 4096;
+
+/// The `checkpoint_at` document `text`, checked: bounded, no unknown field, and scored only with a held-out corpus.
+fn checkpoint_at_of(text: Option<&str>, held_out: bool) -> Result<brain::CheckpointAt, String> {
+    let Some(text) = text else { return Ok(brain::CheckpointAt::default()) };
+    if text.len() > MAX_CHECKPOINT_AT_DOCUMENT_BYTES {
+        return Err(format!("{ACTION}: checkpoint_at: the document is {} bytes; at most {MAX_CHECKPOINT_AT_DOCUMENT_BYTES} are accepted", text.len()));
+    }
+    let at: brain::CheckpointAt = serde_json::from_str(text).map_err(|e| format!("{ACTION}: checkpoint_at: {e}"))?;
+    if at.is_empty() {
+        return Err(format!("{ACTION}: checkpoint_at names no milestone"));
+    }
+    if at.score && !held_out {
+        return Err(format!("{ACTION}: checkpoint_at score scores the held-out texts under each kept checkpoint, and data names no held_out corpus"));
+    }
+    Ok(at)
+}
+
+/// A run's domain mixture: each domain's requested weight and what an exhausted domain does.
+pub type DomainWeights = (Vec<(String, f64)>, brain::Exhaustion);
+
+/// The longest `mixture` document accepted, in bytes.
+pub const MAX_MIXTURE_DOCUMENT_BYTES: usize = 64 * 1024;
+
+/// The `mixture` document `text` and its exhaustion policy, checked: a bounded JSON object of domain weights (each
+/// weight is checked by the run's settings, every domain against the corpus once it is staged).
+fn mixture_of(text: Option<&str>, exhaustion: &str) -> Result<Option<DomainWeights>, String> {
+    let exhaustion = match exhaustion {
+        "repeat" => brain::Exhaustion::Repeat,
+        "renormalize" => brain::Exhaustion::Renormalize,
+        "error" => brain::Exhaustion::Error,
+        other => return Err(format!("{ACTION}: mixture_exhaustion {other:?} is not one of repeat, renormalize, error")),
+    };
+    let Some(text) = text else { return Ok(None) };
+    if text.len() > MAX_MIXTURE_DOCUMENT_BYTES {
+        return Err(format!("{ACTION}: mixture: the document is {} bytes; at most {MAX_MIXTURE_DOCUMENT_BYTES} are accepted", text.len()));
+    }
+    let weights: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text).map_err(|e| format!("{ACTION}: mixture is not a JSON object of domain weights: {e}"))?;
+    let weights = weights.into_iter().map(|(domain, w)| w.as_f64().map(|w| (domain.clone(), w)).ok_or_else(|| format!("{ACTION}: mixture weight of {domain:?} is not a number"))).collect::<Result<Vec<_>, _>>()?;
+    Ok(Some((weights, exhaustion)))
+}
+
+/// The name the milestone checkpoint at `step` of a run installed as `install_as` is installed under.
+pub fn milestone_name(install_as: &str, step: u32) -> String {
+    format!("{install_as}-step-{step}")
+}
+
 /// A request that passed the spec and every check that needs no file and no device.
 #[derive(Debug)]
 pub struct Request {
@@ -145,6 +199,10 @@ pub struct Request {
     pub spread: crate::parallel::Spread,
     /// The sharding the request names, or its job's plan does; `None` leaves it to [`plan`].
     pub sharding: Option<brain::Sharding>,
+    /// The milestones whose weights the run keeps.
+    pub checkpoint_at: brain::CheckpointAt,
+    /// The domain mixture the run draws from.
+    pub mixture: Option<DomainWeights>,
 }
 
 impl Request {
@@ -185,6 +243,12 @@ impl Request {
         check_resume(ACTION, params.resume_key.as_deref(), params.checkpoint_every)?;
         train_precision_of(ACTION, params.train_precision.as_deref())?;
         budget_of(params.budget.as_deref())?;
+        let checkpoint_at = checkpoint_at_of(params.checkpoint_at.as_deref(), data.held_out.is_some())?;
+        if let Some(name) = params.install_as.as_deref().filter(|_| !checkpoint_at.is_empty()) {
+            // No milestone lies past the run's last step: its name is the longest a milestone's can be.
+            check_install_name(&milestone_name(name, params.steps))?;
+        }
+        let mixture = mixture_of(params.mixture.as_deref(), &params.mixture_exhaustion)?;
         let spread = crate::parallel::Spread::parse(ACTION, params.cards, params.job.as_deref(), params.seed, true)?;
         let sharding = spread.sharding(ACTION, params.sharding.as_deref())?;
         check_attached(&data, inv)?;
@@ -200,7 +264,7 @@ impl Request {
         let document = |name: &str, text: &str| serde_json::from_str::<serde_json::Value>(text).map_err(|e| format!("{ACTION}: {name} is not a JSON document: {e}"));
         let optimizer = params.optimizer.as_deref().map(|t| document("optimizer", t).and_then(|v| brain::OptimizerSpec::from_json(&v).map_err(|e| format!("{ACTION}: {e}")))).transpose()?;
         let schedule = params.schedule.as_deref().map(|t| document("schedule", t).and_then(|v| brain::Schedule::from_json(&v).map_err(|e| format!("{ACTION}: {e}")))).transpose()?;
-        Ok(Request { params, data, objectives, optimizer, schedule, spread, sharding })
+        Ok(Request { params, data, objectives, optimizer, schedule, spread, sharding, checkpoint_at, mixture })
     }
 
     /// The SDK run over the staged corpora, every setting applied.
@@ -224,7 +288,11 @@ impl Request {
             .eval_every(p.eval_every)
             .eval_batches(p.eval_batches)
             .strict_updates(p.strict_updates)
-            .objectives(self.objectives.clone());
+            .objectives(self.objectives.clone())
+            .checkpoint_at(self.checkpoint_at.clone());
+        if let Some((weights, exhaustion)) = &self.mixture {
+            run = run.mixture(weights.clone(), *exhaustion);
+        }
         if let Some(dir) = teacher_dir {
             run = run.teacher(utf8(dir)?);
         }
@@ -286,6 +354,18 @@ pub fn plan(env: &JobEnv, request: &Request, base_dir: &std::path::Path) -> Resu
     Ok((checked, sharded))
 }
 
+/// The run's resolved settings with the ones only the request knows (the base and teacher by name, the cards, the job
+/// and the mixture's exhaustion policy), so `resolved` states every param the action declares that changes what is
+/// trained.
+fn served_resolved(p: &Params, mut resolved: serde_json::Value) -> serde_json::Value {
+    resolved["base"] = json!(p.base);
+    resolved["teacher"] = json!(p.teacher);
+    resolved["cards"] = json!(p.cards);
+    resolved["job"] = json!(p.job);
+    resolved["mixture_exhaustion"] = json!(p.mixture_exhaustion);
+    resolved
+}
+
 /// What `validate_only` answers: the settings the run would train with, as the trainer resolved them, and the memory
 /// it would reserve on each card.
 fn validation_report(p: &Params, plan: &brain::PretrainPlan, sharded: &brain::ShardingPlan) -> serde_json::Value {
@@ -301,13 +381,37 @@ fn validation_report(p: &Params, plan: &brain::PretrainPlan, sharded: &brain::Sh
         "separator": plan.separator,
         "separator_id": plan.separator_id,
         "exit_entropy": plan.exit_entropy,
-        "resolved": plan.resolved,
+        "resolved": served_resolved(p, plan.resolved.clone()),
         "train_precision": p.train_precision.clone().unwrap_or_else(|| "fp32".to_string()),
         "cards": p.cards,
         "sharding": crate::parallel::sharding_name(sharded.sharding),
         "device_bytes": sharded.footprint.device_bytes,
         "footprint": sharded.footprint.reason,
     })
+}
+
+/// Publishes the milestone checkpoint `kept` like the final one (its manifest to the artifact store, and with
+/// `install_as` installed as [`milestone_name`]), with the held-out scores it took as a file of their own: its entry of
+/// the report's `checkpoints`.
+fn publish_milestone(env: &JobEnv, kept: &brain::MilestoneCheckpoint, install_as: Option<&str>, resumed: bool) -> Result<serde_json::Value, String> {
+    let mut entry = kept.report();
+    let digest = match &env.store {
+        Some(store) => crate::consolidate::publish_checkpoint(store, &kept.dir)?.0,
+        None => crate::consolidate::manifest_digest(&kept.dir)?,
+    };
+    entry["digest"] = json!(digest.hex());
+    if let Some(name) = install_as {
+        let models_dir = env.models_dir.as_deref().ok_or("pretrain: this server has no model store to install into")?;
+        let installed = crate::consolidate::install(models_dir, &milestone_name(name, kept.step), &kept.dir, resumed)?;
+        entry["served"] = json!(env.installed.serve(&installed));
+        entry["installed_as"] = json!(installed);
+    }
+    if let (Some(scores), Some(store)) = (&kept.scored, &env.store) {
+        let (_, file) = crate::score_text::report_of(scores);
+        let published = store.publish_bytes(file.to_string().as_bytes()).map_err(|e| crate::job::store_failure(&e))?;
+        entry["scored"]["digest"] = json!(published.hex());
+    }
+    Ok(entry)
 }
 
 /// Runs the `pretrain` job `inv` on `devices`, the cards claimed for it: on the one this thread is scoped to, or as one
@@ -338,13 +442,19 @@ pub fn run(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], progre
     let (_, sharded) = plan(env, &request, &base_dir)?;
     let work = Workdir::create(env)?;
     progress(Progress::event(0, p.steps, json!({"type": "stage", "stage": "staging the corpora", "phase": crate::observe::STAGING})));
-    let staged = job::stage(&request.data, &inv.blobs, env.store.as_ref(), &work)?;
+    let mut staged = job::stage(&request.data, &inv.blobs, env.store.as_ref(), &work)?;
+    // A token corpus by its manifest's digest trains as the directory it lists (its tokenizer is checked against the
+    // base's when it is opened).
+    if let Some(dir) = crate::tokenize::stage_token_corpus(&request.data.train, env.store.as_ref(), &work, &inv.cancel, ACTION)? {
+        staged.train = dir;
+    }
     inv.cancel.check()?;
     let out_dir = work.path().join("run");
     let mut run = request.pretrain(&base_dir, teacher_dir.as_deref(), &staged, &out_dir)?;
     if let Some(r) = &resumable {
-        run = run.seed(r.seed()).resume_state(r.state_path()).checkpoint_every(p.checkpoint_every.unwrap_or(crate::runs::DEFAULT_CHECKPOINT_EVERY));
+        run = run.seed(r.seed()).resume_state(r.state_path()).checkpoint_every(p.checkpoint_every.unwrap_or(crate::runs::DEFAULT_CHECKPOINT_EVERY)).milestones_dir(r.milestones_dir());
     }
+    let milestones_dir = resumable.as_ref().map(crate::runs::Run::milestones_dir);
     progress(Progress::event(0, p.steps, json!({"type": "stage", "stage": "encoding the corpora, loading the base and training", "phase": crate::observe::MODEL_LOAD})));
     let began = Instant::now();
     let frame = |step: &brain::FineTuneProgress| Progress::event(step.step, step.steps, job::step_frame(step, began.elapsed().as_secs_f64()));
@@ -381,8 +491,15 @@ pub fn run(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], progre
         return Ok(result);
     }
     let checkpoint = outcome.checkpoint.clone().ok_or("pretrain: the run completed with no checkpoint")?;
-    let report = outcome.report();
+    let mut report = outcome.report();
+    report["resolved"] = served_resolved(p, report["resolved"].take());
+    let resumed = resumable.as_ref().is_some_and(|r| r.resumed);
+    report["checkpoints"] = serde_json::Value::Array(outcome.checkpoints.iter().map(|kept| publish_milestone(env, kept, p.install_as.as_deref(), resumed)).collect::<Result<_, _>>()?);
     let mut result = checkpoint_outcome_of(env, &checkpoint, p.install_as.as_deref(), report, resumable.map(|r| (r, outcome.resumed_at)))?;
+    // The run's result is recorded with every milestone it published: their copies in the run's record go.
+    if let Some(dir) = milestones_dir {
+        std::fs::remove_dir_all(&dir).ok();
+    }
     if env.store.is_none() {
         let text = result.outputs.to_string();
         result = result.blob("report", Blob::new(Media::Text, text.into_bytes()));

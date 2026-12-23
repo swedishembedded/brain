@@ -20,6 +20,8 @@
 //!   `checkpoint_every` steps and when the job is cancelled; removed once the checkpoint or adapter is exported;
 //! * `evaluations/`: an adapter run's adapter of each evaluation (`keep_evaluations`), kept here so a resumed run
 //!   publishes the ones written before it stopped; removed once published;
+//! * `milestones/`: a pretraining run's checkpoint of each milestone (`checkpoint_at`), kept here for the same reason
+//!   and removed once the run's result is recorded;
 //! * `lock`: held (`flock`) while a job of the key runs, released by the kernel however the process ends.
 //!
 //! **Identity.** The run's identity is the blake3 digest of its action, every param but `resume_key` and
@@ -243,6 +245,12 @@ impl Run {
     /// Where the fit loop keeps this run's exact training state.
     pub fn state_path(&self) -> PathBuf {
         self.dir.join("state.safetensors")
+    }
+
+    /// Where a pretraining run keeps the checkpoint of each milestone (`checkpoint_at`) until it is published, so a
+    /// resumed run publishes the ones written before it stopped.
+    pub fn milestones_dir(&self) -> PathBuf {
+        self.dir.join("milestones")
     }
 
     /// Where an adapter run keeps the adapter of each evaluation until it is published.

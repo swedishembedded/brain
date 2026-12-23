@@ -60,7 +60,7 @@ fn a_model_from_nothing_is_published_installed_and_the_same_request_writes_the_s
     assert_eq!(out["config"]["vocab_size"], 361);
     let published = files(&rig, &out);
     let names: Vec<&str> = published.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, ["generation_config.json", "model.brain.safetensors", "tokenizer.json", "tokenizer_config.json"]);
+    assert_eq!(names, ["generation_config.json", "init.json", "model.brain.safetensors", "tokenizer.json", "tokenizer_config.json"]);
     let installed = rig.dir.join("models").join("local").join("scratch-1");
     assert!(installed.join("model.brain.safetensors").is_file());
     assert!(frames.events().iter().any(|e| e["type"] == "stage"));
@@ -70,6 +70,19 @@ fn a_model_from_nothing_is_published_installed_and_the_same_request_writes_the_s
     let second = run_action(&rig, ACTION, &spec(), again, &[("corpus", corpus(400))], &Frames::default()).expect("again").outputs;
     assert_eq!(files(&rig, &second), published, "a seed, a corpus and settings determine the files");
     assert!(run_action(&rig, ACTION, &spec(), init_params(&digest, "scratch-1"), &[], &Frames::default()).unwrap_err().contains("already in the model store"));
+
+    // The vocabulary imported from a tokenizer file instead of learned, and the weights drawn by a stated spec.
+    let tokenizer_file = data_digest(&rig, &std::fs::read(installed.join("tokenizer.json")).unwrap()).hex();
+    let mut imported = init_params(&digest, "scratch-imported");
+    let fields = imported.as_object_mut().unwrap();
+    fields.remove("corpus_digest");
+    fields.insert("tokenizer_file_digest".into(), json!(tokenizer_file));
+    fields.insert("init".into(), json!(json!({"distribution": {"kind": "uniform"}, "std": 0.01}).to_string()));
+    let made = run_action(&rig, ACTION, &spec(), imported, &[], &Frames::default()).expect("imported").outputs;
+    assert_eq!((made["vocabulary"].as_str(), &made["tokenizer_digest"]), (Some("imported"), &out["tokenizer_digest"]), "{made}");
+    assert!((made["init"]["spec"]["std"].as_f64().unwrap() - 0.01).abs() < 1e-6, "{made}");
+    assert_eq!(made["init"]["spec"]["distribution"]["kind"], "uniform");
+    assert_eq!(std::fs::read(rig.dir.join("models/local/scratch-imported/tokenizer.json")).unwrap(), std::fs::read(installed.join("tokenizer.json")).unwrap(), "the file is imported byte for byte");
     assert!(work_is_clean(&rig.work_root));
     assert_reservation_returned(&rig);
 }
@@ -133,7 +146,10 @@ fn init_model_refuses_what_it_cannot_create_before_any_work() {
         (json!({"arch": "nonesuch"}), "nonesuch"),
         (json!({"corpus_digest": "/etc/passwd"}), "64 lowercase hexadecimal"),
         (json!({"corpus_digest": trainjob::store::digest_of(b"absent").hex()}), "not in the artifact store"),
-        (json!({"corpus_digest": null}), "exactly once"),
+        (json!({"corpus_digest": null}), "exactly one of a corpus"),
+        (json!({"tokenizer_file_digest": "../x"}), "64 lowercase hexadecimal"),
+        (json!({"init": json!({"std": 0.02, "spread": 1}).to_string()}), "unknown field"),
+        (json!({"init": json!({"std": -1.0}).to_string()}), "init"),
         (json!({"install_as": "../escape"}), "install_as"),
         (json!({"config": "[1, 2"}), "config"),
         (json!({"config": format!("{{\"pad\": \"{}\"}}", "x".repeat(70_000))}), "at most 65536"),
@@ -151,7 +167,7 @@ fn init_model_refuses_what_it_cannot_create_before_any_work() {
         let e = ask(patch.clone(), &[]);
         assert!(e.contains(needle), "{patch}: {e}");
     }
-    assert!(ask(json!({}), &[("corpus", corpus(10))]).contains("exactly once"), "a digest and a blob both");
+    assert!(ask(json!({}), &[("corpus", corpus(10))]).contains("name the corpus once"), "a digest and a blob both");
     let e = ask(json!({"corpus_digest": null}), &[("dataset", corpus(10))]);
     assert!(e.contains("dataset"), "a blob the action does not take is refused by name: {e}");
     assert!(frames.events().is_empty() && work_is_clean(&rig.work_root));

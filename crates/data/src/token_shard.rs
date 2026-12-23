@@ -179,12 +179,21 @@ fn check_domains(domains: &[String]) -> Result<(), String> {
         return Err(format!("domains: {} declared; a corpus declares 1 to {MAX_DOMAINS}", domains.len()));
     }
     for (i, d) in domains.iter().enumerate() {
-        if d.is_empty() || d.len() > MAX_DOMAIN_BYTES || d.chars().any(char::is_control) {
-            return Err(format!("domains[{i}] {d:?} must be 1 to {MAX_DOMAIN_BYTES} bytes without control characters"));
-        }
+        check_domain_name(d).map_err(|why| format!("domains[{i}] {why}"))?;
         if domains[..i].contains(d) {
             return Err(format!("domains[{i}] {d:?} is declared twice"));
         }
+    }
+    Ok(())
+}
+
+/// A domain name a corpus may declare: 1 to [`MAX_DOMAIN_BYTES`] bytes without control characters.
+///
+/// # Errors
+/// The name, and what it must be.
+pub fn check_domain_name(domain: &str) -> Result<(), String> {
+    if domain.is_empty() || domain.len() > MAX_DOMAIN_BYTES || domain.chars().any(char::is_control) {
+        return Err(format!("{domain:?} must be 1 to {MAX_DOMAIN_BYTES} bytes without control characters"));
     }
     Ok(())
 }

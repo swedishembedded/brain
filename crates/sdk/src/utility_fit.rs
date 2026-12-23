@@ -119,7 +119,7 @@ impl ModelFit for UtilityFit {
         let mut tracker = UtilityTracker::new(job.opts).map_err(std::io::Error::other)?;
         let measured = tracker.measure_all(&model, 1, &job.batches, &job.target).map_err(std::io::Error::other)?;
         self.report = Some(DocumentUtilityReport::of(measured, job.opts.seed, job.block, job.rows));
-        let report = FitReport { utility: Vec::new(), emulated_gemm: None, initial_loss: 0.0, final_loss: None, steps_completed: 0, resumed_at: None, interrupted: false, evaluations: Vec::new(), kept_best: None, stopped_early: false, applied_steps: 0, exposure: None, ledger: Default::default() };
+        let report = FitReport { utility: Vec::new(), emulated_gemm: None, initial_loss: 0.0, final_loss: None, steps_completed: 0, resumed_at: None, interrupted: false, evaluations: Vec::new(), kept_best: None, stopped_early: false, applied_steps: 0, exposure: None, ledger: Default::default(), optimizer_groups: None };
         Ok((report, model))
     }
 }

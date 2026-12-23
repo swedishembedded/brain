@@ -156,6 +156,9 @@ pub(crate) struct PruneJob<'a> {
 type TeacherFn = fn(&Path, &Path, &FitOpts, usize) -> std::io::Result<Vec<DistillExample>>;
 /// Each document's loss and gradient utility against a target ([`crate::DocumentUtility`]) on the full-parameter build.
 type UtilityFn = fn(&Path, &FitOpts, crate::utility_fit::UtilityJob) -> std::io::Result<crate::utility_fit::DocumentUtilityReport>;
+/// The per-token log-probabilities of batches of `(tokens, targets)` rows ([`crate::TextScoring`]) on the full-parameter
+/// build, one vector per batch.
+type ScoreTextsFn = fn(&Path, &FitOpts, &[(Vec<u32>, Vec<u32>)]) -> std::io::Result<Vec<Vec<f32>>>;
 /// The top-K distributions the base with an adapter applied (its file, rank and alpha) gives a prepared dataset's
 /// train split, over a frozen base at a tier policy.
 type AdapterTeacherFn = fn(&Path, &Path, &FitOpts, usize, (&Path, u32, f32), &TierPolicy) -> std::io::Result<Vec<DistillExample>>;
@@ -253,6 +256,8 @@ pub(crate) struct ChatEntry {
     pub teacher: TeacherFn,
     /// [`crate::DocumentUtility`]: every family with a full-parameter trainer runs it.
     pub utility: UtilityFn,
+    /// [`crate::TextScoring`]: every family with a full-parameter trainer that reads out per-token log-probabilities.
+    pub score_texts: ScoreTextsFn,
     /// The same, with an adapter applied to the base: the teacher of a distillation from a trained policy.
     pub adapter_teacher: AdapterTeacherFn,
     /// A LoRA adapter distilled from teacher examples over a frozen base at a tier policy.
@@ -297,6 +302,7 @@ impl ChatEntry {
             prune: prune::<T>,
             teacher: teacher::<T>,
             utility: utility::<T>,
+            score_texts: score_texts::<T>,
             adapter_teacher: adapter_teacher::<T>,
             distill: distill::<T>,
             edit: edit::<T>,
@@ -433,6 +439,12 @@ fn utility<T: ChatTrainer>(base: &Path, opts: &FitOpts, job: crate::utility_fit:
     let mut fit = crate::utility_fit::UtilityFit { job, report: None };
     T::train_full(base, opts, OptimizerState::HostOffload, &mut fit)?;
     fit.report.ok_or_else(|| std::io::Error::other("the measurement did not run"))
+}
+
+fn score_texts<T: ChatTrainer>(base: &Path, opts: &FitOpts, batches: &[(Vec<u32>, Vec<u32>)]) -> std::io::Result<Vec<Vec<f32>>> {
+    let mut fit = crate::score_fit::ScoreFit { batches, logprobs: Vec::new() };
+    T::train_full(base, opts, OptimizerState::HostOffload, &mut fit)?;
+    Ok(fit.logprobs)
 }
 
 /// The teacher is the base with the adapter applied, the LoRA build over a frozen base at `tiers`; no step is taken.

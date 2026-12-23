@@ -183,6 +183,18 @@ pub struct FitOpts {
     /// step to stop after and domain weights, applied at step boundaries and recorded in the resume state. `None`:
     /// the run is not steered.
     pub control: Option<crate::runctl::RunControl>,
+    /// The domain mixture a causal-LM run over a token corpus draws its records from instead of shuffled epochs
+    /// ([`causal_lm_mixture`]): `None` (the default) trains every record once an epoch. Part of a run's identity when
+    /// set.
+    pub mixture: Option<DomainMixture>,
+}
+
+/// [`FitOpts::mixture`]: corpus domains with their requested weights, and what a domain that has delivered every
+/// record once does ([`Exhaustion`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DomainMixture {
+    pub weights: Vec<(String, f64)>,
+    pub exhaustion: Exhaustion,
 }
 
 impl FitOpts {
@@ -305,6 +317,7 @@ impl Default for FitOpts {
             budget: crate::runctl::Budget::default(),
             clock: None,
             control: None,
+            mixture: None,
         }
     }
 }
@@ -2039,11 +2052,13 @@ impl AdapterSnapshots<'_> {
     }
 }
 
-/// [`FitControl::publish`]: the policy after every [`Self::every`] completed steps, written as [`Self::content`] says
-/// and handed to [`Self::publish`] with the step count. The callback owns the file from then on; an error it returns
-/// ends the run.
+/// [`FitControl::publish`]: the policy after every [`Self::every`] completed steps and after each step count [`Self::at`]
+/// names, written as [`Self::content`] says and handed to [`Self::publish`] with the step count. The callback owns the
+/// file from then on; an error it returns ends the run.
 pub struct Publication<'a> {
     pub every: u32,
+    /// Step counts after which the policy is also handed over (milestones), ascending; empty for none.
+    pub at: &'a [u32],
     /// Also hand over the policy the run starts from, before it waits for its first input: a run whose input is
     /// drawn from the policy it serves has nothing served to draw from otherwise.
     pub initial: bool,
@@ -2069,7 +2084,7 @@ pub enum Published<'a> {
 impl Publication<'_> {
     /// Whether the policy after `completed` steps is due.
     fn due(&self, completed: u32) -> bool {
-        self.every > 0 && completed.is_multiple_of(self.every)
+        (self.every > 0 && completed.is_multiple_of(self.every)) || self.at.binary_search(&completed).is_ok()
     }
 
     /// Write the policy after `completed` steps and hand it to the callback.
@@ -2131,6 +2146,10 @@ pub struct FitReport {
     /// Each linear's emulated low-precision GEMM numerics the run trained with ([`crate::Model::emulated_gemm_report`],
     /// every line says "emulated"); `None` when every GEMM ran in f32.
     pub emulated_gemm: Option<String>,
+    /// The parameter groups a selected optimizer ([`FitOpts::optimizer`]) resolved over the model's tensors, as
+    /// [`crate::optimizer::resolved_json`] states them (per group its rule, scale, tensors and parameters); `None` for a
+    /// run on the model's own AdamW, which resolves no groups.
+    pub optimizer_groups: Option<serde_json::Value>,
 }
 
 /// The format tag of an exact-resume state file.
@@ -2243,6 +2262,9 @@ fn schedule_fingerprint(opts: &FitOpts) -> serde_json::Value {
     }
     if let Some(schedule) = &opts.schedule {
         fingerprint["schedule"] = schedule.to_json();
+    }
+    if let Some(mixture) = &opts.mixture {
+        fingerprint["mixture"] = serde_json::json!({"weights": mixture.weights.iter().map(|(d, w)| (d.clone(), w.to_bits())).collect::<Vec<_>>(), "exhaustion": format!("{:?}", mixture.exhaustion)});
     }
     fingerprint
 }
@@ -3435,7 +3457,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         let report = tracker.measure_all(&model, applied + 1, &probe.batches, &probe.target).map_err(|e| std::io::Error::other(format!("utility measurement at step {completed}: {e}")))?;
         measured.push((completed, report));
     }
-    let report = FitReport { utility: measured, emulated_gemm: model.emulated_gemm_report(), initial_loss: initial, final_loss: last_train, steps_completed: completed, resumed_at, interrupted, evaluations: selection.evaluations, kept_best, stopped_early, applied_steps: applied, exposure: obj.exposure_ledger(), ledger };
+    let report = FitReport { utility: measured, emulated_gemm: model.emulated_gemm_report(), initial_loss: initial, final_loss: last_train, steps_completed: completed, resumed_at, interrupted, evaluations: selection.evaluations, kept_best, stopped_early, applied_steps: applied, exposure: obj.exposure_ledger(), ledger, optimizer_groups: host.as_ref().map(crate::optimizer::HostOptimizer::resolved) };
     Ok((report, model))
 }
 
@@ -4636,7 +4658,7 @@ mod tests {
             reported.borrow_mut().push((s.step, handed.borrow().len()));
             true
         };
-        let publication = Publication { every: 2, initial: true, content: Published::Weights { dir: &dir }, publish: &mut publish };
+        let publication = Publication { every: 2, at: &[], initial: true, content: Published::Weights { dir: &dir }, publish: &mut publish };
         let control = FitControl { on_step: Some(&mut on_step), publish: Some(publication), ..Default::default() };
         fit_controlled(model, Verdicts(Default::default()), &opts, None, control).expect("fit");
 
@@ -4644,6 +4666,24 @@ mod tests {
         assert_eq!(handed.iter().map(|(step, _, saved)| (*step, *saved)).collect::<Vec<_>>(), vec![(0, 1), (2, 2), (4, 3)], "the start, then every second step, one save of the model each");
         assert!(handed.iter().all(|(step, path, _)| *path == dir.join(format!("step-{step}.weights"))), "{handed:?}");
         assert_eq!(reported.into_inner(), vec![(1, 1), (2, 2), (3, 2), (4, 3)], "a version is out before the step that made it is reported");
+    }
+
+    /// Milestones: the weights after each step count a publication names are handed over too, once each, beside the
+    /// periodic ones; a milestone past the run is never reached.
+    #[test]
+    fn weights_are_published_at_the_milestone_steps_a_publication_names() {
+        let dir = tmp("publish-milestones");
+        let opts = FitOpts { steps: 5, eval_interval: 0, ..Default::default() };
+        let model = Recorder::new(RecorderCfg, 1, 1, &HashMap::new());
+        let handed = std::cell::RefCell::new(Vec::new());
+        let mut publish = |step: u32, _path: &Path| -> std::io::Result<()> {
+            handed.borrow_mut().push(step);
+            Ok(())
+        };
+        let publication = Publication { every: 4, at: &[1, 3, 4, 9], initial: false, content: Published::Weights { dir: &dir }, publish: &mut publish };
+        let control = FitControl { publish: Some(publication), ..Default::default() };
+        fit_controlled(model, Verdicts(Default::default()), &opts, None, control).expect("fit");
+        assert_eq!(handed.into_inner(), vec![1, 3, 4], "each named step once (4 is both periodic and named), none past the run");
     }
 
     /// An objective fed while it runs: it has data for `ready` steps, then answers `end`; it records which steps'

@@ -163,3 +163,128 @@ fn pretrain_on_two_cards_trains_as_ranks_and_checks_its_placement_at_the_door() 
     assert!(work_is_clean(&rig.work_root));
     assert_reservation_returned(&rig);
 }
+
+/// `checkpoint_at`: the weights after each step and token milestone are published like the final checkpoint, installed
+/// under a derived name and scored on the held-out texts; a kept checkpoint is the base of a new run (a fork), and a
+/// milestone the run cannot keep is refused at the door.
+#[test]
+fn milestone_checkpoints_are_published_installed_scored_and_forked_from() {
+    use trainjob::pretrain::{spec, ACTION};
+    let rig = rig_qwen3("pretrain-milestones", 16 << 30);
+    let train = data_digest(&rig, &corpus(200)).hex();
+    let held_out: Vec<u8> = ["the cat sat on the mat", "fn main() {}", "a yellow stone"].iter().zip(["web", "code", "web"]).map(|(t, d)| json!({"text": t, "domain": d}).to_string()).collect::<Vec<_>>().join("\n").into_bytes();
+    let held = data_digest(&rig, &held_out).hex();
+    let data = json!({"train": {"digest": train}, "held_out": {"digest": held}}).to_string();
+    let params = |at: Value| json!({"base": crate::support::BASE, "data": data, "steps": 6, "batch": 2, "block": 32, "lr": 5e-3, "seed": 3, "install_as": "pre-ck", "checkpoint_at": at.to_string()});
+    let out = run_action(&rig, ACTION, &spec(), params(json!({"steps": [2, 6], "tokens": [200], "score": true})), &[], &Frames::default()).expect("the run").outputs;
+    let kept = out["checkpoints"].as_array().unwrap();
+    // 64 tokens a step (2 rows of 32): 200 tokens are first reached after step 4.
+    assert_eq!(kept.iter().map(|c| (c["step"].as_u64().unwrap(), c["tokens"].as_u64().unwrap())).collect::<Vec<_>>(), [(2, 128), (4, 256), (6, 384)], "{out}");
+    let flops: Vec<u64> = kept.iter().map(|c| c["flops"].as_u64().expect("qwen3 is priced")).collect();
+    assert!(flops[0] < flops[1] && flops[1] < flops[2] && flops[2] * 2 == flops[0] * 6, "training FLOPs grow with the steps: {flops:?}");
+    assert_eq!(kept[2]["weights_sha256"], out["weights_sha256"], "the last step's milestone holds the final weights");
+    assert_ne!(kept[0]["weights_sha256"], kept[1]["weights_sha256"]);
+    for c in kept {
+        let step = c["step"].as_u64().unwrap();
+        assert_eq!(c["installed_as"].as_str(), Some(format!("local/pre-ck-step-{step}").as_str()));
+        assert!(rig.store.contains(&trainjob::Digest::parse(c["digest"].as_str().unwrap()).unwrap()));
+        assert!(rig.store.contains(&trainjob::Digest::parse(c["scored"]["digest"].as_str().unwrap()).unwrap()));
+        assert_eq!(c["scored"]["domains"].as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), ["code", "web"], "{c}");
+        assert_eq!(c["scored"]["domains"]["web"]["texts"], 2);
+    }
+    let bpb = |c: &Value| c["scored"]["domains"]["web"]["bits_per_byte"].as_f64().unwrap();
+    assert!(bpb(&kept[2]) < bpb(&kept[0]), "the held-out texts score better as training goes on: {} then {}", bpb(&kept[0]), bpb(&kept[2]));
+
+    // The milestone scores are score_text's on the installed checkpoint.
+    let scored = run_action(&rig, trainjob::score_text::ACTION, &trainjob::score_text::spec(), json!({"base": "local/pre-ck-step-2", "data": json!({"texts": {"digest": held}}).to_string(), "block": 32}), &[], &Frames::default()).expect("scored").outputs;
+    let (a, b) = (scored["domains"]["code"]["nll"].as_f64().unwrap(), kept[0]["scored"]["domains"]["code"]["nll"].as_f64().unwrap());
+    assert!((a - b).abs() <= 1e-4 * a.abs(), "{a} against {b}");
+
+    // A fork: a new run from the kept checkpoint, its own identity, starting from exactly those weights.
+    let fork = json!({"base": "local/pre-ck-step-2", "data": data, "steps": 2, "batch": 2, "block": 32, "lr": 5e-3, "seed": 4, "resume_key": "fork-of-step-2"});
+    let forked = run_action(&rig, ACTION, &spec(), fork, &[], &Frames::default()).expect("the fork").outputs;
+    assert_eq!((forked["status"].as_str(), &forked["base_digest"]), (Some("completed"), &scored["base_digest"]), "{forked}");
+    assert_ne!(forked["base_digest"], out["base_digest"], "the fork starts from the milestone, not from the parent's base");
+
+    // Milestones the run cannot keep are refused before any work.
+    let refuse = |at: Value| run_action(&rig, ACTION, &spec(), params(at), &[], &Frames::default()).unwrap_err();
+    for (at, needle) in [
+        (json!({"steps": [0]}), "checkpoint_at step 0"),
+        (json!({"steps": [7]}), "checkpoint_at step 7"),
+        (json!({"tokens": [10_000]}), "checkpoint_at tokens 10000"),
+        (json!({}), "names no milestone"),
+        (json!({"steps": [2], "every": 3}), "unknown field"),
+        (json!({"steps": (1..=65).collect::<Vec<_>>()}), "at most 64"),
+    ] {
+        let e = refuse(at.clone());
+        assert!(e.contains(needle), "{at}: {e}");
+    }
+    let no_held = json!({"base": crate::support::BASE, "data": json!({"train": {"digest": train}}).to_string(), "checkpoint_at": json!({"steps": [1], "score": true}).to_string()});
+    assert!(run_action(&rig, ACTION, &spec(), no_held, &[], &Frames::default()).unwrap_err().contains("held_out"));
+    assert!(work_is_clean(&rig.work_root));
+    assert_reservation_returned(&rig);
+}
+
+/// `tokenize_corpus` publishes a corpus once as token shards under the base's tokenizer (idempotent under its key), a
+/// `pretrain` trains on it by its manifest's digest, drawing only the domains a `mixture` weighs, and the report states
+/// the delivered shares and the optimizer's resolved groups; what either action does not take is refused.
+#[test]
+fn a_tokenized_corpus_trains_by_its_manifest_under_a_domain_mixture() {
+    use trainjob::pretrain::{spec, ACTION};
+    let rig = rig_qwen3("pretrain-tokens", 16 << 30);
+    let docs: Vec<u8> = (0..60).map(|i| json!({"text": format!("document {i} about {}", if i % 3 == 0 { "rust code" } else { "the river" }), "domain": if i % 3 == 0 { "code" } else { "web" }}).to_string()).collect::<Vec<_>>().join("\n").into_bytes();
+    let corpus_digest = data_digest(&rig, &docs).hex();
+    let tokenize = |patch: Value| {
+        let mut p = json!({"base": crate::support::BASE, "data": json!({"train": {"digest": corpus_digest}}).to_string(), "shard_tokens": 64, "resume_key": "tokens-1"});
+        p.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+        run_action(&rig, trainjob::tokenize::ACTION, &trainjob::tokenize::spec(), p, &[], &Frames::default())
+    };
+    let made = tokenize(json!({})).expect("tokenized").outputs;
+    assert_eq!((made["documents"].as_u64(), made["domains"]["code"]["documents"].as_u64(), made["domains"]["web"]["documents"].as_u64()), (Some(60), Some(20), Some(40)), "{made}");
+    assert!(made["shards"].as_u64().unwrap() > 1 && made["tokens"].as_u64().unwrap() > 60);
+    for f in made["files"].as_array().unwrap() {
+        assert!(rig.store.contains(&trainjob::Digest::parse(f["digest"].as_str().unwrap()).unwrap()), "{f}");
+    }
+    let again = tokenize(json!({})).expect("answered").outputs;
+    assert_eq!((&again["manifest_digest"], &again["resume"]["state"]), (&made["manifest_digest"], &json!("completed")));
+
+    let train = |patch: Value| {
+        let mut p = json!({"base": crate::support::BASE, "data": json!({"train": {"digest": made["manifest_digest"]}}).to_string(), "steps": 3, "batch": 2, "block": 16, "lr": 5e-3, "seed": 3, "install_as": "mixed", "mixture": json!({"web": 1.0}).to_string(), "optimizer": json!({"rule": "adamw"}).to_string()});
+        p.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+        run_action(&rig, ACTION, &spec(), p, &[], &Frames::default())
+    };
+    let out = train(json!({})).expect("the run").outputs;
+    let check = train(json!({"validate_only": true})).expect("validated").outputs;
+    assert_eq!((check["status"].as_str(), &check["resolved"]["mixture"]), (Some("valid"), &out["resolved"]["mixture"]), "{check}");
+    assert_eq!((out["status"].as_str(), &out["corpus_revision"]), (Some("completed"), &made["corpus_revision"]), "{out}");
+    let domain = |name: &str| out["exposure"]["domains"].as_array().unwrap().iter().find(|d| d["name"] == name).unwrap().clone();
+    assert_eq!((domain("web")["requested_share"].as_f64(), domain("code")["requested_share"].as_f64(), domain("code")["loss"].as_u64()), (Some(1.0), Some(0.0), Some(0)), "{out}");
+    assert_eq!(out["resolved"]["mixture"], json!({"weights": {"web": 1.0}, "exhaustion": "repeat"}));
+    let groups = out["resolved"]["optimizer"]["groups"].as_array().expect("the resolved parameter groups");
+    assert!(!groups.is_empty() && groups.iter().all(|g| g["tensors"].as_u64().unwrap() > 0 && g["rule"].is_object()), "{groups:?}");
+
+    for (patch, needle) in [
+        (json!({"mixture": "{not json"}), "mixture is not a JSON object"),
+        (json!({"mixture": json!({"web": "a lot"}).to_string()}), "not a number"),
+        (json!({"mixture": json!({"web": 0.0}).to_string()}), "no domain any weight"),
+        (json!({"mixture": json!({"web": -1.0}).to_string()}), "at least 0"),
+        (json!({"mixture_exhaustion": "sometimes"}), "mixture_exhaustion"),
+        (json!({"mixture": json!({"poetry": 1.0}).to_string()}), "poetry"),
+    ] {
+        let e = train(patch.clone()).unwrap_err();
+        assert!(e.contains(needle), "{patch}: {e}");
+    }
+    for (patch, needle) in [
+        (json!({"data": json!({"train": {"path": "/etc/passwd"}}).to_string()}), "unknown field"),
+        (json!({"data": json!({"train": {"blob": "dataset"}}).to_string()}), "not attached"),
+        (json!({"shard_tokens": 0}), "shard_tokens"),
+        (json!({"base": "../../etc"}), "base"),
+        (json!({"out": "x"}), "unknown param"),
+        (json!({"separator": "<|no such token|>", "resume_key": "tokens-2"}), "special token"),
+    ] {
+        let e = tokenize(patch.clone()).unwrap_err();
+        assert!(e.contains(needle), "{patch}: {e}");
+    }
+    assert!(work_is_clean(&rig.work_root));
+    assert_reservation_returned(&rig);
+}

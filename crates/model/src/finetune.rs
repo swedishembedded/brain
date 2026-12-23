@@ -79,7 +79,10 @@ impl ModelFit for CausalLmFit<'_, '_> {
     fn fit<M: Model>(&mut self, model: M) -> std::io::Result<(FitReport, M)> {
         let control = self.control.take().ok_or_else(|| std::io::Error::other("a CausalLmFit trains one model"))?;
         let (train, val, bcfg, _vocab, itos) = load_dataset_with_itos(self.dir, self.opts)?;
-        crate::fit_controlled(model, causal_lm::<M>(train, val, bcfg, itos), self.opts, self.out, control)
+        match &self.opts.mixture {
+            Some(mixture) => crate::fit_controlled(model, crate::causal_lm_mixture::<M>(train, val, bcfg, itos, &mixture.weights, mixture.exhaustion)?, self.opts, self.out, control),
+            None => crate::fit_controlled(model, causal_lm::<M>(train, val, bcfg, itos), self.opts, self.out, control),
+        }
     }
 }
 

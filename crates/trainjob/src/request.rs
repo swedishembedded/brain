@@ -229,6 +229,9 @@ struct DataDoc {
     weighted_replay: Vec<WeightedDoc>,
 }
 
+/// The longest separator token a request names, in bytes.
+pub const MAX_SEPARATOR_BYTES: usize = 128;
+
 /// The datasets of a run, and where each comes from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DataRefs {

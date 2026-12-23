@@ -2,3 +2,4 @@ crates/sdk/src/control.rs	-:EVAL_SEEDS=1_000_000	const	world: the frozen evaluat
 crates/sdk/src/control.rs	ControlPipeline::gauge:Rng::new(0x6a11_6e00)	rng	world: gauging stream set aside from training by design
 crates/sdk/src/control.rs	ControlPipeline::gauge:episode_seed=0x4000_0000	default	world: a block of gauge worlds disjoint from the rollout worlds and EVAL_SEEDS, so gauges compare
 crates/sdk/src/text.rs	Engine::generate_rows:Rng::new(0)	rng	greedy: argmax decode never consults the RNG
+crates/sdk/src/score_text.rs	TextScoring::run:fit_opts#3=0	positional	greedy: scoring is deterministic forwards over fixed windows (no sampling, shuffle or step); the seed reaches nothing

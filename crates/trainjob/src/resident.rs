@@ -114,6 +114,17 @@ impl TrainResident {
             create::ACTION => self.admit_init(inv),
             pretrain::ACTION => self.admit_pretrain(inv),
             crate::utility::ACTION => self.admit_utility(inv),
+            crate::score_text::ACTION => self.admit_score_text(inv),
+            crate::tokenize::ACTION => {
+                let request = crate::tokenize::Request::from_invocation(inv)?;
+                self.resumable(crate::tokenize::ACTION, request.params.resume_key.as_deref())?;
+                if self.env.store.is_none() {
+                    return Err(format!("{}: this server has no artifact store (--artifact-store) to publish the corpus to", crate::tokenize::ACTION));
+                }
+                self.check_digests(&request.digests())?;
+                job::resolve_base(self.env.models_dir.as_deref(), &request.params.base)?;
+                Ok(Reservation::Host(crate::tokenize::HOST_BYTES))
+            }
             dryrun::ACTION => self.admit_check(inv),
             timeline::ACTION => self.admit_timeline(inv),
             // A draw holds its subjects in memory twice (the records and their text) while it publishes them.
@@ -300,14 +311,28 @@ impl TrainResident {
         Ok(Reservation::Card(footprint.device_bytes, 1))
     }
 
+    fn admit_score_text(&self, inv: &Invocation) -> Result<Reservation, String> {
+        let request = crate::score_text::Request::from_invocation(inv)?;
+        if self.env.store.is_none() && !request.digests().is_empty() {
+            return Err(format!("{}: this server has no artifact store (--artifact-store), so the texts cannot be named by digest", crate::score_text::ACTION));
+        }
+        self.check_digests(&request.digests())?;
+        let base_dir = job::resolve_base(self.env.models_dir.as_deref(), &request.params.base)?;
+        // The architecture, its trainer and the window against the model's positions are checked here, before the job
+        // is queued; scoring builds the full-parameter build at one batch of windows.
+        let footprint = request.scoring(&base_dir)?.footprint().map_err(|e| format!("{}: {e}", crate::score_text::ACTION))?;
+        self.fits_a_card(crate::score_text::ACTION, footprint.device_bytes, &footprint.breakdown, "lower rows or block")?;
+        Ok(Reservation::Card(footprint.device_bytes, 1))
+    }
+
     fn admit_init(&self, inv: &Invocation) -> Result<Reservation, String> {
         let request = create::Request::from_invocation(inv)?;
         self.resumable(create::ACTION, request.params.resume_key.as_deref())?;
         if self.env.store.is_none() && request.params.install_as.is_none() {
             return Err(format!("{}: this server has no artifact store (--artifact-store) to publish the checkpoint to: set install_as to keep it in the model store", create::ACTION));
         }
-        match (&self.env.store, &request.corpus) {
-            (None, crate::request::Source::Digest(_)) => return Err(format!("{}: this server has no artifact store (--artifact-store), so a corpus cannot be named by digest", create::ACTION)),
+        match (&self.env.store, request.vocabulary.source()) {
+            (None, crate::request::Source::Digest(_)) => return Err(format!("{}: this server has no artifact store (--artifact-store), so a corpus or tokenizer file cannot be named by digest", create::ACTION)),
             (_, crate::request::Source::Digest(digest)) => self.check_digests(&[*digest])?,
             _ => {}
         }
@@ -496,7 +521,7 @@ fn card_key(config: &str) -> Option<(u64, usize)> {
 
 impl ResidentModel for TrainResident {
     fn manifest(&self) -> Manifest {
-        Manifest::new(request::MODEL, "fine-tune a chat model on the devices serving shares: a LoRA adapter (supervised, policy gradient or preference), every weight (`full_train`), or fold an adapter into its base (`merge`); create a model from nothing (`init_model`) and pretrain it on raw text (`pretrain`); write a checkpoint as a quantized GGUF (`export`); datasets and results by blob or artifact digest, scheduled with the serving residents (see the trainjob crate)", vec![request::action_spec(), consolidate::full_spec(), consolidate::merge_spec(), create::spec(), pretrain::spec(), crate::utility::spec(), dryrun::spec(), timeline::spec(), timeline::synthesize_spec(), timeline::calibrate_spec(), crate::vision::spec(crate::vision::Kind::Recognizer), crate::vision::spec(crate::vision::Kind::Detector), crate::vision::eval_spec(), crate::vision::recognizer_eval_spec(), crate::vision_edit::spec(), crate::vision_data::pack_spec(), crate::vision_data::score_spec(), crate::vision_data::merge_spec(), speech::spec(), surgery::spec(), crate::edit::spec(), crate::serve_adapter::spec(), crate::serve_adapter::withdraw_spec(), crate::install::spec(), crate::export::spec()])
+        Manifest::new(request::MODEL, "fine-tune a chat model on the devices serving shares: a LoRA adapter (supervised, policy gradient or preference), every weight (`full_train`), or fold an adapter into its base (`merge`); create a model from nothing (`init_model`), tokenize a corpus under it (`tokenize_corpus`), pretrain it on raw text or a token corpus (`pretrain`) and score texts under it (`score_text`); write a checkpoint as a quantized GGUF (`export`); datasets and results by blob or artifact digest, scheduled with the serving residents (see the trainjob crate)", vec![request::action_spec(), consolidate::full_spec(), consolidate::merge_spec(), create::spec(), pretrain::spec(), crate::score_text::spec(), crate::tokenize::spec(), crate::utility::spec(), dryrun::spec(), timeline::spec(), timeline::synthesize_spec(), timeline::calibrate_spec(), crate::vision::spec(crate::vision::Kind::Recognizer), crate::vision::spec(crate::vision::Kind::Detector), crate::vision::eval_spec(), crate::vision::recognizer_eval_spec(), crate::vision_edit::spec(), crate::vision_data::pack_spec(), crate::vision_data::score_spec(), crate::vision_data::merge_spec(), speech::spec(), surgery::spec(), crate::edit::spec(), crate::serve_adapter::spec(), crate::serve_adapter::withdraw_spec(), crate::install::spec(), crate::export::spec()])
     }
 
     fn instance_key(&self, action: &str, inv: &Invocation) -> InstanceKey {
@@ -572,6 +597,8 @@ impl Instance for TrainInstance {
             create::ACTION => &mut |progress| create::run(env, inv, progress),
             pretrain::ACTION => &mut |progress| pretrain::run(env, inv, &self.devices, progress),
             crate::utility::ACTION => &mut |progress| crate::utility::run(env, inv, progress),
+            crate::score_text::ACTION => &mut |progress| crate::score_text::run(env, inv, progress),
+            crate::tokenize::ACTION => &mut |progress| crate::tokenize::run(env, inv, progress),
             dryrun::ACTION => &mut |progress| dryrun::run(env, inv, progress),
             timeline::ACTION => &mut |progress| timeline::run(env, inv, progress),
             timeline::SYNTHESIZE => &mut |_| timeline::synthesize(env, inv),
@@ -596,7 +623,7 @@ impl Instance for TrainInstance {
         // A request that only checks its settings (`validate_only`) trains nothing: host work, never refused for a CPU
         // placement.
         let checks_only = inv.params.get("validate_only").and_then(serde_json::Value::as_bool).unwrap_or(false);
-        let trains = matches!(action, request::ACTION | consolidate::FULL_ACTION | pretrain::ACTION | crate::utility::ACTION | speech::ACTION | surgery::ACTION | crate::edit::ACTION | crate::vision::RECOGNIZER | crate::vision::DETECTOR) && !checks_only;
+        let trains = matches!(action, request::ACTION | consolidate::FULL_ACTION | pretrain::ACTION | crate::score_text::ACTION | crate::utility::ACTION | speech::ACTION | surgery::ACTION | crate::edit::ACTION | crate::vision::RECOGNIZER | crate::vision::DETECTOR) && !checks_only;
         let allow_cpu = inv.params.get("allow_cpu").and_then(serde_json::Value::as_bool).unwrap_or(false);
         // The trainer reports a device failure (an allocation the card cannot hold) as a panic. One run's failure is
         // that run's error, not the server's.

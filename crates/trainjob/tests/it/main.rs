@@ -28,6 +28,7 @@ mod http;
 mod pretrain;
 mod resume;
 mod run;
+mod score_text;
 mod schedule;
 mod speech;
 mod stream;

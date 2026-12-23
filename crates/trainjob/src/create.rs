@@ -42,12 +42,15 @@ pub fn spec() -> ActionSpec {
         .param(ParamSpec::new("tokenizer", ParamType::Str, "JSON document: {\"vocab_size\": N, \"special_tokens\": [...], \"eos_token\": T, \"bos_token\"?: T, \"pad_token\"?: T, \"split_digits\"?: bool}; the vocabulary is 256 bytes, the learned merges, then the special tokens in declared order; `split_digits` makes every digit its own token").required())
         .param(ParamSpec::new("chat_template", ParamType::Str, "the chat template (Jinja); without one the model is a base model that serves raw prompts"))
         .param(ParamSpec::new("sampling", ParamType::Str, "JSON object: the sampling the model is served with when a request names none, written into its generation_config.json (`do_sample`, `temperature`, `top_k`, `top_p`, `min_p`, `repetition_penalty`); without it a chat model is served with the chat fallback (temperature 0.7, top-k 20, top-p 0.95)"))
-        .param(ParamSpec::new("corpus_digest", ParamType::Str, "the text corpus (JSONL, one {\"text\": ...} document per line), as a blake3 digest of the server's artifact store (or attach it as the input blob `corpus`; exactly one of the two)"))
+        .param(ParamSpec::new("corpus_digest", ParamType::Str, "the text corpus the vocabulary is learned from (JSONL, one {\"text\": ...} document per line), as a blake3 digest of the server's artifact store (or attach it as the input blob `corpus`); exactly one of the corpus and an imported tokenizer file"))
+        .param(ParamSpec::new("tokenizer_file_digest", ParamType::Str, "an existing tokenizer.json (byte-level BPE) imported instead of learning a vocabulary, as a blake3 digest of the server's artifact store (or attach it as the input blob `tokenizer_file`): its vocabulary size must be the tokenizer document's vocab_size and every declared special token one of its special tokens, keeping its id"))
+        .param(ParamSpec::new("init", ParamType::Str, "JSON document of how the weights are drawn: {\"distribution\"?: {\"kind\": \"normal\" | \"uniform\"} | {\"kind\": \"truncated_normal\", \"cutoff\": c}, \"std\"?: s, \"residual_depth_factor\"?: f | null, \"embedding_std\"?: s | null, \"mup\"?: {\"base_width\": w0, \"width\": w}} (default the dense decoders' recipe: normal, std 0.02, residual projections at std / sqrt(2 L)); recorded in the checkpoint's init.json"))
         .param(ParamSpec::new("tokenizer_bytes", ParamType::Int, "learn the vocabulary from at most this many bytes of the corpus's first documents").default(json!(brain::from_scratch::DEFAULT_TOKENIZER_BYTES)).min(1.0).max(MAX_TOKENIZER_BYTES).step(1.0))
         .param(ParamSpec::new("seed", ParamType::Int, "seed of the initialization (random when omitted; the report carries the one used)").min(0.0).max(capability::bounds::EXACT_INTEGER))
         .param(ParamSpec::new("install_as", ParamType::Str, "also install the checkpoint in the server's model store as `local/<this name>` (letters, digits, `.`, `_`, `-`; it must not exist yet)"))
         .param(resume_key_param())
         .input(BlobSpec::new("corpus", Media::Bytes, "the text corpus, instead of `corpus_digest`"))
+        .input(BlobSpec::new("tokenizer_file", Media::Bytes, "the tokenizer.json to import, instead of `tokenizer_file_digest`"))
 }
 
 /// The vocabulary a request declares.
@@ -74,6 +77,8 @@ pub struct Params {
     pub chat_template: Option<String>,
     pub sampling: Option<String>,
     pub corpus_digest: Option<String>,
+    pub tokenizer_file_digest: Option<String>,
+    pub init: Option<String>,
     pub tokenizer_bytes: u64,
     pub seed: Option<u64>,
     pub install_as: Option<String>,
@@ -84,11 +89,30 @@ pub struct Params {
 #[derive(Debug)]
 pub struct Request {
     pub params: Params,
-    pub corpus: Source,
+    /// Where the vocabulary comes from: a corpus it is learned from, or a tokenizer file imported as it is.
+    pub vocabulary: Vocabulary,
     /// The SDK pipeline it runs, every setting but the corpus and the out directory applied.
     pub init: brain::ModelInit,
     /// The parameters of the model it creates.
     pub params_count: u64,
+}
+
+/// Where a created model's vocabulary comes from.
+#[derive(Debug)]
+pub enum Vocabulary {
+    /// Learned from this corpus.
+    Learned(Source),
+    /// This `tokenizer.json`, imported.
+    Imported(Source),
+}
+
+impl Vocabulary {
+    /// The source the job stages.
+    pub fn source(&self) -> &Source {
+        match self {
+            Vocabulary::Learned(s) | Vocabulary::Imported(s) => s,
+        }
+    }
 }
 
 fn document<T: serde::de::DeserializeOwned>(what: &str, text: &str) -> Result<T, String> {
@@ -103,12 +127,20 @@ impl Request {
     /// architecture one that declares the capability, the configuration its own and within [`MAX_PARAMS`].
     pub fn from_invocation(inv: &Invocation) -> Result<Request, String> {
         let params: Params = serde_json::from_value(inv.params.clone()).map_err(|e| format!("{ACTION}: {e}"))?;
-        let corpus = match (&params.corpus_digest, inv.blobs.contains_key("corpus")) {
-            (Some(digest), false) => Source::Digest(Digest::parse(digest).map_err(|e| format!("{ACTION}: corpus_digest: {e}"))?),
-            (None, true) => Source::Blob("corpus".to_string()),
-            _ => return Err(format!("{ACTION}: name the corpus exactly once: as the input blob `corpus` or as `corpus_digest`")),
+        let named = |digest: &Option<String>, blob: &str, field: &str| -> Result<Option<Source>, String> {
+            match (digest, inv.blobs.contains_key(blob)) {
+                (Some(digest), false) => Ok(Some(Source::Digest(Digest::parse(digest).map_err(|e| format!("{ACTION}: {field}: {e}"))?))),
+                (None, true) => Ok(Some(Source::Blob(blob.to_string()))),
+                (None, false) => Ok(None),
+                (Some(_), true) => Err(format!("{ACTION}: name the {blob} once: as the input blob `{blob}` or as `{field}`")),
+            }
         };
-        if let Some(extra) = inv.blobs.keys().find(|k| k.as_str() != "corpus") {
+        let vocabulary = match (named(&params.corpus_digest, "corpus", "corpus_digest")?, named(&params.tokenizer_file_digest, "tokenizer_file", "tokenizer_file_digest")?) {
+            (Some(corpus), None) => Vocabulary::Learned(corpus),
+            (None, Some(file)) => Vocabulary::Imported(file),
+            _ => return Err(format!("{ACTION}: name exactly one of a corpus to learn the vocabulary from (`corpus`/`corpus_digest`) and a tokenizer file to import (`tokenizer_file`/`tokenizer_file_digest`)")),
+        };
+        if let Some(extra) = inv.blobs.keys().find(|k| !matches!(k.as_str(), "corpus" | "tokenizer_file")) {
             return Err(format!("{ACTION}: the input blob \"{extra}\" is not an input of this action"));
         }
         if let Some(name) = &params.install_as {
@@ -139,11 +171,16 @@ impl Request {
         if let Some(text) = &params.sampling {
             init = init.sampling(document("sampling", text)?);
         }
+        if let Some(text) = &params.init {
+            let spec: brain::InitSpec = document("init", text)?;
+            spec.validate().map_err(|e| format!("{ACTION}: init: {e}"))?;
+            init = init.init(spec);
+        }
         let (_, params_count) = init.plan().map_err(|e| format!("{ACTION}: {e}"))?;
         if params_count > MAX_PARAMS {
             return Err(format!("{ACTION}: the configuration has {params_count} parameters; at most {MAX_PARAMS} are created here"));
         }
-        Ok(Request { params, corpus, init, params_count })
+        Ok(Request { params, vocabulary, init, params_count })
     }
 
     /// The host memory the job holds: the initialised weights (and their copy as they are written) and the corpus text
@@ -173,13 +210,23 @@ pub fn run(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -
         None => request.init.clone(),
     };
     let work = Workdir::create(env)?;
-    progress(Progress::event(0, 1, json!({"type": "stage", "stage": "staging the corpus", "phase": crate::observe::STAGING})));
-    let corpus = work.path().join("corpus.jsonl");
-    bring(&request.corpus, &inv.blobs, env.store.as_ref(), work.staging(), &corpus)?;
+    progress(Progress::event(0, 1, json!({"type": "stage", "stage": "staging the vocabulary's source", "phase": crate::observe::STAGING})));
+    let init = match &request.vocabulary {
+        Vocabulary::Learned(source) => {
+            let corpus = work.path().join("corpus.jsonl");
+            bring(source, &inv.blobs, env.store.as_ref(), work.staging(), &corpus)?;
+            init.corpus(corpus)
+        }
+        Vocabulary::Imported(source) => {
+            let file = work.path().join("tokenizer.json");
+            bring(source, &inv.blobs, env.store.as_ref(), work.staging(), &file)?;
+            init.tokenizer(file)
+        }
+    };
     inv.cancel.check()?;
-    progress(Progress::event(0, 1, json!({"type": "stage", "stage": "learning the vocabulary and initialising the weights", "phase": crate::observe::MODEL_LOAD})));
+    progress(Progress::event(0, 1, json!({"type": "stage", "stage": "making the vocabulary and initialising the weights", "phase": crate::observe::MODEL_LOAD})));
     let out = work.path().join("model");
-    let made = init.corpus(&corpus).out_dir(&out).run().map_err(trainer_failure)?;
+    let made = init.out_dir(&out).run().map_err(trainer_failure)?;
     let report = json!({
         "status": "completed",
         "objective": "init",
@@ -193,6 +240,9 @@ pub fn run(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -
         "tokenizer_documents": made.tokenizer_documents,
         "tokenizer_bytes": made.tokenizer_bytes,
         "tool_calls": made.tool_calls,
+        "vocabulary": match request.vocabulary { Vocabulary::Learned(_) => "learned", Vocabulary::Imported(_) => "imported" },
+        // The draw's settings; the per-parameter record is the checkpoint's init.json, published with its files.
+        "init": {"format": made.init.format, "algorithm": made.init.algorithm, "rng": made.init.rng, "seed": made.init.seed, "spec": made.init.spec},
     });
     work.ensure_within_quota()?;
     checkpoint_outcome_of(env, &made.checkpoint, request.params.install_as.as_deref(), report, run.map(|r| (r, None)))

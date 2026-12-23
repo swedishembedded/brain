@@ -269,7 +269,9 @@ pub mod from_scratch;
 #[cfg(feature = "study")]
 mod work_ledger;
 #[cfg(feature = "study")]
-pub use from_scratch::{ModelInit, ModelInitOutcome, Pretrain, PretrainOutcome, PretrainPlan};
+pub use data::batch_source::Exhaustion;
+#[cfg(feature = "study")]
+pub use from_scratch::{CheckpointAt, MilestoneCheckpoint, ModelInit, ModelInitOutcome, Pretrain, PretrainOutcome, PretrainPlan, MAX_MILESTONES};
 /// How [`ModelInit`] draws the weights and the record of the draw it writes into the checkpoint.
 #[cfg(feature = "study")]
 pub use model::init_spec::{Distribution as InitDistribution, InitManifest, InitSpec, Mup, InitRole};
@@ -277,6 +279,16 @@ pub use model::init_spec::{Distribution as InitDistribution, InitManifest, InitS
 pub mod document_utility;
 #[cfg(feature = "study")]
 mod utility_fit;
+#[cfg(feature = "study")]
+pub mod tokenize_corpus;
+#[cfg(feature = "study")]
+pub use tokenize_corpus::{DomainCount, TokenizeCorpus, TokenizedCorpus};
+#[cfg(feature = "study")]
+mod score_fit;
+#[cfg(feature = "study")]
+pub mod score_text;
+#[cfg(feature = "study")]
+pub use score_text::{DomainTotals, ScoredText, TextScores, TextScoring};
 #[cfg(feature = "study")]
 pub use document_utility::{DocumentScore, DocumentUtility, DocumentUtilityReport};
 #[cfg(feature = "study")]

@@ -6,7 +6,9 @@
 // raw-text training data and tokenization, you can procure our services by sending
 // an email to info@swedishembedded.com.
 
-//! Raw-text records: `{"text": "...", "metadata"?: {...}}`, one document a line.
+//! Raw-text records: `{"text": "...", "domain"?: "...", "metadata"?: {...}}`, one document a line. The domain is the
+//! corpus domain a document belongs to (a mixture weighs domains, a score is reported per domain); a record without
+//! one is in [`DEFAULT_DOMAIN`].
 //!
 //! A document trains as the base's tokenizer encodes it followed by a separator
 //! token, every position supervised, no chat template and no turn. That is how the
@@ -20,11 +22,24 @@ use crate::tokenizer::Tokenizer;
 /// The separator a document is followed by unless a job names another.
 pub const DEFAULT_SEPARATOR: &str = crate::bytebpe::END_OF_TEXT;
 
+/// The domain of a record that names none.
+pub const DEFAULT_DOMAIN: &str = "text";
+
+/// One raw-text record: its document and the domain it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextRecord {
+    pub text: String,
+    /// The record's `domain`, or [`DEFAULT_DOMAIN`].
+    pub domain: String,
+}
+
 /// The wire shape of one record.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Wire {
     text: String,
+    #[serde(default)]
+    domain: Option<String>,
     /// Carried and never read, as a `generic-messages-v2` record's is: where the document came from.
     #[allow(dead_code)]
     #[serde(default)]
@@ -45,10 +60,26 @@ pub fn is_text_line(line: &str) -> bool {
 /// The document of the record `line`.
 ///
 /// # Errors
-/// The line is not `{"text": <string>}` (with an optional `metadata`) alone.
+/// The record is not one [`parse_record`] reads.
 pub fn parse_line(line: &str) -> Result<String, String> {
+    parse_record(line).map(|r| r.text)
+}
+
+/// The record `line`: its document and domain.
+///
+/// # Errors
+/// The line is not `{"text": <string>}` (with an optional `domain` and `metadata`) alone, or its domain is not a name
+/// a token corpus can declare ([`crate::token_shard::check_domain_name`]).
+pub fn parse_record(line: &str) -> Result<TextRecord, String> {
     let wire: Wire = serde_json::from_str(line).map_err(|e| format!("not a {{\"text\": ...}} document: {e}"))?;
-    Ok(wire.text)
+    let domain = match wire.domain {
+        Some(named) => {
+            crate::token_shard::check_domain_name(&named).map_err(|why| format!("domain {why}"))?;
+            named
+        }
+        None => DEFAULT_DOMAIN.to_string(),
+    };
+    Ok(TextRecord { text: wire.text, domain })
 }
 
 /// The token stream of `docs`: each document encoded and followed by `separator`
@@ -96,4 +127,17 @@ pub fn document_separator(tok: &dyn Tokenizer) -> Result<(String, u32), String> 
 pub fn encode_document(tok: &dyn Tokenizer, text: &str) -> Result<Vec<u32>, String> {
     let (separator, id) = document_separator(tok)?;
     Ok(encode_documents(tok, &[text.to_string()], &separator, id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_names_its_domain_or_falls_in_the_default_and_a_bad_domain_is_refused() {
+        assert_eq!(parse_record(r#"{"text": "a", "domain": "code"}"#).unwrap(), TextRecord { text: "a".into(), domain: "code".into() });
+        assert_eq!(parse_record(r#"{"text": "a"}"#).unwrap().domain, DEFAULT_DOMAIN);
+        assert!(parse_record(r#"{"text": "a", "domain": ""}"#).unwrap_err().contains("domain"));
+        assert!(parse_record(r#"{"text": "a", "source": "x"}"#).unwrap_err().contains("unknown field"));
+    }
 }

@@ -137,7 +137,9 @@ largest tensor twice over) and takes no card. The result is `{"status": "complet
 
 Two more checkpoint actions create a model and pretrain it, for any architecture that declares a from-scratch
 initialization (`ouro`, `qwen3`, `qwen35`, `qwen35moe`; the SDK's `brain::from_scratch_architectures` lists them). The sequence is
-`init_model`, then `pretrain`, then `full_train` on chat records, each installing its checkpoint for the next.
+`init_model`, then `pretrain`, then `full_train` on chat records, each installing its checkpoint for the next;
+`tokenize_corpus` prepares a corpus once for every `pretrain` of a tokenizer, and `score_text` scores held-out texts
+under any of the checkpoints.
 
 **`init_model`** learns a byte-level BPE vocabulary on a text corpus, checks a chat template and writes a randomly
 initialised checkpoint. It is host work and takes no card.
@@ -149,7 +151,9 @@ initialised checkpoint. It is host work and takes no card.
 | `tokenizer` | `{"vocab_size": N, "special_tokens": [...], "eos_token": T, "bos_token"?: T, "pad_token"?: T, "split_digits"?: bool}` (required): the vocabulary is the 256 bytes, the merges learned on the corpus, then the special tokens in declared order; the special tokens are matched whole and never learned as pieces, and the eos/bos/pad tokens must be among them. `split_digits` (default off) makes every digit its own pre-token, so a number is read one token per digit and no merge holds a digit; the `tokenizer.json` declares the split (a `Digits` step before the byte-level one) |
 | `chat_template` | the Jinja chat template; without one the model is a base model. It is refused unless it holds to the contract in [Ouro](../../reference/models/ouro.md#the-chat-template-a-from-scratch-model-meets) |
 | `sampling` | a JSON object in `generation_config.json` spelling (`do_sample`, `temperature`, `top_k`, `top_p`, `min_p`, `repetition_penalty`): the sampling the model is served with when a request names none, written into its `generation_config.json` and carried by every checkpoint trained from it (`{"do_sample": false}` serves it greedily). Without it a chat model is served with the chat fallback (temperature 0.7, top-k 20, top-p 0.95). An unknown key or an out-of-range value is refused |
-| `corpus_digest` or the blob `corpus` | the corpus, JSONL with one `{"text": ...}` document per line (exactly one of the two) |
+| `corpus_digest` or the blob `corpus` | the corpus the vocabulary is learned from, JSONL with one `{"text": ...}` document per line |
+| `tokenizer_file_digest` or the blob `tokenizer_file` | an existing `tokenizer.json` (byte-level BPE) imported instead of learning one, byte for byte: its vocabulary size must be the `tokenizer` document's `vocab_size` and every declared special token one of its special tokens, keeping its id. Exactly one of a corpus and a tokenizer file is named |
+| `init` | how the weights are drawn, `{"distribution"?: {"kind": "normal" \| "uniform"} \| {"kind": "truncated_normal", "cutoff": c}, "std"?: s, "residual_depth_factor"?: f \| null, "embedding_std"?: s \| null, "mup"?: {"base_width": w0, "width": w}}`; default the dense decoders' recipe (normal, std 0.02, residual output projections at `std / sqrt(2 L)`). Recorded in `init.json`; the report's `init` states the spec, generator and seed |
 | `tokenizer_bytes` | the vocabulary is learned from at most this many bytes of the first documents (default 64 MiB) |
 | `seed` | the initialization's seed (random when omitted; reported). The same request writes the same files |
 | `install_as`, `resume_key` | as for `full_train` |
@@ -159,13 +163,17 @@ for qwen3), `tokenizer.json`, `tokenizer_config.json` (the template and the spec
 `generation_config.json` (the eos id) and `init.json`, the record of the initialization (`brain.init/v1`: the spec,
 the generator and seed, every parameter's role, distribution, standard deviation, bound and muP learning-rate scale,
 the shared and the vocabulary-dependent parameters). The report adds `arch`, `seed`, `vocab_size`, `merges`, `params`, `config`,
-`tokenizer_digest` and `tool_calls` (the template serves tool calls).
+`tokenizer_digest`, `tool_calls` (the template serves tool calls), `vocabulary` (`learned` or `imported`) and `init`.
 
 **`pretrain`** trains every weight of a base on raw text: each document of the corpus is encoded with the base's own
 tokenizer (special tokens matched whole, so conversations serialized in the model's template train its own tokens)
 and followed by the separator token; the documents become a token corpus ([token corpus format](../../reference/token-corpus.md))
 trained in windows of at most `block` tokens that never cross a document (every token after a document's first is a
-target once per epoch), and a held-out corpus is scored every `eval_every` steps. The report adds `corpus_revision`
+target once per epoch), and a held-out corpus is scored every `eval_every` steps. A JSONL record is `{"text",
+"domain"?, "metadata"?}`; its document is in the corpus domain it names (`text` when it names none). `data.train` may
+instead be the `manifest_digest` of a token corpus `tokenize_corpus` published: the corpus's files are staged from the
+artifact store, each verified against its digest, and a corpus encoded with another tokenizer than the base's is
+refused. The report adds `corpus_revision`
 (the corpus manifest's digest) and `exposure`: tokens `forwarded`, `loss`, `update` (in applied steps), `discarded`
 (in skipped steps) and `unique`, and per domain the loss tokens, trainable tokens, effective `epochs` and the
 delivered share. `data` is `{"train":
@@ -219,11 +227,15 @@ The step frame of an evaluating
 step carries `eval_loss`; the report adds `evaluations` (`[{step, train_loss, eval_loss}]`),
 `documents`, `held_out_documents`, `held_out_tokens`, `separator` and `separator_id`, and:
 
-- `resolved`: every setting the run trained with, defaults included (`arch`, `steps`, `batch`, `block`,
-  `grad_accum`, `optimizer` `{rule, lr, weight_decay, beta1, beta2, eps, grad_clip}`, `schedule` `{kind, unit,
-  warmup, decay_steps, peak_lr, min_lr}`, `eval_every`, `eval_batches`, `separator`, `seed`, `exit_entropy`,
-  `train_precision`, `sharding`, `world_size`, `stages`, `strict_updates`, `checkpoint_every`); `validate_only`
-  answers the same document under `resolved`, with `seed` null when the request names none;
+- `resolved`: every setting the run trained with, defaults included, each param by its own name (`base`, `arch`,
+  `steps`, `batch`, `block`, `grad_accum`, `lr`, `min_lr`, `warmup`, `weight_decay`, `grad_clip`, `objectives`,
+  `teacher`, `eval_every`, `eval_batches`, `separator`, `seed`, `exit_entropy`, `train_precision`, `cards`, `job`,
+  `sharding`, `world_size`, `stages`, `strict_updates`, `checkpoint_every`, `budget`, `mixture` `{weights,
+  exhaustion}`, `mixture_exhaustion`, `checkpoint_at`), `optimizer` `{rule, lr, weight_decay, beta1, beta2, eps,
+  grad_clip}` (a selected rule as `{spec, lr, weight_decay, grad_clip, groups}`, `groups` the parameter groups it
+  resolved over the model's tensors: per group its rule, `lr_scale`, tensors and parameters) and `schedule` `{kind,
+  unit, warmup, decay_steps, peak_lr, min_lr}`; `validate_only` answers the same document under `resolved`, with
+  `seed` null when the request names none and no `groups` (they resolve when the model is built);
 - `updates`: `{attempted, applied, skipped_nonfinite, declined, counted_from_step}` over the whole run, a resumed
   run's earlier steps included (a step whose loss or gradient is not finite is attempted and skipped, never applied);
 - `tokens`: `{corpus, forwarded, loss, scope, counted_from_step}`: the training corpus's tokens, the tokens the
@@ -240,7 +252,52 @@ step carries `eval_loss`; the report adds `evaluations` (`[{step, train_loss, ev
 - `hardware`: the backend, adapter, device capabilities, CPU, memory, OS and build the run ran on;
 - `control`: the run-control settings in force (`lr_scale`, `stop_after`, `domain_weights`) and every update the run
   took with the step it took effect after (`history`, a refused update with its `refused` reason). A served run is
-  not steered (the SDK's `brain::Pretrain::run_control` is), so it reports none.
+  not steered (the SDK's `brain::Pretrain::run_control` is), so it reports none;
+- `checkpoints`: the checkpoints kept at the run's milestones (`checkpoint_at`), each `{step, tokens, flops, digest,
+  weights_sha256, installed_as?, served?, scored?}` (below).
+
+`checkpoint_at` (a JSON document, `{"steps"?: [N], "tokens"?: [N], "score"?: bool}`, at most 64 milestones) keeps
+the weights after the step that reaches each milestone: a step count between 1 and `steps`, or a token count (the
+first step whose forwarded tokens, over every rank, reach it: `batch x block x grad_accum x ranks` a step). Each is
+exported and published like the final checkpoint: `digest` is its manifest's in the artifact store, `tokens` and
+`flops` (the training FLOPs spent to reach it, forward, backward, recompute and optimizer as `work.flops` prices
+them; null where the architecture has no pricer) say what it cost, and with `install_as` it is installed as
+`local/<install_as>-step-<step>`, a base a new `pretrain` starts from: a fork, its own run with its own identity,
+never a resume of this one. With `score` (which needs `held_out`) each kept checkpoint scores the held-out texts as
+`score_text` does, and `scored` is `{texts, domains: {<domain>: {texts, tokens, bytes, nll, bits_per_byte}},
+digest}`, `digest` naming the per-text, per-token values (`brain.text-scores/v1`) in the artifact store. A resumable
+run keeps its milestone checkpoints in its run record until its result is recorded, so a resumed run publishes the
+ones an earlier attempt kept. A milestone outside the run, more than 64, an empty document or `score` without
+`held_out` is refused at submission.
+
+`mixture` (a JSON object `{"<domain>": weight, ...}`) draws the training documents from the corpus's domains at
+these shares instead of shuffled epochs (smooth weighted round robin: within one document of the requested share at
+every point of the run); a domain left out is not trained and every named one must be a domain of the corpus.
+`mixture_exhaustion` says what a domain that has delivered every document once does: `repeat` (default: a fresh
+shuffled epoch of it, counted in its `epochs`), `renormalize` (it is dropped and its weight shared among the others)
+or `error` (the run stops naming it). The report's `exposure.domains` states each domain's `requested_share` and
+`delivered_share`. A weight that is not finite or below 0, all weights 0, or a policy outside the three is refused at
+submission, and a domain the corpus does not declare when the corpus is staged.
+
+**`tokenize_corpus`** encodes a JSONL corpus (`data` `{"train": SRC}`, the blob `dataset`) with a base's tokenizer
+into a token corpus ([format](../../reference/token-corpus.md)): each document followed by the separator `pretrain`
+uses (`separator`, default the vocabulary's document separator), in its record's domain, shards closed at
+`shard_tokens` tokens (default 16 Mi). Every file of the corpus is published to the artifact store and listed in a
+manifest; the report is `{manifest_digest, corpus_revision, tokenizer_digest, separator, documents, tokens, shards,
+domains: {<domain>: {documents, tokens}}, files}`, and `manifest_digest` is what `pretrain` takes as `data.train`.
+It is host work (no card); `resume_key` makes it idempotent, a completed key answering with its recorded result.
+
+**`score_text`** gives the per-token log-probabilities (natural log) a base assigns texts, so models with different
+tokenizers compare in bits per byte. `data` is `{"texts": SRC}` (the blob `texts`), JSONL `{"text", "domain"?}`, at
+most 256 texts and 1 Mi tokens. Each text is preceded by the separator as context only, so every one of its tokens is
+predicted; a text longer than `block` (default the smaller of 1024 and the model's positions) is scored in
+consecutive windows, every token once, its context restarting at a window boundary. The report is `{arch,
+base_digest, block, separator, texts: [{source, domain, tokens, bytes, nll}], domains: {<domain>: {texts, tokens,
+bytes, nll, bits_per_byte}}}`, `source` the `sha256:` of the text's UTF-8 bytes; with `per_token`, each text's
+`token_ids` and `token_logprobs` are in `scores.json` (`brain.text-scores/v1`), published and listed in `files` and
+`scores_digest` (the output blob `scores` on a server without an artifact store). `rows` windows are scored a
+forward, on the full-parameter build of an architecture whose trainer reads out per-token log-probabilities (the
+qwen3 and qwen35 families today; another is refused by name).
 
 Every step frame (of every training action) carries `work` (that step's phase seconds, `useful_tokens`,
 `computed_tokens`, `supervised_positions`, `device_peak_bytes`, null when the backend does not account for its

@@ -394,6 +394,49 @@ products than dense, routing included, differentiates exactly what it attended a
 kernel (so a GPU runs it and it can be tuned), the selection's index tensors on the device, Nestor in qwen3/ouro, and a
 CLI/served switch.
 
+Served contract, integration pass (2026-12-23, `pt/served`):
+- PT-B27 milestone checkpoints: `model::Publication::at` hands the weights over after named step counts (beside
+  `every`); `brain::Pretrain::checkpoint_at(CheckpointAt {steps, tokens, score})` turns token milestones into steps
+  (`batch x block x grad_accum x world` a step), exports each through `FullRun`'s versions into `milestones_dir`
+  (the run record's `milestones/` for a resumable served run, so a resumed attempt publishes the ones an earlier one
+  kept) and lists `MilestoneCheckpoint {step, tokens, flops, weights_digest, scored}` (FLOPs from
+  `work_ledger::Pricing::training_flops`). Served `checkpoint_at` publishes each, installs it as
+  `<install_as>-step-<N>` (a fork base, a new run identity) and, with `score`, scores the held-out texts under it
+  (`scored.domains` totals and a published `brain.text-scores/v1` file). Tests: `model` lib
+  `train::tests::weights_are_published_at_the_milestone_steps_a_publication_names`, `trainjob`
+  `it::pretrain::milestone_checkpoints_are_published_installed_scored_and_forked_from` (steps and tokens milestones,
+  FLOPs linear in steps, last milestone equals the final weights, a fork's `base_digest` is the milestone's weights,
+  scores agree with `score_text`, door refusals).
+- `score_text` / `brain::TextScoring`: per-token log-probabilities through the full-parameter build's own forward
+  (`ChatEntry::score_texts`, `TokenObjectives::batch_token_logprobs`), the separator as context, long texts in
+  consecutive windows (every token once); 256 texts and 1 Mi tokens a job; totals inline, per-token values in a
+  published `scores.json`. Test `trainjob` `it::score_text` (agrees with `brain::score_tokens`, the inference
+  forward, within 1e-3; door refusals). Families without per-token log-probabilities (ouro) are refused by name.
+- `tokenize_corpus` / `brain::TokenizeCorpus`: JSONL records now take a `domain` (`data::text_record::parse_record`;
+  `text` when absent) and `from_scratch::encode_jsonl` declares the domains in first-seen order (unchanged bytes for
+  a corpus without domains); the corpus directory is published as a checkpoint-format manifest, and `pretrain`
+  stages a `data.train` digest that is such a manifest as the directory (`tokenize::stage_token_corpus`).
+- PT-B05 `mixture`: `model::FitOpts::mixture` (`DomainMixture`, in the resume fingerprint) makes `CausalLmFit` draw
+  through `causal_lm_mixture`; SDK `Pretrain::mixture`, served `mixture` + `mixture_exhaustion` (default `repeat`).
+- PT-B17 served `init_model` takes `init` (`InitSpec`, validated) and an imported `tokenizer.json`
+  (`tokenizer_file_digest` or blob), exactly one of it and a corpus.
+- PT-B02 `resolved` states every declared setting by its param name (`lr`, `min_lr`, `warmup`, `weight_decay`,
+  `grad_clip`, `objectives`, `mixture`, `checkpoint_at`; served adds `base`, `teacher`, `cards`, `job`,
+  `mixture_exhaustion`) and `resolved.optimizer.groups` from `FitReport::optimizer_groups` (the host optimizer's
+  `resolved_json`). Test `trainjob` `it::pretrain::a_tokenized_corpus_trains_by_its_manifest_under_a_domain_mixture`
+  (idempotent tokenize, pretrain by manifest digest, requested/delivered shares, resolved groups, refusals).
+- Decided, not built here: a served run-control action (PT-B16) does not fit the action model: a control request
+  must reach the one running job of its caller, and an action invocation carries no job id and is not owner-scoped;
+  it belongs on the job surface as `POST /v1/jobs/{id}/control` (D-Bus `Control(id, update)`), resolved through
+  `JobRegistry::get_owned` like cancel, delivering a `ControlUpdate` to the run's `RunControl` (the residency job
+  needs a per-job control channel). Until then an orchestrator applies a mixture per segment. Ensemble teacher
+  (mean of several teachers' distributions as the `distill` target) is tractable on CPU (the term's target is a
+  host distribution already) but `model::objectives` is being changed on `pt/objectives`; it is left to that
+  workstream. The served pretrain utility probe needs `Pretrain::utility_probe`, which is on `pt/objectives`, not
+  main. The `progress.json` an orchestrator's job launcher asks of a `brain train pretrain` worker (`{"step",
+  "seconds"}` beside commit manifests in an attempt directory) has no brain contract yet: the CLI run of an action has
+  no attempt directory; open below.
+
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
 
@@ -471,9 +514,7 @@ Done (WP-02 token data, data part of WP-09):
   schedule is claimed or tested.
 
 Open from WP-02/WP-09 data:
-- The served `pretrain` names its corpus by blob digest (one JSONL file): a token corpus is a directory of
-  digests, so `data.train` as a corpus manifest by digest needs the artifact store to stage a manifest's files;
-  `mixture` is reachable through `model::causal_lm_mixture` only (not yet a `Pretrain`/served parameter).
+- A held-out token corpus by manifest digest (`data.held_out` stages JSONL only; `train` takes either).
 - Packed rows with a segment mask and position reset on qwen3 and ouro (needs their attention to read
   `Batch::LmPacked`); a document index read lazily for corpora past 2^26 documents; encoding a JSONL corpus
   one document at a time is single-threaded.
@@ -487,9 +528,11 @@ Open from WP-02/WP-09 data:
 `cards`/`job`/`sharding` (the `full_train` grammar), `budget` (`{"max_tokens", "max_seconds"}`, stopping
 at a step boundary), `data.train` may name a token-shard manifest by digest as well as JSONL, `mixture`
 (domain weights over a manifest's domains), `objectives` (auxiliary terms with weights), `validate_only`,
-`checkpoint_at` (`{"steps": [...], "tokens": [...]}`: keep the weights at each milestone, published like the
-final checkpoint; the report lists them as `checkpoints: [{"step", "tokens", "flops", "digest"}]`), and a
-service action `tokenize_corpus` (JSONL or a prepared corpus plus a tokenizer, to a token-shard manifest).
+`checkpoint_at` (`{"steps": [...], "tokens": [...], "score"?: bool}`: keep the weights at each milestone, published
+like the final checkpoint; the report lists them as `checkpoints: [{"step", "tokens", "flops", "digest",
+"weights_sha256", "installed_as"?, "scored"?}]`), and the service actions `tokenize_corpus` (JSONL plus a base's
+tokenizer, to a published token-shard manifest) and `score_text` (per-token log-probabilities of texts). All of it is
+served (2026-12-23, Status); an orchestrator's contract test pins a real report of it.
 The report gains `resolved` (every effective setting, defaults included, plus the optimizer's resolved
 parameter groups), `updates` (`attempted`, `applied`, `skipped_nonfinite`), `tokens` (`forwarded`,
 `loss`, `update`, `unique`, `epochs`, per-domain exposure), `work` (`flops` with `classification`
@@ -537,8 +580,13 @@ WP-10 accounting (B-037..B-041)
   reporting `PipelineStepReport` per step; PipeTempo driven from the fit loop (its segments are a driver of
   their own) and with the run's optimizer rules instead of AdamW; stages on separate cards or processes.
 - PT-B26 (rest) Nestor's device path (a WGSL kernel) and the larger families opting in; gpt2 runs it on the host.
-- PT-B27 Milestone checkpoints (`checkpoint_at`) and the `tokenize_corpus` action of the served contract,
-  each kept checkpoint resumable as a fork (a new run identity) distinct from an exact resume.
+- PT-B16 served run control: `POST /v1/jobs/{id}/control` (owner-scoped like cancel) delivering a `ControlUpdate`
+  to the running pretrain's `RunControl`; then an orchestrator's mixture control applies within a run.
+- `brain train pretrain` (the CLI run of the action by a job launcher) writing `progress.json` (`{"step", "seconds"}`)
+  beside the launcher's commit manifests in its attempt directory, with the contract of that directory defined.
+- Ensemble teacher for `distill` (mean of several teachers' distributions), after `pt/objectives` lands.
+- Served utility probe in `pretrain` (`data` slots for candidate and target corpora), after `Pretrain::utility_probe`
+  lands from `pt/objectives`.
 
 ## Needs a GPU run or hardware
 

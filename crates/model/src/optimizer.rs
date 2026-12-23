@@ -497,6 +497,13 @@ pub struct HostOptimizer {
     seed: u64,
 }
 
+impl HostOptimizer {
+    /// The parameter groups this optimizer resolved, as [`resolved_json`] states them.
+    pub fn resolved(&self) -> serde_json::Value {
+        resolved_json(&self.params)
+    }
+}
+
 /// The parameter access a host step needs (a model's `read_weight`, `write_weight` and `read_grad`).
 pub trait HostParams {
     fn read_weight(&self, name: &str) -> Vec<f32>;

@@ -82,6 +82,17 @@ impl Pricing {
     }
 }
 
+impl Pricing {
+    /// The training work of the first `applied` updates that forwarded `forwarded_tokens` tokens in rows of `block`:
+    /// forward, backward, recomputation and optimizer, as [`Self::ledger`] prices them; `None` when the architecture's
+    /// training build has no pricer. What a milestone checkpoint reports as the FLOPs spent to reach it (evaluation
+    /// excluded).
+    pub(crate) fn training_flops(&self, forwarded_tokens: u64, block: u32, applied: u32, recompute: bool) -> Option<u64> {
+        let ledger = self.ledger(forwarded_tokens, block, applied, 0, recompute);
+        ["forward", "backward", "recompute", "optimizer"].iter().map(|kind| ledger[*kind]["flops"].as_u64()).sum()
+    }
+}
+
 /// The configuration of the checkpoint `open`: its directory's `config.json`, or the config its weights file embeds.
 fn config_of(open: &Path) -> Result<serde_json::Value, String> {
     if open.is_dir() {

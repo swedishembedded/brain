@@ -529,6 +529,113 @@ pub struct Pretrain {
     budget: model::Budget,
     clock: Option<std::sync::Arc<dyn model::RunClock>>,
     control: Option<model::RunControl>,
+    checkpoint_at: CheckpointAt,
+    milestones_dir: Option<PathBuf>,
+    mixture: Option<model::DomainMixture>,
+}
+
+/// The milestones whose weights a pretraining run keeps ([`Pretrain::checkpoint_at`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckpointAt {
+    /// Step counts, each between 1 and the run's steps.
+    #[serde(default)]
+    pub steps: Vec<u32>,
+    /// Token counts (forwarded over every rank): the checkpoint is the first step whose tokens reach each, within the
+    /// run.
+    #[serde(default)]
+    pub tokens: Vec<u64>,
+    /// Score the held-out corpus's texts under each kept checkpoint ([`crate::TextScoring`]).
+    #[serde(default)]
+    pub score: bool,
+}
+
+/// The most milestones one run keeps.
+pub const MAX_MILESTONES: usize = 64;
+
+impl CheckpointAt {
+    /// Whether no milestone is named.
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty() && self.tokens.is_empty()
+    }
+
+    /// The step counts the milestones name for a run of `steps` steps forwarding `per_step` tokens a step, ascending
+    /// and each once; a milestone outside the run is refused by name.
+    fn steps_of(&self, steps: u32, per_step: u64) -> Result<Vec<u32>> {
+        if self.steps.len() + self.tokens.len() > MAX_MILESTONES {
+            return Err(Error::InvalidRequest(format!("Pretrain: checkpoint_at names {} milestones; at most {MAX_MILESTONES}", self.steps.len() + self.tokens.len())));
+        }
+        if self.score && self.is_empty() {
+            return Err(Error::InvalidRequest("Pretrain: checkpoint_at scores the checkpoints it keeps, and names no milestone".to_string()));
+        }
+        let mut at = Vec::with_capacity(self.steps.len() + self.tokens.len());
+        for &step in &self.steps {
+            if step == 0 || step > steps {
+                return Err(Error::InvalidRequest(format!("Pretrain: checkpoint_at step {step} is not between 1 and the run's {steps} steps")));
+            }
+            at.push(step);
+        }
+        for &tokens in &self.tokens {
+            let step = tokens.div_ceil(per_step.max(1));
+            if tokens == 0 || step > u64::from(steps) {
+                return Err(Error::InvalidRequest(format!("Pretrain: checkpoint_at tokens {tokens} is not reached by a run of {steps} steps of {per_step} tokens")));
+            }
+            at.push(step as u32);
+        }
+        at.sort_unstable();
+        at.dedup();
+        Ok(at)
+    }
+}
+
+/// Mixture weights a run can draw by: at least one domain, each named once with a finite weight of at least 0, some
+/// weight above 0 (the domains themselves are checked against the corpus when it is opened).
+fn check_mixture_weights(weights: &[(String, f64)]) -> Result<()> {
+    if weights.is_empty() || weights.len() > data::token_shard::MAX_DOMAINS {
+        return Err(Error::InvalidRequest(format!("Pretrain: mixture weighs 1 to {} domains, not {}", data::token_shard::MAX_DOMAINS, weights.len())));
+    }
+    for (i, (name, weight)) in weights.iter().enumerate() {
+        if !(weight.is_finite() && *weight >= 0.0) {
+            return Err(Error::InvalidRequest(format!("Pretrain: mixture weight of {name:?} is {weight}; a weight is finite and at least 0")));
+        }
+        if weights[..i].iter().any(|(n, _)| n == name) {
+            return Err(Error::InvalidRequest(format!("Pretrain: mixture names {name:?} twice")));
+        }
+    }
+    if weights.iter().all(|(_, w)| *w == 0.0) {
+        return Err(Error::InvalidRequest("Pretrain: mixture gives no domain any weight".to_string()));
+    }
+    Ok(())
+}
+
+/// A checkpoint a run kept at a milestone ([`Pretrain::checkpoint_at`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MilestoneCheckpoint {
+    /// Updates applied when it was kept.
+    pub step: u32,
+    /// Tokens forwarded to reach it, over every rank.
+    pub tokens: u64,
+    /// The training FLOPs spent to reach it (forward, backward, recompute, optimizer); `None` where the architecture
+    /// has no training pricer.
+    pub flops: Option<u64>,
+    /// The exported checkpoint directory.
+    pub dir: PathBuf,
+    /// `sha256:<hex>` of its weights file.
+    pub weights_digest: String,
+    /// The held-out texts it scored, when [`CheckpointAt::score`].
+    pub scored: Option<crate::TextScores>,
+}
+
+impl MilestoneCheckpoint {
+    /// The checkpoint as a report lists it: its step, tokens, FLOPs, weights digest and, when scored, the held-out
+    /// totals per domain.
+    pub fn report(&self) -> serde_json::Value {
+        let scored = self.scored.as_ref().map(|s| {
+            let domains: serde_json::Map<String, serde_json::Value> = s.by_domain().into_iter().map(|(name, d)| (name, serde_json::json!({"texts": d.texts, "tokens": d.tokens, "bytes": d.bytes, "nll": d.nll, "bits_per_byte": d.bits_per_byte()}))).collect();
+            serde_json::json!({"texts": s.texts.len(), "domains": domains})
+        });
+        serde_json::json!({"step": self.step, "tokens": self.tokens, "flops": self.flops, "weights_sha256": self.weights_digest, "scored": scored})
+    }
 }
 
 /// The documents a pretraining run measures as it trains ([`Pretrain::utility_probe`]).
@@ -597,12 +704,15 @@ pub struct PretrainOutcome {
     /// (`calculated`/`estimated`/`unknown`, an unknown figure `null`), with the comparison against 6ND.
     pub operations: serde_json::Value,
     /// The hardware and software the run ran on (backend, adapter, device capabilities, CPU, memory, OS, build).
-    pub hardware: serde_json::Value,    /// Each linear's emulated low-precision GEMM numerics, every line saying "emulated"; `None` when every GEMM ran in
+    pub hardware: serde_json::Value,
+    /// Each linear's emulated low-precision GEMM numerics, every line saying "emulated"; `None` when every GEMM ran in
     /// f32 (the run's `train_precision` names none).
     pub emulated_gemm: Option<String>,
     /// The utility measurements this call took ([`Pretrain::utility_probe`]): the steps completed at each, and each
     /// candidate document's loss and gradient utility against the target, with what the measurement cost.
     pub utility: Vec<(u32, crate::utility_fit::DocumentUtilityReport)>,
+    /// The checkpoints kept at the run's milestones, by step ([`Pretrain::checkpoint_at`]); empty without milestones.
+    pub checkpoints: Vec<MilestoneCheckpoint>,
 }
 
 impl PretrainOutcome {
@@ -658,6 +768,7 @@ impl PretrainOutcome {
                 "max_seconds": self.resolved["budget"]["max_seconds"],
                 "stopped": ledger.budget_stop.map(|stop| stop.to_json()),
             },
+            "checkpoints": self.checkpoints.iter().map(MilestoneCheckpoint::report).collect::<Vec<_>>(),
         })
     }
 }
@@ -735,7 +846,45 @@ impl Pretrain {
             budget: model::Budget::default(),
             clock: None,
             control: None,
+            checkpoint_at: CheckpointAt::default(),
+            milestones_dir: None,
+            mixture: None,
         }
+    }
+
+    /// Draw the training documents from a mixture of the corpus's domains instead of shuffled epochs: each named domain
+    /// at its requested share of the records (smooth weighted round robin, delivered within one record of the share at
+    /// every prefix), a domain left out not trained, and `exhaustion` saying what a domain that has delivered every
+    /// document once does ([`crate::Exhaustion`]). The report's exposure states each domain's requested and delivered
+    /// share and epochs. A JSONL corpus's domains are its records' `domain`s (`text` when a record names none). Part of
+    /// the run's resume identity.
+    pub fn mixture(mut self, weights: Vec<(String, f64)>, exhaustion: crate::Exhaustion) -> Self {
+        self.mixture = Some(model::DomainMixture { weights, exhaustion });
+        self
+    }
+
+    /// Keep the weights at these milestones (see [`CheckpointAt`]): each exported like the final checkpoint after the
+    /// step that reaches it, listed in [`PretrainOutcome::checkpoints`] with its tokens, FLOPs and weights digest and,
+    /// with `score`, the held-out texts it scores. A kept checkpoint is a base a new run starts from (a fork, a new run
+    /// identity), never a resume of this one. Not part of the resume identity: it changes what is kept, not what is
+    /// trained.
+    pub fn checkpoint_at(mut self, at: CheckpointAt) -> Self {
+        self.checkpoint_at = at;
+        self
+    }
+
+    /// Where the milestone checkpoints are written, as `step-<N>` directories (default `milestones` in the out
+    /// directory). A resumed run finds the ones its earlier attempts kept here, so a caller whose out directory does
+    /// not outlive an attempt names one that does.
+    pub fn milestones_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.milestones_dir = Some(dir.into());
+        self
+    }
+
+    /// Tokens one step forwards over every rank: rows of `block` tokens, `batch` a micro-batch, `grad_accum`
+    /// micro-batches a step.
+    fn tokens_per_step(&self) -> u64 {
+        u64::from(self.batch) * u64::from(self.block) * u64::from(self.grad_accum) * self.parallel.as_ref().map_or(1, crate::DataParallel::world) as u64
     }
 
     /// Steer the run while it trains through `handle` ([`crate::RunControl`]): every [`crate::ControlUpdate`] sent
@@ -969,6 +1118,7 @@ impl Pretrain {
     /// The refusal [`Self::run_with`] would give for the same settings, before it reads anything else.
     pub fn check(&self) -> Result<PretrainPlan> {
         let base = self.resolve()?;
+        self.milestone_steps()?;
         let (separator, separator_id) = self.separator_of(&PretrainBase::read_tokenizer(&base.model_dir)?)?;
         let (opts, exit_entropy) = self.plan(&base.chat, base.teacher.as_deref(), self.seed.unwrap_or_default())?;
         let resolved = self.resolved(&base.arch, &opts, &separator, self.seed);
@@ -1011,7 +1161,7 @@ impl Pretrain {
         let chat = chat_entry(arch)?;
         self.layout().check("Pretrain", &chat)?;
         let open = (chat.checkpoint_path)(&weights, &model_dir);
-        if let Some(positions) = positions_of(&open) {
+        if let Some(positions) = crate::full_finetune::positions_of(&open) {
             if u64::from(self.block) > positions {
                 return Err(Error::InvalidRequest(format!("Pretrain: block {} is longer than the model's {positions} positions", self.block)));
             }
@@ -1026,6 +1176,11 @@ impl Pretrain {
             (None, false) => None,
         };
         Ok(PretrainBase { arch: arch.to_string(), chat, open, model_dir, teacher })
+    }
+
+    /// The milestone steps, checked: within the run and at most [`MAX_MILESTONES`].
+    fn milestone_steps(&self) -> Result<Vec<u32>> {
+        self.checkpoint_at.steps_of(self.steps, self.tokens_per_step())
     }
 
     fn layout(&self) -> FullLayout<'_> {
@@ -1045,6 +1200,9 @@ impl Pretrain {
 
     /// The optimiser's validated options with `seed`, and the exit-entropy weight they carry.
     fn plan(&self, chat: &crate::chat_trainer::ChatEntry, teacher: Option<&Path>, seed: u64) -> Result<(model::FitOpts, f32)> {
+        if let Some(mixture) = &self.mixture {
+            check_mixture_weights(&mixture.weights)?;
+        }
         let exit_entropy = crate::full_finetune::exit_entropy_for(chat, self.exit_entropy, PRETRAIN_EXIT_ENTROPY)?;
         let requested = self.layout().apply(model::FitOpts {
             batch_size: self.batch,
@@ -1067,6 +1225,7 @@ impl Pretrain {
             teacher: teacher.map(Path::to_path_buf),
             optimizer: self.optimizer.clone(),
             schedule: self.schedule.clone(),
+            mixture: self.mixture.clone(),
             ..fit_opts(self.steps, self.block, self.lr, seed)
         });
         let opts = model::training_plan::ValidatedTrainingPlan::build(requested, &[]).map_err(|e| Error::InvalidRequest(format!("Pretrain: {e}")))?.into_opts();
@@ -1093,6 +1252,13 @@ impl Pretrain {
                 Some(schedule) => serde_json::json!({"spec": schedule.to_json(), "peak_lr": opts.lr}),
                 None => serde_json::json!({"kind": "warmup_cosine", "unit": "steps", "warmup": opts.warmup, "decay_steps": opts.decay_iters, "peak_lr": opts.lr, "min_lr": opts.min_lr}),
             },
+            // The scalar settings by the names a request gives them, as the run took them.
+            "lr": opts.lr,
+            "min_lr": opts.min_lr,
+            "warmup": opts.warmup,
+            "weight_decay": opts.weight_decay,
+            "grad_clip": opts.grad_clip,
+            "objectives": opts.objectives,
             "eval_every": opts.eval_interval,
             "eval_batches": opts.eval_batches,
             "separator": separator,
@@ -1105,6 +1271,8 @@ impl Pretrain {
             "strict_updates": opts.strict_updates,
             "checkpoint_every": self.checkpoint_every,
             "budget": {"max_tokens": opts.budget.max_tokens, "max_seconds": opts.budget.max_seconds},
+            "mixture": opts.mixture.as_ref().map(|m| serde_json::json!({"weights": m.weights.iter().map(|(d, w)| (d.clone(), serde_json::json!(w))).collect::<serde_json::Map<_, _>>(), "exhaustion": format!("{:?}", m.exhaustion).to_lowercase()})),
+            "checkpoint_at": {"steps": self.checkpoint_at.steps, "tokens": self.checkpoint_at.tokens, "score": self.checkpoint_at.score},
         })
     }
 
@@ -1121,8 +1289,13 @@ impl Pretrain {
         if self.eval_every > 0 && self.held_out.is_none() {
             return Err(Error::InvalidRequest("Pretrain: eval_every needs a held-out corpus".to_string()));
         }
+        if self.checkpoint_at.score && self.held_out.is_none() {
+            return Err(Error::InvalidRequest("Pretrain: checkpoint_at scores the held-out corpus under each kept checkpoint, and the run has none".to_string()));
+        }
         // Every check that needs no corpus and no weight comes first: a refused run reads and writes nothing.
         let PretrainBase { arch, chat, open, model_dir, teacher } = self.resolve()?;
+        let milestones = self.milestone_steps()?;
+        let milestones_dir = self.milestones_dir.clone().unwrap_or_else(|| out_dir.join("milestones"));
         let tok_path = model_dir.join("tokenizer.json");
         let tok = PretrainBase::read_tokenizer(&model_dir)?;
         let (separator, separator_id) = self.separator_of(&tok)?;
@@ -1203,13 +1376,40 @@ impl Pretrain {
             terms.clone_from(&p.terms);
             on_progress(p);
         };
-        let trained = run.train_and_export(cancel, &mut on_step, None)?;
-        let resolved = self.resolved(&arch, &opts, &separator, Some(seed));
+        // A milestone's checkpoint is exported where the run's versions go and stays there: nothing more to hand on.
+        let mut keep = |_: u32, _: &Path| -> std::io::Result<()> { Ok(()) };
+        let versions = (!milestones.is_empty()).then(|| crate::full_finetune::Versions { every: 0, at: milestones.clone(), initial: false, dir: Some(milestones_dir.clone()), publish: &mut keep });
+        let trained = run.train_and_export(cancel, &mut on_step, versions)?;
+        let mut resolved = self.resolved(&arch, &opts, &separator, Some(seed));
+        // A selected optimizer's groups resolve over the model's own tensors inside the fit loop: stated as resolved.
+        if let Some(groups) = &trained.report.optimizer_groups {
+            resolved["optimizer"]["groups"] = groups.clone();
+        }
         let ledger = trained.report.ledger.clone();
         let params = crate::full_finetune::param_count(&open)?;
         let eval_rows = trained.report.evaluations.len() as u64 * u64::from(self.eval_batches) * u64::from(self.batch);
         let recompute = matches!(self.precision.activations, Some(model::saved::SavedPolicy::Recompute));
-        let operations = crate::work_ledger::Pricing::of(&arch, &open, self.block, params).ledger(ledger.forwarded_tokens, self.block, ledger.applied, eval_rows, recompute);
+        let pricing = crate::work_ledger::Pricing::of(&arch, &open, self.block, params);
+        let operations = pricing.ledger(ledger.forwarded_tokens, self.block, ledger.applied, eval_rows, recompute);
+        // The milestones the run reached, each exported by this attempt or an earlier one of the same run.
+        let reached = if trained.status == FineTuneStatus::Completed && self.parallel.as_ref().is_none_or(|p| p.rank() == 0) { milestones.iter().copied().filter(|&m| m <= trained.report.steps_completed).collect() } else { Vec::new() };
+        let mut checkpoints = Vec::with_capacity(reached.len());
+        for step in reached {
+            let dir = milestones_dir.join(format!("step-{step}"));
+            if !dir.is_dir() {
+                return Err(Error::Backend(format!("Pretrain: the checkpoint at step {step} was not kept in {} (the run resumed past it from another milestones directory)", milestones_dir.display())));
+            }
+            let tokens = u64::from(step) * self.tokens_per_step();
+            let scored = match (&self.held_out, self.checkpoint_at.score) {
+                (Some(held_out), true) => {
+                    let scoring = crate::TextScoring::from_pretrained(crate::finetune::utf8(&dir)?).arch(arch.as_str()).separator(separator.as_str()).block(self.block).rows(self.batch).texts(held_out);
+                    let scoring = if self.placed { scoring.placed(true) } else { scoring.device(self.device.clone()) };
+                    Some(scoring.run()?)
+                }
+                _ => None,
+            };
+            checkpoints.push(MilestoneCheckpoint { step, tokens, flops: pricing.training_flops(tokens, self.block, step, recompute), weights_digest: digest(&crate::full_finetune::weights_file_of(&dir))?, dir, scored });
+        }
         let hardware = crate::work_ledger::hardware(if set.gpus.is_empty() { "cpu" } else { "gpu" });
         Ok(PretrainOutcome {
             status: trained.status,
@@ -1247,6 +1447,7 @@ impl Pretrain {
             hardware,
             emulated_gemm: trained.report.emulated_gemm.clone(),
             utility: trained.report.utility.iter().map(|(step, r)| (*step, crate::utility_fit::DocumentUtilityReport::of(r.clone(), seed, self.block, self.batch))).collect(),
+            checkpoints,
         })
     }
 }
@@ -1273,8 +1474,8 @@ struct TextCorpus<'a> {
 impl TextCorpus<'_> {
     /// Make `source` the `split` of the prepared dataset `prepared`: a token corpus directory
     /// ([`data::token_shard`]) is opened against the checkpoint's tokenizer and verified; a JSONL file is encoded a
-    /// document at a time into a corpus under `prepared` (each document followed by the separator, one domain
-    /// `text`), streamed so memory does not grow with the corpus.
+    /// document at a time into a corpus under `prepared` (each document followed by the separator, in its record's domain,
+    /// `text` when it names none), streamed so memory does not grow with the corpus.
     fn prepare(&self, source: &Path, prepared: &Path, split: &str) -> Result<PreparedCorpus> {
         let io = |e: std::io::Error| Error::Backend(format!("{}: {e}", source.display()));
         for stale in ["u32.bin", "bin", "corpus.json"] {
@@ -1302,29 +1503,48 @@ impl TextCorpus<'_> {
         Ok(PreparedCorpus { documents: corpus.documents().len(), tokens: corpus.tokens(), revision: corpus.revision().to_string() })
     }
 
-    /// Encode the JSONL corpus at `path` (`{"text": ...}` per line, blank lines skipped) into a token corpus at `out`.
+    /// Encode the JSONL corpus at `path` into a token corpus at `out` ([`encode_jsonl`]).
     fn encode(&self, path: &Path, out: &Path) -> Result<()> {
-        use std::io::BufRead;
-        let refuse = |at: usize, why: String| Error::Backend(format!("{}: line {}: {why}", path.display(), at + 1));
-        let file = std::fs::File::open(path).map_err(|e| Error::Backend(format!("{}: {e}", path.display())))?;
-        let spec = data::token_shard::CorpusSpec { tokenizer: self.tokenizer.to_string(), vocab_size: self.vocab as u64, domains: vec!["text".to_string()], shard_tokens: PRETRAIN_SHARD_TOKENS };
-        let mut writer = data::token_shard::CorpusWriter::create(out, spec).map_err(|e| Error::Backend(e.to_string()))?;
-        for (at, line) in std::io::BufReader::new(file).lines().enumerate() {
-            let line = line.map_err(|e| refuse(at, e.to_string()))?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            let text = data::text_record::parse_line(&line).map_err(|e| refuse(at, e))?;
-            let mut ids = data::tokenizer::Tokenizer::encode(self.tok, &text);
-            ids.push(self.separator_id);
-            writer.push_document(data::token_shard::source_digest(text.as_bytes()), "text", &ids).map_err(|e| refuse(at, format!("{e} (separator {:?})", self.separator)))?;
+        encode_jsonl(self.tok, self.separator, self.separator_id, self.tokenizer, self.vocab, path, out, PRETRAIN_SHARD_TOKENS).map(drop)
+    }
+}
+
+/// Encode the JSONL corpus at `path` (`{"text", "domain"?}` per line, blank lines skipped) into a token corpus at `out`
+/// ([`data::token_shard`]): each document encoded with `tok` and followed by the separator `separator_id`, in its
+/// record's domain (the corpus declares its domains in the order they first appear), a shard closed at
+/// `shard_tokens`. Streamed: memory does not grow with the corpus (two passes, the first reading only the domains).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_jsonl(tok: &data::qwen_tokenizer::QwenBpe, separator: &str, separator_id: u32, tokenizer: &str, vocab: usize, path: &Path, out: &Path, shard_tokens: u64) -> Result<data::token_shard::CorpusSummary> {
+    use std::io::BufRead;
+    let refuse = |at: usize, why: String| Error::Backend(format!("{}: line {}: {why}", path.display(), at + 1));
+    let open = || std::fs::File::open(path).map(std::io::BufReader::new).map_err(|e| Error::Backend(format!("{}: {e}", path.display())));
+    let mut domains: Vec<String> = Vec::new();
+    for (at, line) in open()?.lines().enumerate() {
+        let line = line.map_err(|e| refuse(at, e.to_string()))?;
+        if line.trim().is_empty() {
+            continue;
         }
-        match writer.finish() {
-            Ok(_) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => Err(Error::Backend(format!("{}: holds no documents", path.display()))),
-            Err(e) => Err(Error::Backend(format!("{}: {e}", out.display()))),
+        let record = data::text_record::parse_record(&line).map_err(|e| refuse(at, e))?;
+        if !domains.contains(&record.domain) {
+            domains.push(record.domain);
         }
     }
+    if domains.is_empty() {
+        return Err(Error::Backend(format!("{}: holds no documents", path.display())));
+    }
+    let spec = data::token_shard::CorpusSpec { tokenizer: tokenizer.to_string(), vocab_size: vocab as u64, domains, shard_tokens };
+    let mut writer = data::token_shard::CorpusWriter::create(out, spec).map_err(|e| Error::Backend(e.to_string()))?;
+    for (at, line) in open()?.lines().enumerate() {
+        let line = line.map_err(|e| refuse(at, e.to_string()))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let record = data::text_record::parse_record(&line).map_err(|e| refuse(at, e))?;
+        let mut ids = data::tokenizer::Tokenizer::encode(tok, &record.text);
+        ids.push(separator_id);
+        writer.push_document(data::token_shard::source_digest(record.text.as_bytes()), &record.domain, &ids).map_err(|e| refuse(at, format!("{e} (separator {separator:?})")))?;
+    }
+    writer.finish().map_err(|e| Error::Backend(format!("{}: {e}", out.display())))
 }
 
 /// The base a [`Pretrain`] trains, resolved: its architecture's trainer and the files it opens.
@@ -1346,15 +1566,6 @@ impl PretrainBase {
     }
 }
 
-/// The positions the checkpoint at `open` holds (`max_position_embeddings`), when its configuration says.
-fn positions_of(open: &Path) -> Option<u64> {
-    let config: serde_json::Value = if open.is_dir() {
-        serde_json::from_slice(&std::fs::read(open.join("config.json")).ok()?).ok()?
-    } else {
-        checkpoint::weightio::WeightReader::open(open.to_str()?).ok()?.config()
-    };
-    config.get("max_position_embeddings").and_then(|v| v.as_u64())
-}
 
 /// The exit-entropy weight of pretraining a family with exit gates, unless the run names one: the weight of the first
 /// pretraining stage of the entropy-regularised looped-decoder recipe (arXiv:2510.25741).

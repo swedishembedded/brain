@@ -328,7 +328,7 @@ pub(crate) fn manifest_digest(dir: &Path) -> Result<Digest, String> {
 }
 
 /// Publishes every file of `dir` and then the manifest naming them; the manifest's digest names the checkpoint.
-fn publish_checkpoint(store: &ArtifactStore, dir: &Path) -> Result<(Digest, Value), String> {
+pub(crate) fn publish_checkpoint(store: &ArtifactStore, dir: &Path) -> Result<(Digest, Value), String> {
     let mut entries = Vec::new();
     for (name, path) in checkpoint_files(dir)? {
         let (digest, bytes) = store.publish(&path).map_err(|e| store_failure(&e))?;

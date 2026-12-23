@@ -425,9 +425,11 @@ fn a_pretraining_run_with_every_default_reports_each_effective_setting_and_its_c
         "arch": "qwen3", "steps": 2, "batch": 8, "block": 256, "grad_accum": 1,
         "optimizer": {"rule": "adamw", "lr": 1e-3f32, "weight_decay": 0.1f32, "beta1": 0.9f32, "beta2": 0.999f32, "eps": 1e-8f32, "grad_clip": 1.0},
         "schedule": {"kind": "warmup_cosine", "unit": "steps", "warmup": 1, "decay_steps": 2, "peak_lr": 1e-3f32, "min_lr": 1e-3f32 / 10.0},
+        "lr": 1e-3f32, "min_lr": 1e-3f32 / 10.0, "warmup": 1, "weight_decay": 0.1f32, "grad_clip": 1.0, "objectives": [],
         "eval_every": 0, "eval_batches": 8, "separator": "<|endoftext|>", "seed": outcome.seed, "exit_entropy": 0.0,
         "train_precision": "fp32", "sharding": "replicated", "world_size": 1, "stages": 0, "strict_updates": false, "checkpoint_every": 0,
-        "budget": {"max_tokens": null, "max_seconds": null},
+        "budget": {"max_tokens": null, "max_seconds": null}, "mixture": null,
+        "checkpoint_at": {"steps": [], "tokens": [], "score": false},
     });
     assert_eq!(resolved, &expected, "{resolved:#}");
     let mut before = planned.resolved.clone();

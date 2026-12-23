@@ -237,6 +237,13 @@ Training is a model of the same server, so every item above applies to it; these
 - [ ] Every scalar is bounded by the action's spec (steps, rank, row length, accumulation...), the `data` document
       is at most 64 KiB, parsed with unknown fields refused, at most 8 replay sets, and the evaluations of a run
       are bounded so the report fits one datagram.
+- [ ] The pretraining data surface is bounded and names nothing of the machine: `score_text` scores at most 256 texts
+      and 1 Mi tokens (refused by name, never cut) and returns per-token values as a published file, not in the
+      datagram; `checkpoint_at` keeps at most 64 milestones inside the run, each installed only under
+      `<install_as>-step-<step>` (the longest such name checked at the door); a token corpus is named by the digest of
+      a manifest of published files, each fetched by digest and verified, its tokenizer checked against the base's;
+      `mixture`, `checkpoint_at` and the `init` document are bounded JSON with unknown fields refused. Tests
+      `trainjob` `it::score_text`, `it::pretrain::{milestone_checkpoints_*, a_tokenized_corpus_*}`.
 - [ ] A request that could never run (unknown base, digest not in the store, objective-specific settings on the
       wrong objective, a run larger than the largest card) is refused at the door (`ResidentModel::check_job`, a 400
       or a bus error) before a job exists or a card is claimed; a run never evicts a serving instance to make room
