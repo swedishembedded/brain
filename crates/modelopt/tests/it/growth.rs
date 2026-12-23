@@ -15,10 +15,10 @@
 
 use std::collections::HashMap;
 
-use model::surgery::{Axis, ChannelDim, ConfigWidth, LayerStack, Lines, Vocabulary};
+use model::surgery::LayerStack;
 use model::Model;
 use gpu_core::provider::library::GemmPrecision;
-use modelopt::surgery::{deviation, grow_channels, grow_depth, grow_experts, reinit_vocabulary, upcycle_to_moe, Checkpoint, ExpertBank, LayerSource, Lineage, Tensor, Upcycle, UpcycleLayer};
+use modelopt::surgery::{deviation, grow_channels, grow_depth, grow_experts, reinit_vocabulary, upcycle_to_moe, Checkpoint, LayerSource, Lineage, Tensor, Upcycle, UpcycleLayer};
 use qwen3::model::FullFtBuild;
 use qwen3::{Qwen, QwenConfig};
 
@@ -61,8 +61,13 @@ fn logits(ck: &Checkpoint) -> Vec<f32> {
     Qwen::new_inference(c, 1, TOKENS.len() as u32, &init).logits_all(&TOKENS)
 }
 
+/// qwen3's own surgery graph of `ck` ([`qwen3::surgery::graph`]).
+fn graph(ck: &Checkpoint) -> model::surgery::SurgeryGraph {
+    qwen3::surgery::graph(&QwenConfig::from_json(&ck.config)).unwrap()
+}
+
 fn stack(ck: &Checkpoint) -> LayerStack {
-    LayerStack { name: "layers".into(), prefix: "blocks.".into(), count: ck.config_u64("n_layers").unwrap() as usize, key: "n_layers".into(), outputs: vec!["attn.wo.weight".into(), "mlp.down.weight".into()], lists: vec![] }
+    graph(ck).stack("layers").unwrap().clone()
 }
 
 #[brain_testutil::test]
@@ -92,28 +97,10 @@ fn identity_layers_and_split_channels_preserve_the_function_and_copies_do_not() 
 
     // Width: every layer's MLP grows from 32 to 40 hidden channels, the first source copied twice.
     let c = cfg();
-    let mlp = |l: usize| ChannelDim {
-        name: format!("blocks.{l}.mlp"),
-        width: c.d_ff as usize,
-        keys: vec![ConfigWidth::new("d_ff", 1)],
-        lines: vec![Lines::new(format!("blocks.{l}.mlp.gate.weight"), Axis::Rows, 1), Lines::new(format!("blocks.{l}.mlp.up.weight"), Axis::Rows, 1), Lines::new(format!("blocks.{l}.mlp.down.weight"), Axis::Cols, 1)],
-        masks: vec![format!("blocks.{l}.mlp.down.weight")],
-    };
-    // Heads: one more KV group per layer, with its two query heads.
-    let (hd, per_group) = (c.head_dim as usize, (c.n_heads / c.n_kv_heads) as usize);
-    let attn = |l: usize| ChannelDim {
-        name: format!("blocks.{l}.attn"),
-        width: c.n_kv_heads as usize,
-        keys: vec![ConfigWidth::new("n_kv_heads", 1), ConfigWidth::new("n_heads", per_group)],
-        lines: vec![
-            Lines::new(format!("blocks.{l}.attn.wq.weight"), Axis::Rows, per_group * hd),
-            Lines::new(format!("blocks.{l}.attn.wk.weight"), Axis::Rows, hd),
-            Lines::new(format!("blocks.{l}.attn.wv.weight"), Axis::Rows, hd),
-            Lines::new(format!("blocks.{l}.attn.wo.weight"), Axis::Cols, per_group * hd),
-        ],
-        masks: vec![format!("blocks.{l}.attn.wo.weight")],
-    };
-    let (m0, m1, a0, a1) = (mlp(0), mlp(1), attn(0), attn(1));
+    // Heads: one more KV group per layer, with its two query heads. Both from the family's declared graph.
+    let declared = graph(&base);
+    let dim = |name: &str| declared.dims_matching(name)[0].clone();
+    let (m0, m1, a0, a1) = (dim("blocks.0.mlp"), dim("blocks.1.mlp"), dim("blocks.0.attn"), dim("blocks.1.attn"));
     let mut wide = base.clone();
     let width = vec![0, 0, 3, 7, 8, 15, 22, 31];
     let g = grow_channels(&mut wide, &[&m0, &m1], &[width.clone(), width]).unwrap();
@@ -127,10 +114,16 @@ fn identity_layers_and_split_channels_preserve_the_function_and_copies_do_not() 
     assert!(lineage.function_preserving());
     let json = serde_json::to_string(&lineage).unwrap();
     assert_eq!(serde_json::from_str::<Lineage>(&json).unwrap(), lineage, "the lineage round-trips");
+    // The grown checkpoint as the trainer's brain-format file, read back whole and declaring its grown graph.
+    let file = brain_testutil::Scratch::file("growth-wide", "safetensors");
+    wide.write_brain(file.path(), &checkpoint::st::ModelCard::new("brain/qwen3", "qwen3")).unwrap();
+    let back = Checkpoint::read_brain(file.path()).unwrap();
+    assert_eq!(back.tensors, wide.tensors);
+    assert_eq!(graph(&back).dims_matching("blocks.0.mlp")[0].width, 40);
 
     // A tokenizer transition: 23 tokens to 30, the first 20 carried over (renumbered by 2), the rest drawn afresh.
     let mut moved = base.clone();
-    let voc = Vocabulary { name: "text".into(), size: vocab, key: "vocab_size".into(), tables: vec!["tok.weight".into(), "lm_head.weight".into()], ids: vec![] };
+    let voc = declared.vocabulary("text").unwrap().clone();
     let map: Vec<[usize; 2]> = (0..20).map(|i| [i, i + 2]).collect();
     let g = reinit_vocabulary(&mut moved, &voc, 30, &map, 0.02, 9).unwrap();
     assert!(!g.function_preserving && g.optimizer.reset == ["tok.weight", "lm_head.weight"] && g.token_map == map);
@@ -215,10 +208,8 @@ fn upcycling_a_dense_model_preserves_its_function_and_growing_experts_does_not()
     init.get_mut("lm_head.weight").unwrap().iter_mut().for_each(|w| *w *= 50.0);
     let tensors = init.iter().map(|(n, v)| (n.clone(), Tensor::new(if n.ends_with("router.weight") { vec![e0, dm] } else { vec![v.len()] }, v.clone()).unwrap())).collect();
     let routed = Checkpoint { config: moe_cfg.to_json(), tensors };
-    let banks: Vec<ExpertBank> = (0..moe_cfg.n_layers as usize)
-        .map(|l| ExpertBank { name: format!("blocks.{l}.mlp"), experts: e0, key: "num_experts".into(), router: format!("blocks.{l}.mlp.router.weight"), tensors: ["gate", "up", "down"].iter().map(|s| format!("blocks.{l}.mlp.experts.{{e}}.{s}.weight")).collect() })
-        .collect();
-    let refs: Vec<&ExpertBank> = banks.iter().collect();
+    let banks = qwen35moe::surgery::graph(&moe_cfg).unwrap().experts;
+    let refs: Vec<&model::surgery::RoutedExperts> = banks.iter().collect();
     let mut more = routed.clone();
     let g = grow_experts(&mut more, &refs, &vec![vec![0, 2]; banks.len()]).unwrap();
     assert!(!g.function_preserving && more.config_u64("num_experts").unwrap() == e0 as u64 + 2);

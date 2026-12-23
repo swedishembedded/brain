@@ -23,6 +23,7 @@ pub mod sample;
 pub mod serve;
 pub mod shard;
 pub mod spec;
+pub mod surgery;
 pub mod vl;
 
 pub use config::{LayerType, Qwen35Config};

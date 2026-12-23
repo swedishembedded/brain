@@ -32,6 +32,7 @@ mod lora_sites;
 pub mod shard;
 pub mod slice;
 pub mod spec;
+pub mod surgery;
 pub mod toolcall_eval;
 pub mod toy;
 pub mod tp;

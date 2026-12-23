@@ -146,7 +146,18 @@ pub struct Vocabulary {
     pub ids: Vec<String>,
 }
 
-/// Everything a model declares for weight surgery.
+/// The routed experts of one MoE layer: `experts` of them, the count in config `key`, the router whose rows they
+/// own, and each expert's tensors as templates with `{e}` for the expert index. What expert growth copies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoutedExperts {
+    pub name: String,
+    pub experts: usize,
+    pub key: String,
+    pub router: String,
+    pub tensors: Vec<String>,
+}
+
+/// Everything a model declares for weight surgery and growth.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SurgeryGraph {
     pub dims: Vec<ChannelDim>,
@@ -154,6 +165,7 @@ pub struct SurgeryGraph {
     pub streams: Vec<Stream>,
     pub folds: Vec<EmbeddingFold>,
     pub vocabularies: Vec<Vocabulary>,
+    pub experts: Vec<RoutedExperts>,
 }
 
 impl SurgeryGraph {

@@ -182,9 +182,13 @@ exactly) and channel splits (within `1e-5` of the largest logit) on a tiny qwen3
 a qwen35moe (within `1e-4` of the largest logit: renormalized top-k over identical experts, shared-expert down
 projection zero), all by `modelopt` `it::growth`; layer copies, expert copies and vocabulary re-initialization report
 their deviation. `OptimizerMigration::apply` moves a trained parent's AdamW moments onto the grown model through
-`Model::read_moments`/`write_moments` (`it::growth::a_growth_migrates_the_parents_optimizer_state`). Open: qwen3 and
-the qwen35 families do not declare their `SurgeryGraph` growth dimensions (the tests build them); the migration is
-not wired into a resumed run's on-disk state (a growth starts a new run identity).
+`Model::read_moments`/`write_moments` (`it::growth::a_growth_migrates_the_parents_optimizer_state`). qwen3, qwen35 and
+qwen35moe declare their growth dimensions (`qwen3::surgery::graph`, `qwen35::surgery::graph`,
+`qwen35moe::surgery::graph` over the brain-format checkpoint: MLP channels, qwen3's attention KV groups and layer
+stack, qwen35moe's `model::surgery::RoutedExperts`, the text vocabulary; the hybrid decoders declare no layer stack
+because a layer's mixer follows from its index), which `it::growth` grows; `Checkpoint::{read_brain, write_brain}`
+read and write the trainer's brain-format file. Open: the migration is not wired into a resumed run's on-disk state (a
+growth starts a new run identity).
 
 PT-B19 research components (done 2026-12-23, part): `model::hires` (outer stream `outer` wide, sublayer at `inner`:
 read RMSNorm + `R`, write RMSNorm on the output + `W`, generic over `Fp`; a hand-worked forward golden and every
@@ -301,8 +305,7 @@ WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
   eliminated work reported, not inferred.
 
 WP-07 architecture (B-016..B-020)
-- PT-B18 (rest, see Status) the families declaring their growth dimensions; the migration applied to an
-  on-disk resume state of a grown run.
+- PT-B18 (rest, see Status) the migration applied to an on-disk resume state of a grown run.
 - PT-B19 (rest, see Status) qwen3 opting into HiRes with a gradcheck; Ouro with cross-loop KV memory and loop
   forcing; LLAL on qwen35moe through PT-B14's `intermediate_head`.
 

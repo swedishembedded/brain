@@ -57,7 +57,7 @@ use serde_json::Value;
 
 pub use channels::{mask_channels, select_channels};
 pub use fold::fold_embedding;
-pub use growth::{deviation, grow_channels, grow_depth, grow_experts, reinit_vocabulary, upcycle_to_moe, Deviation, ExpertBank, Growth, LayerSource, Lineage, OptimizerMigration, Upcycle, UpcycleLayer};
+pub use growth::{deviation, grow_channels, grow_depth, grow_experts, reinit_vocabulary, upcycle_to_moe, Deviation, Growth, LayerSource, Lineage, OptimizerMigration, Upcycle, UpcycleLayer};
 pub use layers::{greedy_removal, mask_layers, remove_layers, with_layers_masked};
 pub use stream::{basis_from_covariance, basis_within_groups, gain_groups, rotate_stream, Basis, BasisKind, SharedNormFit};
 pub use vocab::trim_vocabulary;
@@ -117,6 +117,32 @@ impl Checkpoint {
             tensors.insert(name, Tensor::new(shape, data).map_err(|e| at("model.safetensors", &e))?);
         }
         Ok(Checkpoint { config, tensors })
+    }
+
+    /// The brain-format checkpoint file at `path` (the trainer's own save, `model.brain.safetensors`): its config from
+    /// the file's header and every tensor as f32.
+    pub fn read_brain(path: &std::path::Path) -> Result<Checkpoint, String> {
+        let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let reader = checkpoint::weightio::WeightReader::open(path.to_str().ok_or_else(|| at(&"not UTF-8"))?).map_err(|e| at(&e))?;
+        let config = reader.config();
+        if !config.is_object() {
+            return Err(at(&"the file carries no config in its header"));
+        }
+        let mut tensors = BTreeMap::new();
+        let names: Vec<String> = reader.names().map(str::to_string).collect();
+        for name in names {
+            let shape: Vec<usize> = reader.shape(&name).unwrap_or_default().iter().map(|&d| d as usize).collect();
+            let data = reader.tensor(&name).ok_or_else(|| at(&format!("{name} does not read as real numbers")))?;
+            tensors.insert(name, Tensor::new(shape, data).map_err(|e| at(&e))?);
+        }
+        Ok(Checkpoint { config, tensors })
+    }
+
+    /// Write the checkpoint as a brain-format file at `path` (config in the header, every tensor f32, `card` the
+    /// family's model card), which [`Self::read_brain`] and the family's own loaders open.
+    pub fn write_brain(&self, path: &std::path::Path, card: &checkpoint::st::ModelCard) -> Result<(), String> {
+        let name = path.to_str().ok_or_else(|| format!("{}: not UTF-8", path.display()))?;
+        checkpoint::st::save_safetensors(name, &self.to_list(), &self.config, Some(card)).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// Every tensor as `(name, shape, values)`, the form a checkpoint writer takes.

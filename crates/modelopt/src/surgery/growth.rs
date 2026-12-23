@@ -17,7 +17,7 @@
 //! * [`grow_channels`]: channels appended to declared dimensions (an MLP's hidden channels for width, an attention
 //!   layer's KV groups with their query heads for heads), each a copy of a source channel; the readers' lines of a
 //!   copied channel and its copies split its weight evenly (Net2Net), so their sum is the source's contribution.
-//! * [`grow_experts`]: experts appended to declared banks, each a copy of a source expert and its router row.
+//! * [`grow_experts`]: experts appended to declared banks ([`RoutedExperts`]), each a copy of a source expert and its router row.
 //! * [`upcycle_to_moe`]: a dense model's MLPs made banks of identical experts under a drawn router (sparse
 //!   upcycling); in a family that renormalizes its top-k weights the experts' mixture is the dense MLP.
 //! * [`reinit_vocabulary`]: a new vocabulary's tables, rows of tokens carried over by a declared map, every other row
@@ -35,7 +35,7 @@
 
 use std::collections::BTreeMap;
 
-use model::surgery::{Axis, ChannelDim, LayerStack, Vocabulary};
+use model::surgery::{Axis, ChannelDim, LayerStack, RoutedExperts, Vocabulary};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -497,23 +497,12 @@ pub fn upcycle_to_moe(ck: &mut Checkpoint, up: &Upcycle) -> Result<Growth, Strin
     Ok(Growth { change: change.finish(ck, before), mapping, optimizer, function_preserving: up.renormalized_top_k, token_map: Vec::new() })
 }
 
-/// The routed experts of one MoE layer: `experts` of them, the count in config `key`, the router whose rows they
-/// own and each expert's tensors as templates with `{e}`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ExpertBank {
-    pub name: String,
-    pub experts: usize,
-    pub key: String,
-    pub router: String,
-    pub tensors: Vec<String>,
-}
-
 /// Append experts to banks `banks[i]`, the `j`-th new one a copy of expert `added[i][j]` with a copy of its router
 /// row. A copy shares its source's router logit, so top-k routing selects both where it selected the source alone
 /// and moves weight off the expert that was last selected: the function changes (reported, not claimed). Banks
 /// sharing a config key must grow to one count. Refused, touching nothing: a source past the bank, a router that is
 /// not `experts` rows, a missing expert tensor.
-pub fn grow_experts(ck: &mut Checkpoint, banks: &[&ExpertBank], added: &[Vec<usize>]) -> Result<Growth, String> {
+pub fn grow_experts(ck: &mut Checkpoint, banks: &[&RoutedExperts], added: &[Vec<usize>]) -> Result<Growth, String> {
     if banks.len() != added.len() || banks.is_empty() {
         return Err(format!("{} expert banks and {} added sets", banks.len(), added.len()));
     }

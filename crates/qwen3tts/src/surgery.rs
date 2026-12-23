@@ -211,7 +211,7 @@ pub fn graph(config: &Value, has: &dyn Fn(&str) -> bool) -> Result<SurgeryGraph,
     };
     let mut dims = talker.dims();
     dims.extend(cp.dims());
-    Ok(SurgeryGraph { dims, stacks: vec![talker.stack(config), cp.stack(config)], streams, folds: vec![fold], vocabularies: vec![vocab] })
+    Ok(SurgeryGraph { dims, stacks: vec![talker.stack(config), cp.stack(config)], streams, folds: vec![fold], vocabularies: vec![vocab], experts: Vec::new() })
 }
 
 /// Refuse a config the upstream package would build differently from the
