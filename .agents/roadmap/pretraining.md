@@ -496,6 +496,14 @@ Served contract, integration pass (2026-12-23, `pt/served`):
   total objective with a three-teacher target, each distillation form, against f64 central differences to 1e-6),
   `trainjob` `it::pretrain::a_distill_term_learns_from_an_ensemble_of_teachers` (the teacher twice is the teacher,
   another member changes the target, refusals). Open: ouro and the other families opting in; a cached ensemble target.
+- `brain train pretrain` (2026-12-23): the served `pretrain` action run in-process through the training workload by a
+  job launcher's worker (`crates/cli/src/pretrain_job_cli.rs`), under an attempt-directory contract:
+  `progress.json` (`{step, seconds, saved_step, completed}`, rewritten whole at each step frame; `saved_step` the
+  last multiple of `checkpoint_every` reached, or the resumed state) and `report.json` in the attempt directory, the
+  run record and resume state in the run store beside the attempts (`--artifact-store`, default `../brain-store`).
+  Tests: `brain-cli` `pretrain_job_cli::tests` (progress from step frames, the whole-file write, the flags). Open:
+  commit manifests per saved state in the launcher's format are the launcher's; no end-to-end CLI test runs a real
+  job (needs a built binary).
 - PT-B16 served run control (2026-12-23): on the job surface, not as an action (an action invocation carries no job
   id and is not owner-scoped): the job's inbox (`capability::inbox`, the owner-scoped channel `records`/`finish`
   already use) takes `control` input, `POST /v1/jobs/{id}/control` and D-Bus `Input(job, "control", ...)`.
@@ -507,9 +515,7 @@ Served contract, integration pass (2026-12-23, `pt/served`):
   `weight_bits`). Tests: `data` `it::batch_sources::a_mixture_reweighted_mid_run_*`, `model` `runctl::tests::
   an_update_sent_on_top_of_a_stale_version_*`, `trainjob` `it::pretrain::a_running_pretrain_is_steered_*` (scale,
   reweight, conflict, refusals, stop, gone after the end), `apiserve` `capabilities::a_jobs_input_*` (the route is
-  owner-scoped and keyed). The `progress.json` an orchestrator's job launcher asks of a `brain train pretrain` worker (`{"step",
-  "seconds"}` beside commit manifests in an attempt directory) has no brain contract yet: the CLI run of an action has
-  no attempt directory; open below.
+  owner-scoped and keyed).
 
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
@@ -700,8 +706,6 @@ WP-10 accounting (B-037..B-041)
   cards or processes, a family whose stages share a tensor (ricursive with the value residual, a tied head), and a
   served end-to-end run (its door is tested; the SDK runs it).
 - PT-B26 (rest) Nestor's device path (a WGSL kernel) and the larger families opting in; gpt2 runs it on the host.
-- `brain train pretrain` (the CLI run of the action by a job launcher) writing `progress.json` (`{"step", "seconds"}`)
-  beside the launcher's commit manifests in its attempt directory, with the contract of that directory defined.
 
 ## Needs a GPU run or hardware
 

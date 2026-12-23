@@ -14,6 +14,7 @@
 
 mod args;
 mod caps_cli;
+mod pretrain_job_cli;
 mod data_cli;
 mod devices_api;
 mod devices_cli;
@@ -324,6 +325,10 @@ MODEL ACTIONS (one dispatch path for the CLI, D-Bus and HTTP)
   brain <model> <action> [--param v ...] [--<role> PATH ...] [--in name=path ...] [--out name=path ...]
   brain <model> <action> --help            # every parameter, default and bound
       Example: brain scrfd detect --in image=photo.ppm --json
+  brain train pretrain [--attempt-dir DIR] [--artifact-store DIR] [--<param> v ...] [--in dataset=PATH ...]
+      The served `pretrain` action run by a job's worker on this machine: progress.json ({step, seconds,
+      saved_step, completed}) and report.json in the attempt directory (default: the working directory), the run's
+      record and resume state in the run store its attempts share (default: brain-store beside the attempt).
 
 PULL MODEL WEIGHTS (fetch a model's official weights into the store)
   brain pull <model> [--brain-data-dir DIR]
@@ -1923,6 +1928,8 @@ fn main() {
         Some("models") => std::process::exit(models_cli::run_models(&argv[2..])),
         Some("plan") => std::process::exit(plan_cli::run_plan(&argv[2..])),
         Some("serve") => run_cli::run_serve(&argv[2..]),
+        // A job's worker running the served pretraining action under the attempt-directory contract.
+        Some("train") if argv.get(2).map(String::as_str) == Some("pretrain") => std::process::exit(pretrain_job_cli::run(&argv[3..])),
         // The internal worker mode a server's worker-hosted models run in
         // (`serving::supervision::worker_hosting`): not a command, never in
         // `brain help`, and it serves nothing unless its stdin is the

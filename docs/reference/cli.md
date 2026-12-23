@@ -201,6 +201,19 @@ brain finetune Qwen/Qwen3-4B --lora 16 --objective distill --teacher adapter:spe
     --top-k 16 --dataset prompts.jsonl --out runs/distill
 ```
 
+## Pretraining as a batch job
+
+`brain train pretrain` runs the served `pretrain` action ([served training](../guides/training/served-training.md))
+on this machine, as a job launcher's worker does: its params are the action's (`--base`, `--steps`, `--data`,
+`--resume_key`, `--checkpoint_every`, ...) and its corpora the input blobs `--in dataset=PATH` and `--in
+held_out=PATH`. Under the attempt directory (`--attempt-dir`, default the working directory) it keeps
+`progress.json`, rewritten whole at every step: `{"step", "seconds", "saved_step", "completed"}` (the steps
+completed, this attempt's seconds, the last step whose resume state is saved or null, and whether the run ended),
+and leaves `report.json`, the action's report. The run's record and resume state are in the run store the job's
+attempts share (`--artifact-store`, default `brain-store` beside the attempt directory), so an attempt retried
+under the same `resume_key` continues from the last state an earlier one saved (every `checkpoint_every` steps).
+Exit 0 when the run completed, 2 for a malformed command line, 1 for a refused or failed run.
+
 ## Pulling weights
 
 `brain pull <model>` fetches a model's official weights into the model store
