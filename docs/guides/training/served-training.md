@@ -207,7 +207,7 @@ averages over its valid positions. The auxiliary heads train with the run's opti
 clipped on its own norm), are dropped when their term's interval ends and are never written to the checkpoint; their weights and moments are part of the resume state, so a resumed run continues exactly.
 `distill` and `hidden_align` read `teacher`, a `<vendor>/<repo>` of the base's architecture (with the base's
 vocabulary for `distill`), required exactly when such a term is given. A term the architecture's trainer cannot run
-(today the qwen3 family runs them all), a weight that is not positive, an empty interval or a layer, offset,
+(qwen3 runs them all; Ouro runs `z_loss`, `label_smoothing`, `multi_token` and `intermediate_head`: a head term is the expectation over each position's exit distribution of the term on every pass's logits, its gradient reaching the exit gates, and `intermediate_head` reads the final pass), a weight that is not positive, an empty interval or a layer, offset,
 temperature or top-K out of range is refused by name before training. `loss` and `eval_loss` stay the next-token
 loss; each step frame adds `terms`, one `{name, weight, loss, contribution, tokens, active, from, until}` per term
 (`loss` unweighted, `contribution` its weighted part of the objective), and the report adds `objectives` (as given)

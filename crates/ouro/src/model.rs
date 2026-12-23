@@ -356,6 +356,8 @@ pub struct Ouro {
     dgate: RefCell<Vec<Vec<f32>>>,
     /// Cross-loop KV memory ([`model::looped::LoopMemory::SameLayer`]); `None` under the released plan.
     memory: Option<LoopKv>,
+    /// Auxiliary objective terms beside the exit-weighted loss (`Ouro::set_objectives_with`); `None` trains that loss.
+    objectives: Option<RefCell<objectives::ObjectiveRun>>,
 }
 
 /// [`Ouro::read_last_attention`]'s tap: rotated queries and context `[n, q_dim]`, and per attended source (remembered
@@ -405,6 +407,8 @@ struct LoopKvGrad {
     /// One source's gathered key or value gradient before it is added to its slot.
     tmp: DeviceBuffer,
 }
+
+mod objectives;
 
 impl Ouro {
     /// Frozen-weight model over a checkpoint source (a brain checkpoint, an HF
@@ -630,6 +634,7 @@ impl Ouro {
             exit: Cell::new(vec![0; b as usize]),
             dgate: RefCell::new(Vec::new()),
             memory,
+            objectives: None,
         };
         m.trunk = m.trunk_steps();
         m.heads = (0..passes).map(|p| m.head_steps(p as usize)).collect();
@@ -845,7 +850,10 @@ impl Ouro {
             steps.push(self.gpu.step(SCALE_ROW, &[&g.dlogits, &g.exit_scale[p], &g.dlogits_scaled], &[n * v, v], n * v));
             self.linear_dx(&mut steps, &g.dlogits_scaled, "lm_head.weight", &g.dhs[p], n, d, v, false);
             self.linear_dw(&mut steps, &g.dlogits_scaled, &self.hs[p], "lm_head.weight", n, d, v);
+            // The auxiliary head terms' gradient of this pass's hidden state, exit-weighted on the host.
+            self.objective_hidden_steps(&mut steps, p, &g.dhs[p]);
         }
+        self.objective_head_steps(&mut steps);
 
         // Exit-gate phase. The loss depends on every pass's gate through its
         // exit probability, so the gate's input gradient lands on that pass's
@@ -877,6 +885,10 @@ impl Ouro {
                 pass.segment(&mut steps, None);
                 self.layer_steps_into(&mut steps, visit.layer, h_in, &self.res[i + 1], None, Some(i));
                 self.layer_bwd_into(&mut steps, visit.layer, h_in, &g.dres[i + 1], if enters { &g.dhs[p - 1] } else { &g.dres[i] }, enters, Some(i));
+                // The final pass's residual entering this layer: the auxiliary residual terms' gradient joins it.
+                if p + 1 == t && !enters {
+                    self.objective_residual_steps(&mut steps, l, &g.dres[i]);
+                }
                 pass.segment(&mut steps, Some(visit.layer));
             }
         }
@@ -1234,7 +1246,10 @@ impl model::Model for Ouro {
 
     fn set_batch(&self, batch: model::Batch) {
         match batch {
-            model::Batch::Lm { tokens, targets } => self.set_tokens_targets(tokens, targets),
+            model::Batch::Lm { tokens, targets } => {
+                self.set_tokens_targets(tokens, targets);
+                self.objective_batch(targets);
+            }
             other => panic!("ouro: unsupported batch shape {:?}", std::mem::discriminant(&other)),
         }
     }
@@ -1277,6 +1292,9 @@ impl model::Model for Ouro {
                 }
             }
         }
+        // The auxiliary terms (`objectives`): each pass's head terms weighted by its exit probabilities, their
+        // per-row costs joining that pass's in the gate gradient. The returned loss stays the next-token objective's.
+        self.objective_forward(&probs, &mut ce_rows);
         // dL/dλ_t for every pass but the last, then through the sigmoid. The
         // products are evaluated directly rather than by dividing out
         // (1-λ_t), which is the wrong answer when a gate saturates.
@@ -1337,10 +1355,14 @@ impl model::Model for Ouro {
             self.gpu.submit(&clears, &[]);
         }
         self.bwd_steps.submit(&self.gpu);
+        if let Some(run) = &self.objectives {
+            run.borrow_mut().terms.commit_backward();
+        }
     }
 
     fn zero_grads(&self) {
         self.ps.zero_grads(&self.gpu);
+        self.with_objective_terms(|t| t.zero_grads());
     }
 
     fn adamw_step(&self, t: u32, lr: f32, wd: f32, adam: model::Adam, clip: Option<f32>, extra_scale: f32) {
@@ -1357,6 +1379,43 @@ impl model::Model for Ouro {
                 stream.adamw_step(&self.gpu, &self.ps, opt, bwd, &args).unwrap_or_else(|e| panic!("ouro layer-streamed update: {e}"));
             }
             None => opt.step(&self.gpu, &self.ps, t, lr, wd, adam, clip, extra_scale),
+        }
+        self.with_objective_terms(|terms| terms.adamw_step(t, lr, wd, adam, clip, extra_scale));
+    }
+
+    fn step_objective_heads(&self, t: u32, lr: f32, wd: f32, adam: model::Adam, clip: Option<f32>, extra_scale: f32) -> Result<(), String> {
+        self.with_objective_terms(|terms| terms.adamw_step(t, lr, wd, adam, clip, extra_scale));
+        Ok(())
+    }
+
+    fn objective_support(&self) -> model::objectives::ObjectiveSupport {
+        self.objective_support_of()
+    }
+
+    fn set_objectives(&mut self, spec: &model::objectives::ObjectiveSpec, teacher: Option<&std::path::Path>) -> Result<(), String> {
+        if teacher.is_some() {
+            return Err("ouro: a teacher was given, and ouro runs no teacher terms".into());
+        }
+        self.set_objectives_with(spec)
+    }
+
+    fn objective_reports(&self) -> Vec<model::objectives::TermReport> {
+        self.objective_reports_of()
+    }
+
+    fn begin_update(&mut self, t: u32) {
+        self.with_objective_terms(|terms| terms.begin_update(t));
+    }
+
+    fn objective_state(&self) -> Vec<(String, Vec<f32>)> {
+        self.with_objective_terms(|t| t.state_tensors()).unwrap_or_default()
+    }
+
+    fn restore_objective_state(&self, update: u32, tensors: &[(String, Vec<f32>)]) -> Result<(), String> {
+        match self.with_objective_terms(|t| t.restore_state(update, tensors)) {
+            Some(restored) => restored,
+            None if tensors.is_empty() => Ok(()),
+            None => Err("the saved state holds auxiliary objective heads, and this run trains no objective terms".into()),
         }
     }
 

@@ -587,9 +587,9 @@ fn the_exit_entropy_weight_defaults_to_the_recipe_where_there_are_exit_gates() {
 
 /// Pretraining takes auxiliary objective terms (PT-B14): on qwen3 every term reports its weight, unweighted loss,
 /// contribution, valid tokens and interval on every step and in the outcome, a term past its interval reports
-/// inactive, distillation reads a teacher of the same architecture; a family whose trainer runs no terms (ouro) is
-/// refused through the capability interface, naming the capability, and a teacher term without a teacher is refused
-/// before anything loads.
+/// inactive, distillation reads a teacher of the same architecture; ouro trains the head and residual terms over its
+/// exit distribution and refuses a teacher term by name, and a teacher term without a teacher is refused before
+/// anything loads.
 #[brain_testutil::test]
 fn pretraining_trains_auxiliary_objective_terms_and_reports_each() {
     let dir = TempDir::new("objectives");
@@ -624,10 +624,14 @@ fn pretraining_trains_auxiliary_objective_terms_and_reports_each() {
     let distill = brain::ObjectiveSpec::parse(r#"[{"term": {"distill": {}}, "weight": 1}]"#).unwrap();
     let e = run(&student.checkpoint, "no-teacher").objectives(distill).run().unwrap_err().to_string();
     assert!(e.contains("needs a teacher"), "{e}");
+    // Ouro takes the head and residual terms over its exit distribution, and no teacher term.
     let ouro = init("ouro", &dir.join("corpus.jsonl"), &dir.join("ouro"), 7).unwrap();
-    let z = brain::ObjectiveSpec::parse(r#"[{"term": "z_loss", "weight": 1e-3}]"#).unwrap();
-    let e = run(&ouro.checkpoint, "ouro").objectives(z).run().unwrap_err().to_string();
-    assert!(e.contains("does not provide auxiliary objective terms"), "{e}");
+    let own = brain::ObjectiveSpec::parse(r#"[{"term": "z_loss", "weight": 1e-3}, {"term": {"multi_token": {"offset": 2}}, "weight": 0.3}, {"term": {"intermediate_head": {"layer": 1}}, "weight": 0.2}]"#).unwrap();
+    let looped = run(&ouro.checkpoint, "ouro").objectives(own).run().unwrap();
+    assert!(looped.terms.len() == 3 && looped.terms.iter().all(|t| t.active && t.tokens > 0 && t.loss > 0.0), "{:?}", looped.terms);
+    let distill = brain::ObjectiveSpec::parse(r#"[{"term": {"distill": {}}, "weight": 1}]"#).unwrap();
+    let e = run(&ouro.checkpoint, "ouro-distill").objectives(distill).teacher(ouro.checkpoint.to_str().unwrap()).run().unwrap_err().to_string();
+    assert!(e.contains("ouro") && e.contains("teacher"), "{e}");
 }
 
 /// Per-document loss and gradient utility (PT-B15) through the SDK: every document of the corpus is measured once

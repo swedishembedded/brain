@@ -15,8 +15,11 @@
 //!   outside its interval contributes nothing.
 //! * On a tiny qwen3, through its seams, the same objective passes the backend's f32 directional check at the
 //!   tolerance of the other whole-objective gates (`champion_kl_fd`).
+//! * On a tiny Ouro, the head terms taken over its exit distribution (every pass, weighted by its exit probability,
+//!   the gradient reaching the exit gates) and an intermediate head on the final pass, beside the exit-weighted loss,
+//!   pass the same directional check (the tolerance of `ouro_fd`), the gates' parameters included.
 
-use gradcheck::{check_objectives_oracle, check_objectives_qwen3};
+use gradcheck::{check_objectives_oracle, check_objectives_ouro, check_objectives_qwen3};
 use model::objectives::ObjectiveSpec;
 
 fn spec(distill: &str) -> ObjectiveSpec {
@@ -68,5 +71,26 @@ fn the_total_objective_is_differentiated_exactly_through_the_qwen3_seams() {
         assert!(fails.is_empty(), "{distill}: {:?}", fails.iter().map(|c| (&c.param, c.analytic, c.numeric)).collect::<Vec<_>>());
         let dead = report.dead_gradients();
         assert!(dead.is_empty(), "{distill}: silently-dead gradients {:?}", dead.iter().map(|c| (&c.param, c.analytic, c.numeric)).collect::<Vec<_>>());
+    }
+}
+
+#[brain_testutil::test]
+fn the_total_objective_is_differentiated_exactly_through_the_ouro_seams() {
+    if brain_testutil::gpu_tests_skipped() {
+        return;
+    }
+    let spec = ObjectiveSpec::parse(
+        r#"[{"term": "z_loss", "weight": 0.05}, {"term": "label_smoothing", "weight": 0.1},
+            {"term": {"multi_token": {"offset": 2}}, "weight": 0.3}, {"term": {"intermediate_head": {"layer": 1}}, "weight": 0.4}]"#,
+    )
+    .unwrap();
+    for seed in [3u64, 11] {
+        let report = check_objectives_ouro(&spec, seed);
+        report.print();
+        assert!(report.checks.iter().any(|c| c.param == "gate.weight") && report.checks.iter().any(|c| c.param == "multi_token@2.head"), "the gates and the heads were checked");
+        let fails = report.failures(ATOL, RTOL);
+        assert!(fails.is_empty(), "seed {seed}: {:?}", fails.iter().map(|c| (&c.param, c.analytic, c.numeric)).collect::<Vec<_>>());
+        let dead = report.dead_gradients();
+        assert!(dead.is_empty(), "seed {seed}: silently-dead gradients {:?}", dead.iter().map(|c| (&c.param, c.analytic, c.numeric)).collect::<Vec<_>>());
     }
 }

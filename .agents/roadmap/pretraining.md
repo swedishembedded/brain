@@ -92,11 +92,16 @@ distillation form, plus the tiny-qwen3 directional check through the seams at th
 `sdk/tests/it/from_scratch.rs::pretraining_trains_auxiliary_objective_terms_and_reports_each` (qwen3 trains every
 term and reports it, ouro refused through the capability). Open: the terms run on the host over logits formed there
 (`rows x vocab x d` per logit term per step): a device path for real vocabularies; a cached top-K teacher instead of
-a live teacher forward; other families opting in. Ouro does not opt in, for a reason that needs an owner decision: its
-loss is an exit-weighted mixture over looped passes, each with its own application of the head, so a head term needs a
-definition (per pass, or exit-weighted with its gradient also reaching the exit gates) and a residual term a choice of
-pass; ouro also has no per-token log-probabilities (`TokenObjectives`). It refuses through `Capability::ObjectiveTerms`
-until that is decided.
+a live teacher forward; other families opting in. Ouro (owner decision 2026-12-23, which the owner may override): a term on Ouro is defined over the same
+exit-weighted mixture Ouro's own loss uses, the expectation over each position's exit distribution, with gradients
+flowing into the exit gates; residual and hidden-state terms read the final pass. Built for `z_loss`,
+`label_smoothing`, `multi_token` and `intermediate_head` (`ObjectiveTerms::forward_part` with a row weight per pass and
+the per-position cost that joins each pass's cross-entropy in the host gate gradient; each pass's hidden-state and the
+head's gradient added after the head phase, the final pass's residual gradient where its layer produces it), checked
+on the whole objective with the gates (`gradcheck/tests/it/objectives_fd.rs::the_total_objective_is_differentiated_
+exactly_through_the_ouro_seams`). Not built on Ouro: the teacher terms (`distill`, `hidden_align`), which need a teacher
+build of the looped model (refused by name); per-token log-probabilities as the exit-weighted mixture were not needed by
+these terms.
 
 PT-B15 per-document loss and gradient utility (done 2026-12-22): `model::utility`: `document_losses` (segment sums of
 `batch_token_logprobs`), `GradientSketch` (Rademacher `+-1/sqrt(k)` entries hashed from seed, parameter name,

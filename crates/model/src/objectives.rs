@@ -309,6 +309,20 @@ pub struct TermGradients {
     pub head: Option<Vec<f64>>,
     /// The weighted sum of the active terms' losses.
     pub loss: f64,
+    /// `[rows * t]`: each position's weighted sum of the terms' losses (each divided by its valid count), before any
+    /// row weight ([`ObjectiveTerms::forward_part`]).
+    pub position_cost: Vec<f64>,
+}
+
+/// Which terms a [`ObjectiveTerms::forward_part`] call computes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TermScope {
+    All,
+    /// The terms of the final logits and of the heads before the LM head (`z_loss`, `label_smoothing`,
+    /// `multi_token`, `distill`).
+    Head,
+    /// The terms of the residual stream (`intermediate_head`, `hidden_align`).
+    Residual,
 }
 
 /// An auxiliary head: a `[rows, cols]` map, its gradient and the gradient a forward computed for it but no backward
@@ -430,43 +444,67 @@ impl ObjectiveTerms {
     /// and the reports wait as pending until [`Self::commit_backward`]: a forward without a backward (an evaluation)
     /// leaves no trace.
     pub fn forward(&mut self, x: &TermInputs<'_>) -> TermGradients {
-        let (d, v) = (self.shape.d_model as usize, self.shape.vocab as usize);
-        let n = x.rows * x.t;
-        let (want_head, _, _, _) = self.needs();
-        let mut out = TermGradients::default();
-        let mut d_hidden = want_head.then(|| vec![0.0; n * d]);
-        let mut d_head = want_head.then(|| vec![0.0; v * d]);
-        // The final logits, formed once for every term that reads them.
-        let logits: Option<Vec<f64>> = self.terms.iter().any(|t| Self::active(&t.spec, self.update) && matches!(t.spec.term, TermKind::ZLoss | TermKind::LabelSmoothing | TermKind::Distill { .. })).then(|| logits_of(x.final_hidden, x.head, n, d, v));
-        let supervised: Vec<usize> = (0..n).filter(|&i| x.targets[i] != crate::IGNORE).collect();
-        let update = self.update;
-        let rms_eps = self.rms_eps;
+        self.clear_pending();
+        self.forward_part(x, TermScope::All, None)
+    }
+
+    /// Forget what the latest forward left pending (its heads' gradients and its losses).
+    pub fn clear_pending(&mut self) {
         for term in &mut self.terms {
             term.pending = (0.0, 0);
             if let Some(h) = term.head.as_mut() {
                 h.pending.iter_mut().for_each(|g| *g = 0.0);
             }
-            if !Self::active(&term.spec, update) {
+        }
+    }
+
+    /// [`Self::forward`] for the terms of `scope` only, every position's contribution (loss and gradient) multiplied by
+    /// `row_weight[i]` when given, adding to what is pending rather than replacing it: how a trainer whose loss is a
+    /// mixture over several outputs (a looped decoder's passes weighted by its exit distribution) takes the
+    /// expectation of each term over that mixture. [`TermGradients::position_cost`] is each position's weighted sum
+    /// of the terms' losses before the row weight: what the derivative of the mixture with respect to that weight is.
+    pub fn forward_part(&mut self, x: &TermInputs<'_>, scope: TermScope, row_weight: Option<&[f64]>) -> TermGradients {
+        let (d, v) = (self.shape.d_model as usize, self.shape.vocab as usize);
+        let n = x.rows * x.t;
+        let rw = |i: usize| row_weight.map_or(1.0, |w| w[i]);
+        let mut cost = vec![0.0; n];
+        let in_scope = |t: &TermKind| match scope {
+            TermScope::All => true,
+            TermScope::Head => !matches!(t, TermKind::IntermediateHead { .. } | TermKind::HiddenAlign { .. }),
+            TermScope::Residual => matches!(t, TermKind::IntermediateHead { .. } | TermKind::HiddenAlign { .. }),
+        };
+        let want_head = self.terms.iter().any(|t| Self::active(&t.spec, self.update) && in_scope(&t.spec.term) && !matches!(t.spec.term, TermKind::HiddenAlign { .. }));
+        let mut out = TermGradients::default();
+        let mut d_hidden = want_head.then(|| vec![0.0; n * d]);
+        let mut d_head = want_head.then(|| vec![0.0; v * d]);
+        // The final logits, formed once for every term that reads them.
+        let logits: Option<Vec<f64>> = self.terms.iter().any(|t| Self::active(&t.spec, self.update) && in_scope(&t.spec.term) && matches!(t.spec.term, TermKind::ZLoss | TermKind::LabelSmoothing | TermKind::Distill { .. })).then(|| logits_of(x.final_hidden, x.head, n, d, v));
+        let supervised: Vec<usize> = (0..n).filter(|&i| x.targets[i] != crate::IGNORE).collect();
+        let update = self.update;
+        let rms_eps = self.rms_eps;
+        for term in &mut self.terms {
+            if !Self::active(&term.spec, update) || !in_scope(&term.spec.term) {
                 continue;
             }
             let w = term.spec.weight;
             // Per-position (loss, dlogits) of a logit term over the supervised positions, folded into the hidden and
             // head gradients with weight `w / count`.
-            let logit_term = |f: PositionTerm<'_>, dh: &mut [f64], dw: &mut [f64]| -> (f64, u64) {
+            let logit_term = |f: PositionTerm<'_>, dh: &mut [f64], dw: &mut [f64], cost: &mut [f64]| -> (f64, u64) {
                 let logits = logits.as_ref().expect("formed for every logit term");
                 let scale = w / supervised.len().max(1) as f64;
                 let mut sum = 0.0;
                 for &i in &supervised {
                     let (l, g) = f(i, &logits[i * v..(i + 1) * v]);
-                    sum += l;
-                    fold_logit_grad(&g, scale, &x.final_hidden[i * d..(i + 1) * d], x.head, &mut dh[i * d..(i + 1) * d], dw, d);
+                    sum += rw(i) * l;
+                    cost[i] += scale * l;
+                    fold_logit_grad(&g, scale * rw(i), &x.final_hidden[i * d..(i + 1) * d], x.head, &mut dh[i * d..(i + 1) * d], dw, d);
                 }
                 (sum, supervised.len() as u64)
             };
             let (dh, dw) = (d_hidden.as_mut(), d_head.as_mut());
-            term.pending = match &term.spec.term {
-                TermKind::ZLoss => logit_term(&|_, z| math::z_loss(z), dh.expect("head term"), dw.expect("head term")),
-                TermKind::LabelSmoothing => logit_term(&|i, z| math::label_smoothing(z, x.targets[i] as usize), dh.expect("head term"), dw.expect("head term")),
+            let part = match &term.spec.term {
+                TermKind::ZLoss => logit_term(&|_, z| math::z_loss(z), dh.expect("head term"), dw.expect("head term"), &mut cost),
+                TermKind::LabelSmoothing => logit_term(&|i, z| math::label_smoothing(z, x.targets[i] as usize), dh.expect("head term"), dw.expect("head term"), &mut cost),
                 TermKind::Distill { temperature, top_k, tail } => {
                     let teacher = x.teacher.and_then(|t| t.logits.as_ref()).expect("the trainer gathers the teacher's logits for an active distill term");
                     let (tau, top_k, tail) = (*temperature, *top_k, *tail);
@@ -480,6 +518,7 @@ impl ObjectiveTerms {
                         },
                         dh.expect("head term"),
                         dw.expect("head term"),
+                        &mut cost,
                     )
                 }
                 TermKind::MultiToken { offset } => {
@@ -493,8 +532,9 @@ impl ObjectiveTerms {
                         let h = &x.final_hidden[i * d..(i + 1) * d];
                         let z = math::matvec(&head.weight, h, d);
                         let (l, g) = math::label_ce(&logits_row(&z, x.head, v), y);
-                        sum += l;
-                        let dz = fold_head_grad(&g, scale, &z, x.head, dw, d);
+                        sum += rw(i) * l;
+                        cost[i] += scale * l;
+                        let dz = fold_head_grad(&g, scale * rw(i), &z, x.head, dw, d);
                         math::outer_add(&mut head.pending, &dz, h);
                         add(&mut dh[i * d..(i + 1) * d], &math::matvec_t(&head.weight, &dz, d));
                     }
@@ -511,8 +551,9 @@ impl ObjectiveTerms {
                         let (u, inv) = math::rms_normalize(&r[i * d..(i + 1) * d], rms_eps);
                         let z = math::matvec(&head.weight, &u, d);
                         let (l, g) = math::label_ce(&logits_row(&z, x.head, v), x.targets[i] as usize);
-                        sum += l;
-                        let dz = fold_head_grad(&g, scale, &z, x.head, dw, d);
+                        sum += rw(i) * l;
+                        cost[i] += scale * l;
+                        let dz = fold_head_grad(&g, scale * rw(i), &z, x.head, dw, d);
                         math::outer_add(&mut head.pending, &dz, &u);
                         let du = math::matvec_t(&head.weight, &dz, d);
                         add(&mut dr[i * d..(i + 1) * d], &math::rms_normalize_backward(&u, inv, &du));
@@ -532,8 +573,9 @@ impl ObjectiveTerms {
                         let s = &r[i * d..(i + 1) * d];
                         let a = math::matvec(&head.weight, s, dt);
                         let (l, da) = math::align(&a, &t[i * dt..(i + 1) * dt], *loss);
-                        sum += l;
-                        let da: Vec<f64> = da.iter().map(|g| g * scale).collect();
+                        sum += rw(i) * l;
+                        cost[i] += scale * l;
+                        let da: Vec<f64> = da.iter().map(|g| g * scale * rw(i)).collect();
                         math::outer_add(&mut head.pending, &da, s);
                         add(&mut dr[i * d..(i + 1) * d], &math::matvec_t(&head.weight, &da, d));
                     }
@@ -541,11 +583,13 @@ impl ObjectiveTerms {
                     (sum, supervised.len() as u64)
                 }
             };
-            let (sum, count) = term.pending;
-            out.loss += w * sum / count.max(1) as f64;
+            // The losses add up over the parts of a mixture; the valid positions are the same in each.
+            term.pending = (term.pending.0 + part.0, part.1);
+            out.loss += w * part.0 / part.1.max(1) as f64;
         }
         out.final_hidden = d_hidden;
         out.head = d_head;
+        out.position_cost = cost;
         out
     }
 

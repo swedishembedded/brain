@@ -263,41 +263,65 @@ pub fn check_objectives_oracle(spec: &ObjectiveSpec, seed: u64) -> Vec<Direction
     checks
 }
 
-/// A tiny qwen3 with the objective's terms, as the gradient checker drives it: the loss is the whole objective
-/// (next-token loss plus the terms'), the parameters the model's and the auxiliary heads'.
-struct Qwen3Objective {
-    m: qwen3::Qwen,
+/// A trainer that runs the auxiliary terms, as the harness reaches them.
+trait WithTerms: model::Model {
+    fn terms<R>(&self, f: impl FnOnce(&mut ObjectiveTerms) -> R) -> Option<R>;
+    fn terms_loss(&self) -> f64;
+}
+
+impl WithTerms for qwen3::Qwen {
+    fn terms<R>(&self, f: impl FnOnce(&mut ObjectiveTerms) -> R) -> Option<R> {
+        self.with_objective_terms(f)
+    }
+    fn terms_loss(&self) -> f64 {
+        self.objective_loss()
+    }
+}
+
+impl WithTerms for ouro::model::Ouro {
+    fn terms<R>(&self, f: impl FnOnce(&mut ObjectiveTerms) -> R) -> Option<R> {
+        self.with_objective_terms(f)
+    }
+    fn terms_loss(&self) -> f64 {
+        self.objective_loss()
+    }
+}
+
+/// A tiny trainer with the objective's terms, as the gradient checker drives it: the loss is the whole objective
+/// (the model's own loss plus the terms'), the parameters the model's and the auxiliary heads'.
+struct TermsObjective<M: WithTerms> {
+    m: M,
     tokens: Vec<u32>,
     targets: Vec<u32>,
 }
 
-impl CheckModel for Qwen3Objective {
+impl<M: WithTerms> CheckModel for TermsObjective<M> {
     fn param_names(&self) -> Vec<String> {
-        let heads = self.m.with_objective_terms(|t| t.head_names().into_iter().map(|(n, _, _)| n).collect::<Vec<_>>()).unwrap_or_default();
+        let heads = self.m.terms(|t| t.head_names().into_iter().map(|(n, _, _)| n).collect::<Vec<_>>()).unwrap_or_default();
         model::Model::param_names(&self.m).into_iter().chain(heads).collect()
     }
     fn read_weight(&self, name: &str) -> Vec<f32> {
-        match self.m.with_objective_terms(|t| t.read_head(name)).flatten() {
+        match self.m.terms(|t| t.read_head(name)).flatten() {
             Some(w) => w.into_iter().map(|x| x as f32).collect(),
-            None => self.m.read_weight(name),
+            None => model::Model::read_weight(&self.m, name),
         }
     }
     fn write_weight(&self, name: &str, data: &[f32]) {
         let wide: Vec<f64> = data.iter().map(|&x| f64::from(x)).collect();
-        if self.m.with_objective_terms(|t| t.write_head(name, &wide).is_ok()) != Some(true) {
-            self.m.write_weight(name, data);
+        if self.m.terms(|t| t.write_head(name, &wide).is_ok()) != Some(true) {
+            model::Model::write_weight(&self.m, name, data);
         }
     }
     fn read_grad(&self, name: &str) -> Vec<f32> {
-        match self.m.with_objective_terms(|t| t.head_grad(name)).flatten() {
+        match self.m.terms(|t| t.head_grad(name)).flatten() {
             Some(g) => g.into_iter().map(|x| x as f32).collect(),
-            None => self.m.read_grad(name),
+            None => model::Model::read_grad(&self.m, name),
         }
     }
     fn loss(&self) -> f32 {
         model::Model::set_batch(&self.m, model::Batch::Lm { tokens: &self.tokens, targets: &self.targets });
-        let ce = model::Model::forward(&self.m);
-        (f64::from(ce) + self.m.objective_loss()) as f32
+        let own = model::Model::forward(&self.m);
+        (f64::from(own) + self.m.terms_loss()) as f32
     }
     fn zero_grads(&self) {
         model::Model::zero_grads(&self.m);
@@ -326,5 +350,21 @@ pub fn check_objectives_qwen3(spec: &ObjectiveSpec, seed: u64) -> Report {
     let n = (rows * t) as usize;
     let tokens: Vec<u32> = (0..n as u32).map(|i| (i * 5 + 1) % cfg.vocab).collect();
     let targets: Vec<u32> = (0..n).map(|i| if i % t as usize == t as usize - 1 { IGNORE } else { (i as u32 * 7 + 3) % cfg.vocab }).collect();
-    directional_check(&Qwen3Objective { m, tokens, targets }, 2e-3, 4, seed ^ 0x0b1e)
+    directional_check(&TermsObjective { m, tokens, targets }, 2e-3, 4, seed ^ 0x0b1e)
+}
+
+/// The whole objective of `spec` (head and residual terms, no teacher) on a tiny Ouro, its exit-weighted next-token
+/// loss beside the terms taken over the same exit distribution (the head terms on every pass, the residual terms on
+/// the final one), directionally checked on the selected backend: the gates' parameters are among those checked.
+pub fn check_objectives_ouro(spec: &ObjectiveSpec, seed: u64) -> Report {
+    use ouro::model::Ouro;
+    let cfg = ouro::OuroConfig::tiny();
+    let (rows, t) = (2u32, 4u32);
+    let mut m = Ouro::new_train(cfg.clone(), rows, t, &ouro::init::init_weights(&cfg, seed));
+    m.set_objectives_with(spec).expect("the tiny ouro runs the spec");
+    model::Model::begin_update(&mut m, 1);
+    let n = (rows * t) as usize;
+    let tokens: Vec<u32> = (0..n as u32).map(|i| (i * 7 + 1) % cfg.vocab).collect();
+    let targets: Vec<u32> = (0..n).map(|i| if i % t as usize == t as usize - 1 { IGNORE } else { (i as u32 * 7 + 2) % cfg.vocab }).collect();
+    directional_check(&TermsObjective { m, tokens, targets }, 1e-3, 8, seed ^ 0x0a0b)
 }
