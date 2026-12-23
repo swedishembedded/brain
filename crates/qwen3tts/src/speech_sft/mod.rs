@@ -510,7 +510,7 @@ pub fn speech_sft(cfg: &SpeechSftConfig, train: &Shard, held_out: Option<&Shard>
     };
 
     let mut history = Vec::new();
-    let ::model::train::FitControl { on_step: mut caller, state, state_every, identity, snapshots, publish, grad_sync } = control;
+    let ::model::train::FitControl { on_step: mut caller, state, state_every, identity, snapshots, publish, grad_sync, reshard } = control;
     // A speech fine-tune trains every weight of the talker: it has no adapter to publish while it runs.
     if publish.is_some() {
         return Err("speech_sft: a full fine-tune of the talker publishes no adapter during the run".to_string());
@@ -524,7 +524,7 @@ pub fn speech_sft(cfg: &SpeechSftConfig, train: &Shard, held_out: Option<&Shard>
     let identity = serde_json::json!({ "caller": identity, "speech_sft": serde_json::to_string(&fingerprint).map_err(|e| e.to_string())? });
     // Every rank of a data-parallel group ends with the same parameters; rank 0's are the run's.
     let writer = grad_sync.as_ref().is_none_or(|sync| sync.rank == 0);
-    let control = ::model::train::FitControl { on_step: Some(&mut on_step), state, state_every, identity, snapshots, publish: None, grad_sync };
+    let control = ::model::train::FitControl { on_step: Some(&mut on_step), state, state_every, identity, snapshots, publish: None, grad_sync, reshard };
     let (fit, model) = ::model::train::fit_controlled(model, objective, &opts, None, control).map_err(|e| e.to_string())?;
 
     let tensors = ::model::Model::param_names(&model)

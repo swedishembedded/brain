@@ -585,7 +585,7 @@ pub fn run(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], progre
                 None => !inv.cancel.is_cancelled(),
             }
         };
-        let control = model::train::FitControl { on_step: Some(&mut on_step), state: state.as_deref(), state_every, identity: identity.clone(), snapshots: None, publish: None, grad_sync: rank.map(brain::DataParallel::grad_sync) };
+        let control = model::train::FitControl { on_step: Some(&mut on_step), state: state.as_deref(), state_every, identity: identity.clone(), snapshots: None, publish: None, grad_sync: rank.map(brain::DataParallel::grad_sync), reshard: None };
         qwen3tts::speech_sft::speech_sft(&cfg, &train, held_out.as_ref(), control).map_err(|e| format!("{ACTION}: {e}"))
     };
     let (trained, parallel) = if request.spread.ranked() {

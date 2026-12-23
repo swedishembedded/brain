@@ -2034,6 +2034,11 @@ pub struct FitControl<'a> {
     /// gradients fails with [`Model::write_grad`]'s. There is no silent
     /// fallback to one process.
     pub grad_sync: Option<GradSync<'a>>,
+    /// A restart of a distributed run at another world size than the run it continues ([`crate::jobfault::Reshard`]):
+    /// when this run has no generation of its own yet, it resumes from the previous run's newest one, its weights,
+    /// optimizer state and stream position read as one logical state and resharded, the identity checked with the
+    /// previous world in it. `None`: a state saved by another world is refused.
+    pub reshard: Option<crate::jobfault::Reshard<'a>>,
 }
 
 /// Where and as what [`FitControl::snapshots`] are written: one adapter file
@@ -2481,7 +2486,9 @@ fn differences(saved: Option<&serde_json::Value>, now: &serde_json::Value) -> St
     }
 }
 
-fn load_train_state<M: Model>(model: &M, path: &Path, opts: &FitOpts, identity: &serde_json::Value, zero: Option<(&mut crate::zero::ZeroOptimizer, &dyn crate::Collective)>, host: Option<&mut crate::optimizer::HostOptimizer>) -> std::io::Result<SavedState> {
+/// Restore the state at `path`. A resharded resume names in `zero_dirs` every previous rank's off-device state of the
+/// generation, which a sharded optimizer reads as one logical state; otherwise it reads this state's own.
+fn load_train_state<M: Model>(model: &M, path: &Path, opts: &FitOpts, identity: &serde_json::Value, zero: Option<(&mut crate::zero::ZeroOptimizer, &dyn crate::Collective)>, zero_dirs: &[std::path::PathBuf], host: Option<&mut crate::optimizer::HostOptimizer>) -> std::io::Result<SavedState> {
     let invalid = |why: String| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: {why}", path.display()));
     let path_str = path.to_str().ok_or_else(|| invalid("not a UTF-8 path".to_string()))?;
     let st = checkpoint::st::load_safetensors(path_str)?;
@@ -2531,7 +2538,12 @@ fn load_train_state<M: Model>(model: &M, path: &Path, opts: &FitOpts, identity: 
     let aux: Vec<(String, Vec<f32>)> = st.tensors.iter().filter_map(|(k, v)| k.strip_prefix("aux:").map(|name| (name.to_string(), v.clone()))).collect();
     model.restore_objective_state(applied + 1, &aux).map_err(invalid)?;
     if let Some((zero, coll)) = zero {
-        zero.restore(coll, &off_device_dir(path), applied)?;
+        match zero_dirs {
+            [] => zero.restore(coll, &off_device_dir(path), applied)?,
+            dirs => zero.restore_from(coll, &dirs.iter().map(std::path::PathBuf::as_path).collect::<Vec<_>>(), applied)?,
+        };
+    } else if !zero_dirs.is_empty() && model.off_device_state().is_some() {
+        return Err(invalid("a resharded resume reads a replicated or optimizer-sharded state; this run keeps its state off the device in a form a reshard does not read".to_string()));
     } else if let Some(off) = model.off_device_state() {
         off.restore(&off_device_dir(path), applied)?;
     } else if let Some(host) = model.optimizer_parts().filter(|p| !p.store.offload.is_empty()) {
@@ -2864,14 +2876,33 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         (Some(g), Some(sync)) => g.latest(sync.collective)?,
         _ => None,
     };
+    // A deliberate reshard: this world has no generation yet, so it continues the previous world's newest one.
+    let resharded = match (control.reshard.as_ref(), &generations, &grad_sync) {
+        (None, ..) => None,
+        (Some(_), _, None) => return Err(std::io::Error::other("a reshard continues a distributed run: it needs the run's gradient group")),
+        (Some(_), None, Some(_)) => return Err(std::io::Error::other("a reshard reads the previous run's generations into this run's: it needs this run's state path")),
+        (Some(_), Some(_), Some(_)) if resume_generation.is_some() => None,
+        (Some(from), Some(g), Some(sync)) => {
+            let (step, state, previous) = g.resharded(sync.collective, from)?;
+            eprintln!("comm: resharding from committed generation {step} of {} ranks to {}", from.world, sync.collective.world_size());
+            Some((step, state, previous, *from))
+        }
+    };
     let mut health = match resume_generation {
         Some(step) => crate::jobfault::CommHealth::rebuilding(step),
         None => crate::jobfault::CommHealth::default(),
     };
-    let resume_from: Option<std::path::PathBuf> = match (&generations, resume_generation) {
-        (Some(g), Some(step)) => Some(g.path(step)),
-        (Some(_), None) => None,
-        (None, _) => control.state.filter(|p| p.exists()).map(Path::to_path_buf),
+    let resume_from: Option<std::path::PathBuf> = match (&generations, resume_generation, &resharded) {
+        (Some(g), Some(step), _) => Some(g.path(step)),
+        (Some(_), None, Some((_, state, ..))) => Some(state.clone()),
+        (Some(_), None, None) => None,
+        (None, ..) => control.state.filter(|p| p.exists()).map(Path::to_path_buf),
+    };
+    // A resharded state was saved under the previous world: its identity names that world, and its sharded optimizer
+    // state is every previous rank's.
+    let (saved_identity, zero_dirs) = match &resharded {
+        Some((_, _, previous, from)) => (identity_with_world(&control.identity, from.world)?, previous.iter().map(|p| off_device_dir(p)).collect()),
+        None => (identity.clone(), Vec::new()),
     };
     if let Some(state) = resume_from.as_deref() {
         if let (Some(sync), Some(path), None) = (grad_sync.as_ref(), out, generations.as_ref()) {
@@ -2880,11 +2911,23 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
             }
         }
         let sharded = zero.as_mut().zip(grad_sync.as_ref().map(|sync| sync.collective));
-        let saved = load_train_state(&model, state, opts, &identity, sharded, host.as_mut())?;
+        let saved = load_train_state(&model, state, opts, &saved_identity, sharded, &zero_dirs, host.as_mut())?;
         let step = saved.step;
         eprintln!("resuming at step {step} from {}", state.display());
         // The objective's stream position comes back before `begin`, which positions the loop's own shuffle.
-        match (saved.cursor.as_ref(), obj.cursor().is_some()) {
+        // Every rank of a sharded stream stands at one global position between draws, so a resharded rank continues it
+        // from there in the new world; the exposure it counted was its previous rank's, so it starts incomplete.
+        let cursor = match (saved.cursor.clone(), grad_sync.as_ref().filter(|_| resharded.is_some())) {
+            (Some(mut cursor), Some(sync)) => {
+                if let Some(fields) = cursor.as_object_mut() {
+                    fields.insert("world".into(), serde_json::json!(sync.collective.world_size()));
+                    fields.remove("exposure");
+                }
+                Some(cursor)
+            }
+            (cursor, _) => cursor,
+        };
+        match (cursor.as_ref(), obj.cursor().is_some()) {
             (Some(cursor), _) => obj.restore_cursor(cursor).map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", state.display())))?,
             (None, true) if step > 0 => {
                 return Err(std::io::Error::new(
@@ -4475,13 +4518,13 @@ mod tests {
         let identity = serde_json::json!({"run": 1});
         let opts = FitOpts { steps: 4, eval_interval: 0, ..Default::default() };
         let mut stop_at_two = |s: &StepReport| s.step < 2;
-        let control = FitControl { on_step: Some(&mut stop_at_two), state: Some(&state), state_every: 0, identity: identity.clone(), snapshots: None, publish: None, grad_sync: None };
+        let control = FitControl { on_step: Some(&mut stop_at_two), state: Some(&state), state_every: 0, identity: identity.clone(), snapshots: None, publish: None, grad_sync: None, reshard: None };
         let script = [StepVerdict::Skip("empty".into()), StepVerdict::Apply];
         fit_controlled(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), Verdicts(script.into()), &opts, None, control).expect("fit");
 
         let model = Recorder::new(RecorderCfg, 1, 1, &HashMap::new());
         let indices = std::rc::Rc::clone(&model.indices);
-        let control = FitControl { on_step: None, state: Some(&state), state_every: 0, identity, snapshots: None, publish: None, grad_sync: None };
+        let control = FitControl { on_step: None, state: Some(&state), state_every: 0, identity, snapshots: None, publish: None, grad_sync: None, reshard: None };
         fit_controlled(model, Verdicts(Default::default()), &opts, None, control).expect("fit");
         assert_eq!(*indices.borrow(), vec![2, 3]);
     }
@@ -4796,20 +4839,20 @@ mod tests {
         let opts = FitOpts { steps: 4, eval_interval: 0, ..Default::default() };
         let restored = std::rc::Rc::new(std::cell::Cell::new(None));
         let mut stop_at_two = |s: &StepReport| s.step < 2;
-        let control = FitControl { on_step: Some(&mut stop_at_two), state: Some(&state), state_every: 0, identity: identity.clone(), snapshots: None, publish: None, grad_sync: None };
+        let control = FitControl { on_step: Some(&mut stop_at_two), state: Some(&state), state_every: 0, identity: identity.clone(), snapshots: None, publish: None, grad_sync: None, reshard: None };
         fit_controlled(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), Walker { position: 0, restored: restored.clone() }, &opts, None, control).expect("fit");
         assert_eq!(restored.get(), None, "a fresh run restores nothing");
 
-        let control = FitControl { on_step: None, state: Some(&state), state_every: 0, identity: identity.clone(), snapshots: None, publish: None, grad_sync: None };
+        let control = FitControl { on_step: None, state: Some(&state), state_every: 0, identity: identity.clone(), snapshots: None, publish: None, grad_sync: None, reshard: None };
         fit_controlled(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), Walker { position: 0, restored: restored.clone() }, &opts, None, control).expect("fit");
         assert_eq!(restored.get(), Some(2));
 
         // A state saved by an objective with no position cannot continue one that has a position.
         let plain_state = dir.join("plain.state");
         let mut stop_at_two = |s: &StepReport| s.step < 2;
-        let control = FitControl { on_step: Some(&mut stop_at_two), state: Some(&plain_state), state_every: 0, identity: identity.clone(), snapshots: None, publish: None, grad_sync: None };
+        let control = FitControl { on_step: Some(&mut stop_at_two), state: Some(&plain_state), state_every: 0, identity: identity.clone(), snapshots: None, publish: None, grad_sync: None, reshard: None };
         fit_controlled(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), Verdicts(Default::default()), &opts, None, control).expect("fit");
-        let control = FitControl { on_step: None, state: Some(&plain_state), state_every: 0, identity, snapshots: None, publish: None, grad_sync: None };
+        let control = FitControl { on_step: None, state: Some(&plain_state), state_every: 0, identity, snapshots: None, publish: None, grad_sync: None, reshard: None };
         let err = fit_controlled(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), Walker { position: 0, restored }, &opts, None, control).err().expect("refused");
         assert!(err.to_string().contains("stream position"), "{err}");
     }
@@ -4824,7 +4867,7 @@ mod tests {
         let dir = tmp("arithmetic-identity");
         let state = dir.join("train.state");
         let mut stop_at_two = |s: &StepReport| s.step < 2;
-        let control = FitControl { on_step: Some(&mut stop_at_two), state: Some(&state), state_every: 0, identity: identity.clone(), snapshots: None, publish: None, grad_sync: None };
+        let control = FitControl { on_step: Some(&mut stop_at_two), state: Some(&state), state_every: 0, identity: identity.clone(), snapshots: None, publish: None, grad_sync: None, reshard: None };
         fit_controlled(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), Verdicts(Default::default()), &base, None, control).expect("fit");
 
         let changed: Vec<(&str, FitOpts)> = vec![
@@ -4834,11 +4877,11 @@ mod tests {
             ("gemm precision", FitOpts { gemm_precision: gpu_core::provider::library::GemmPrecision::Fp32Reference, ..base.clone() }),
         ];
         for (what, opts) in changed {
-            let control = FitControl { on_step: None, state: Some(&state), state_every: 0, identity: identity.clone(), snapshots: None, publish: None, grad_sync: None };
+            let control = FitControl { on_step: None, state: Some(&state), state_every: 0, identity: identity.clone(), snapshots: None, publish: None, grad_sync: None, reshard: None };
             let result = fit_controlled(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), Verdicts(Default::default()), &opts, None, control);
             assert!(result.is_err(), "a resume with a different {what} must be refused");
         }
-        let control = FitControl { on_step: None, state: Some(&state), state_every: 0, identity, snapshots: None, publish: None, grad_sync: None };
+        let control = FitControl { on_step: None, state: Some(&state), state_every: 0, identity, snapshots: None, publish: None, grad_sync: None, reshard: None };
         fit_controlled(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), Verdicts(Default::default()), &base, None, control).expect("the same options resume");
     }
 
@@ -5053,14 +5096,14 @@ mod tests {
 
         let state = dir.join("train.state");
         let mut stop_at_three = |s: &StepReport| s.step < 3;
-        let control = FitControl { on_step: Some(&mut stop_at_three), state: Some(&state), state_every: 0, identity: serde_json::json!({"run": 1}), snapshots: None, publish: None, grad_sync: None };
+        let control = FitControl { on_step: Some(&mut stop_at_three), state: Some(&state), state_every: 0, identity: serde_json::json!({"run": 1}), snapshots: None, publish: None, grad_sync: None, reshard: None };
         let (stopped, _) = fit_controlled(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), Curve { evals: evals.clone(), next: std::cell::Cell::new(0) }, &opts, None, control).expect("fit");
         assert!(stopped.interrupted && stopped.steps_completed == 3 && stopped.kept_best.is_none(), "{stopped:?}");
         assert_eq!(stopped.evaluations.len(), 3);
 
         // The curve continues where the first run left off: its first
         // evaluation is the fourth of the whole run.
-        let control = FitControl { on_step: None, state: Some(&state), state_every: 0, identity: serde_json::json!({"run": 1}), snapshots: None, publish: None, grad_sync: None };
+        let control = FitControl { on_step: None, state: Some(&state), state_every: 0, identity: serde_json::json!({"run": 1}), snapshots: None, publish: None, grad_sync: None, reshard: None };
         let (resumed, model) = fit_controlled(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), Curve { evals: evals[3..].to_vec(), next: std::cell::Cell::new(0) }, &opts, None, control).expect("fit");
         assert_eq!(resumed.resumed_at, Some(3));
         assert_eq!(model.read_weight("w"), vec![4.0], "the best parameters of the whole run");
@@ -5069,7 +5112,7 @@ mod tests {
 
         // A state from a run that did not select is not continued by one that does.
         let plain = FitOpts { patience: 0, ..opts.clone() };
-        let control = FitControl { on_step: None, state: Some(&state), state_every: 0, identity: serde_json::json!({"run": 1}), snapshots: None, publish: None, grad_sync: None };
+        let control = FitControl { on_step: None, state: Some(&state), state_every: 0, identity: serde_json::json!({"run": 1}), snapshots: None, publish: None, grad_sync: None, reshard: None };
         let Err(err) = fit_controlled(Recorder::new(RecorderCfg, 1, 1, &HashMap::new()), Curve { evals: vec![], next: std::cell::Cell::new(0) }, &plain, None, control) else {
             panic!("a state saved with another selection must not be continued")
         };

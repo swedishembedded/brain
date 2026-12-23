@@ -127,8 +127,44 @@ fn a_pretraining_job_that_loses_a_rank_commits_no_partial_step_and_resumes_where
     lose_and_restart(root.path(), &data, "killed-before-commit", "kill-after-state-saved", true, &reference);
 }
 
+/// Spec (PT-B23): a pretraining job stopped after a committed step at two ranks continues at three only as a deliberate
+/// reshard of the two-rank job's generations, handed to the restart: a reshard that names another world than the one
+/// that saved is refused by every rank before it trains; the resharded job resumes at the committed step (it applies
+/// no earlier step again), commits every step after it at three ranks, and its three replicas end bit-identical.
+#[brain_testutil::test]
+fn a_pretraining_job_resumes_at_another_world_size_only_as_a_deliberate_reshard() {
+    let root = brain_testutil::Scratch::dir("brain-qwen3-pretrain-reshard");
+    let data = corpus_dataset(root.path());
+    let data_arg = format!("--data={}", data.display());
+    let name = "qwen3-pretrain-reshard";
+    let two = FaultJob::new(root.path().join("two"), name, 2, false, CHILD, vec![data_arg.clone(), "--stop-after=3".to_string()]).unwrap();
+    assert_eq!(two.run(0, &[None, None]), [Some(0), Some(0)], "the two-rank job; logs:\n{}\n{}", two.log(0, 0), two.log(1, 0));
+    assert_eq!(two.committed("state.safetensors").0, 3, "the two-rank job committed the step it stopped after");
+    let restart = |dir: &str, claimed_world: usize| {
+        let args = vec![data_arg.clone(), format!("--reshard-from={}", two.dir.display()), format!("--reshard-world={claimed_world}")];
+        FaultJob::new(root.path().join(dir), name, 3, false, CHILD, args).unwrap()
+    };
+
+    let wrong = restart("wrong", 3);
+    assert_eq!(wrong.run(0, &[None, None, None]), [Some(3), Some(3), Some(3)], "a reshard naming another world is refused");
+    assert!(wrong.log(0, 0).contains("holds no generation of it at that world and plan"), "{}", wrong.log(0, 0));
+    assert!(!wrong.phases(0).contains("applied"), "nothing was trained: {}", wrong.phases(0));
+
+    let three = restart("three", 2);
+    assert_eq!(three.run(0, &[None, None, None]), [Some(0), Some(0), Some(0)], "the resharded job; logs:\n{}\n{}\n{}", three.log(0, 0), three.log(1, 0), three.log(2, 0));
+    assert!(three.log(0, 0).contains("resharding from committed generation 3 of 2 ranks to 3"), "{}", three.log(0, 0));
+    for rank in 0..3 {
+        let phases = three.phases(rank);
+        assert!(!(1..=3).any(|step| phases.contains(&format!("applied {step}\n"))) && phases.contains(&format!("applied {STEPS}\n")), "rank {rank} resumed after step 3: {phases}");
+    }
+    assert_eq!(three.committed("state.safetensors").0, STEPS, "every later step is committed at three ranks");
+    let weights = final_weights(&three, 0);
+    assert!((1..3).all(|rank| final_weights(&three, rank) == weights), "the resharded replicas agree");
+}
+
 /// The rank process: one rank of the job in `--dir`, with an optional `--fault`, its collective wrapped by the
-/// harness so the fault fires in [`FAULT_STEP`].
+/// harness so the fault fires in [`FAULT_STEP`]; `--stop-after=N` stops it at that step boundary, and
+/// `--reshard-from=DIR --reshard-world=W` continues the job of `W` ranks in `DIR` at this job's world.
 #[brain_testutil::test]
 #[ignore = "runs as a child process of the pretraining fault test"]
 fn rank_process() {
@@ -142,11 +178,20 @@ fn rank_process() {
     let state = args.dir.join("state.safetensors");
     let out = args.dir.join(format!("replica-{rank}.safetensors"));
     let opts = opts();
-    let run = || -> std::io::Result<()> {
+    let stop_after: Option<u32> = args.flag("stop-after").map(|s| s.parse().expect("--stop-after=N"));
+    let mut stop = |report: &model::StepReport| stop_after.is_none_or(|last| report.step < last);
+    let previous = args.flag("reshard-from").map(PathBuf::from);
+    let previous_plan = previous.as_ref().map(|dir| model::JobPlan::read(&dir.join("plan.json")).expect("the previous job's plan").identity());
+    let previous_generations = previous.as_ref().map(|dir| dir.join("state.safetensors.job"));
+    let reshard = match (&previous_generations, &previous_plan) {
+        (Some(generations), Some(plan)) => Some(model::jobfault::Reshard { generations, world: args.flag("reshard-world").expect("--reshard-world").parse().expect("a world size"), plan }),
+        _ => None,
+    };
+    let mut run = || -> std::io::Result<()> {
         let (train, val, bcfg, _, itos) = model::load_dataset_with_itos(&data, &opts)?;
         let cfg = cfg();
         let m = Qwen::new(cfg.clone(), BATCH, BLOCK, &qwen3::init_weights(&cfg, 7));
-        let control = model::FitControl { state: Some(&state), state_every: 1, grad_sync: Some(sync), ..Default::default() };
+        let control = model::FitControl { on_step: Some(&mut stop), state: Some(&state), state_every: 1, grad_sync: Some(sync), reshard, ..Default::default() };
         // Each rank writes its own replica: the loop publishes a run's model from rank 0 only.
         let (_, trained) = model::fit_controlled(m, model::causal_lm::<Qwen>(train, val, bcfg, itos), &opts, None, control)?;
         Model::save(&trained, out.to_str().expect("a UTF-8 path"));

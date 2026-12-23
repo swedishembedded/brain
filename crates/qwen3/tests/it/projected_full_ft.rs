@@ -190,7 +190,7 @@ fn a_resumed_projected_run_ends_exactly_where_the_uninterrupted_run_does() {
     for stop in [3u32, 4] {
         let state = scratch.join(format!("stop{stop}.state"));
         let mut stop_here = |s: &model::StepReport| s.step < stop;
-        let control = model::FitControl { on_step: Some(&mut stop_here), state: Some(&state), state_every: 0, identity: identity.clone(), snapshots: None, publish: None, grad_sync: None };
+        let control = model::FitControl { on_step: Some(&mut stop_here), state: Some(&state), state_every: 0, identity: identity.clone(), snapshots: None, publish: None, grad_sync: None, reshard: None };
         let (first, _) = model::fit_controlled(build(spec, 1).unwrap(), objective::<Qwen>(&scratch, &opts), &opts, None, control).unwrap();
         assert!(first.interrupted && state.is_file(), "stopped at step {stop} with a state file");
 

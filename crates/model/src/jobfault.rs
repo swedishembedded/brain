@@ -204,6 +204,18 @@ pub fn agree(collective: &dyn Collective, rank: usize, health: &mut CommHealth, 
     Ok(())
 }
 
+/// The previous run of a job that a restart at another world size continues: the generations directory its ranks
+/// committed into (`<state>.job` of its state path: the job's manifests and each rank's `rank<r>/`, on storage this
+/// run reads), the world it ran at, and its plan's identity. The restart is a deliberate reshard: its state is read as
+/// one logical state and sliced again for the new world ([`crate::zero::read_logical_in`]); without one, a state
+/// saved by another world is refused.
+#[derive(Clone, Copy, Debug)]
+pub struct Reshard<'a> {
+    pub generations: &'a Path,
+    pub world: usize,
+    pub plan: &'a str,
+}
+
 /// A distributed run's exact-resume states as numbered generations, in a directory beside each rank's state path
 /// (`<state>.job/`): every rank keeps its own files of generation `k` (the state after `k` steps) under `rank<r>/`,
 /// with its own manifest of them, and rank 0 keeps the job's manifest of every generation the whole job made durable.
@@ -278,6 +290,47 @@ impl Generations {
         let mine = mine.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("rank {} has no manifest of committed generation {step} in {}", self.rank, self.rank_dir().display())))?;
         mine.verify(&self.rank_dir()).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("generation {step}: {e}")))?;
         Ok(Some(step))
+    }
+
+    /// The newest generation a previous run of this job committed at another world size, for a restart that reshards
+    /// it ([`Reshard`]): rank 0 reads that run's job manifest in `from.generations` (sent to every rank over
+    /// `collective`), and each rank verifies the file of the previous rank it continues, `rank % from.world`, against
+    /// that rank's own manifest. Answers the step, this rank's state file of it, and every previous rank's state file of
+    /// it in rank order (their off-device state is read as one logical state). Every rank calls it.
+    ///
+    /// # Errors
+    /// A previous run with no generation of this job at `from.world` ranks under `from.plan` (another world, another
+    /// plan or another job is refused by name, never resharded), a previous rank missing its file, or a file that no
+    /// longer matches its manifest.
+    pub fn resharded(&self, collective: &dyn Collective, from: &Reshard<'_>) -> io::Result<(u32, PathBuf, Vec<PathBuf>)> {
+        if from.world == 0 {
+            return Err(io::Error::other("a reshard from a world of 0 ranks"));
+        }
+        let local = if self.rank == 0 {
+            match committed(from.generations).unwrap_or_default().iter().find(|c| c.compatible_with(&self.job, from.plan, from.world)) {
+                Some(commit) => commit.step as f32,
+                None => -1.0,
+            }
+        } else {
+            0.0
+        };
+        let agreed = pollster::block_on(collective.broadcast(self.rank, Payload::f32(vec![local]), 0)).map_err(io::Error::other)?;
+        let Some(step) = agreed.data.first().copied().filter(|s| *s >= 0.0).map(|s| s as u32) else {
+            let found = committed(from.generations).ok().and_then(|c| c.first().map(|c| format!("the newest is job {:?} over {} ranks", c.job, c.world_size))).unwrap_or_else(|| "it holds none".to_string());
+            return Err(io::Error::other(format!(
+                "asked to reshard job {:?} from {} ranks, and {} holds no generation of it at that world and plan ({found}); refusing to start over it",
+                self.job,
+                from.world,
+                from.generations.display()
+            )));
+        };
+        let rank_dir = |r: usize| from.generations.join(format!("rank{r}"));
+        let file = |r: usize| rank_dir(r).join(format!("gen{step:08}.state"));
+        let source = self.rank % from.world;
+        let mine = committed(&rank_dir(source))?.into_iter().find(|c| c.step == step && c.compatible_with(&self.job, from.plan, from.world));
+        let mine = mine.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("previous rank {source} has no manifest of committed generation {step} in {}", rank_dir(source).display())))?;
+        mine.verify(&rank_dir(source)).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("previous rank {source}, generation {step}: {e}")))?;
+        Ok((step, file(source), (0..from.world).map(file).collect()))
     }
 
     /// Commit generation `step` once this rank's state of it is written: each rank writes its own manifest of its

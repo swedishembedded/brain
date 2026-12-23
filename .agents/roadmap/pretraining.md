@@ -504,9 +504,20 @@ Done (WP-02 token data, data part of WP-09):
   unchanged layout and rank 0's after a reshard. Test `model` `it::zero_shard::
   a_pretraining_checkpoint_reshards_between_two_and_three_ranks_and_each_rank_continues_its_draws`: digests equal
   after 2 -> 3 and 3 -> 2, every new rank holds the saved master, and a resume at two ranks whose gradients are drawn
-  from per-rank generators ends bit-identical to the uninterrupted run. Open: the fit loop resumes only at the world
-  that saved (identity and generation manifests name it); a resharded resume needs the job layer to hand a restart
-  the previous generation's rank directories.
+  from per-rank generators ends bit-identical to the uninterrupted run. The fit loop's resharded resume (2026-12-23):
+  `FitControl::reshard` (`jobfault::Reshard`: the previous run's generations directory, its world and its plan
+  identity, handed to the restart) makes a restart at another world size a deliberate reshard. While the new world has
+  no generation of its own, `Generations::resharded` finds the previous run's newest generation of the same job at that
+  world and plan (rank 0's manifest, broadcast), each new rank verifies the file of the previous rank it continues
+  (`rank % world`), the state's identity is checked with the previous world in it, a ZeRO state is read from every
+  previous rank's off-device directory (`ZeroOptimizer::restore_from`), and the stream continues from its one global
+  position in the new world (the exposure ledger then starts incomplete). Without a reshard a state of another world is
+  refused as before; a reshard naming a world or plan with no generation is refused by name, never started over; a
+  resident or offloaded state is refused (a reshard reads replicated or optimizer-sharded state). Test: `qwen3`
+  `it::pretrain_faults::a_pretraining_job_resumes_at_another_world_size_only_as_a_deliberate_reshard` (two processes
+  stop after step 3, three processes refuse a reshard naming three, then reshard from two: no earlier step applied
+  again, every later step committed at three ranks, replicas bit-identical). Open: the SDK (`DataParallel`) and the
+  served job layer do not yet take a reshard (an orchestrator restarting a served or SDK job at another size).
 - PT-B23 data-parallel equivalence and failure injection for a pretraining step (2026-12-23): two ranks, each
   training one record (1 and 5 supervised positions) and weighted by its supervised positions in the reduction (the
   fit loop's `reduce_grads_weighted`), apply the gradient one model training both records applies, within 1e-4
@@ -597,9 +608,8 @@ WP-07 architecture (B-016..B-020)
 - PT-B19 (rest, see Status) HiRes and Ouro's memory and forcing in the serving engines and as run parameters; LLAL on qwen35moe through PT-B14's `intermediate_head`.
 
 WP-09 distributed (B-025..B-035, CPU part)
-- PT-B23 the fit loop's resharded resume (the mechanism, the ring, the generator state, the equivalence and the
-  failure injection are built, above): world size out of the resume identity for a sharded run, the restart
-  reading the previous world's rank directories.
+- PT-B23 a reshard through the SDK's `DataParallel` and the served job layer (the fit loop takes one,
+  `FitControl::reshard`, above).
 
 WP-10 accounting (B-037..B-041)
 

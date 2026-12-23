@@ -237,10 +237,13 @@ measures the communication part of C9.
   see C8 above); a checkpoint reshards between world sizes through
   `zero::read_logical_in` (2026-12-23: per-rank directories, logical tensor
   digests equal after 2 -> 3 and 3 -> 2, each rank's `extra` such as its
-  generator state kept and handed back on an unchanged layout). Open there:
-  the fit loop's resume still refuses another world (its run identity and the
-  job's generation manifests carry the world size, so a restart at another
-  size starts no resharding read). The tensor- and expert-parallel dimensions
+  generator state kept and handed back on an unchanged layout), and the fit
+  loop resumes at another world size when the restart is handed the previous
+  run's generations as a deliberate reshard (`FitControl::reshard`, 2026-12-23:
+  identity checked against the previous world, the previous ranks' files
+  verified, refused by name when no generation of that world and plan exists;
+  `qwen3` `it::pretrain_faults`, two processes to three). Open there: the SDK
+  and served job layer passing a reshard. The tensor- and expert-parallel dimensions
   whose groups `Grid` already addresses. Expert parallelism has its forward
   (`model::moe::ep`, Delivered); open there: the backward (the same two
   exchanges in reverse around a grouped backward, which one device lacks too),
