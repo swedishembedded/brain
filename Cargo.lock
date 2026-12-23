@@ -605,6 +605,7 @@ dependencies = [
  "brain-forecast",
  "brain-gpu-core",
  "brain-horizon",
+ "brain-huginn",
  "brain-imaging",
  "brain-inkling2",
  "brain-kronos",

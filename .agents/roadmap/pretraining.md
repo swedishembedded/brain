@@ -193,8 +193,13 @@ checkpoint from the Hugging Face config spelling, roles from `model::gdn_mixer::
 `sdk` `it::from_scratch`. `ModelInit::tokenizer(path)` imports a `tokenizer.json` instead of learning one (specials
 keep their ids). Tests: `model` `init_spec::tests` (tabulated truncated variance, per-tensor std within five standard
 errors and bounds for all three distributions with and without muP, seed determinism, refusals), `sdk`
-`it::from_scratch::an_initialization_spec_and_an_imported_tokenizer_reach_the_checkpoint`. Open: huginn has no
-`ChatTrainer` (no full trainer to pretrain with), so it cannot declare `FROM_SCRATCH`; the served `init_model` takes
+`it::from_scratch::an_initialization_spec_and_an_imported_tokenizer_reach_the_checkpoint`. huginn (2026-12-23):
+`huginn::finetune::HuginnTrainer`, a `ChatTrainer` over the training build whose analytic backward its gradient check
+proves (f32 weights and moments, the core at `mean_recurrence` steps, no LoRA), declares `FROM_SCRATCH` with
+`init::init_decls` (residual outputs scaled over every block application) and its roles (tied embedding; QKV, output,
+gate/up, down and the input adapter hidden; gains and Q/K biases vectors), writes a reduced gradient back
+(data-parallel), and runs the whole from-scratch sequence, the optimizer-groups test and the served-answer test of
+`sdk it::from_scratch`/`it::from_scratch_chat` (scored through its paged engine, one prefill per prefix). Open: the served `init_model` takes
 neither `init` nor an imported tokenizer yet;
 `model::gdn_mixer::init_params` (the qwen35 test filler) is uniform with half-width 0.02, not std 0.02 as its doc said
 (doc corrected, values kept because goldens depend on them). The
@@ -575,8 +580,8 @@ WP-05 optimizers and schedules (B-007..B-011, B-010)
   arXiv:2410.01623); it needs its citation before a reference can be written, and is not invented here. The
   Monarch parameterization itself (`P1 L P2 R` layers in a model) is architecture work; `monarch_muon` updates
   a factor such a layer stores.
-- PT-B11 roles for huginn (qwen3, ouro, qwen35 and qwen35moe declare theirs, see Built); a LoRA or layer-streamed
-  build of any family still declares none.
+- PT-B11 a LoRA or layer-streamed build of any family declares no roles (huginn's full build declares them since
+  2026-12-23).
 - PT-B08 the layer-streamed resident build (`weights=`) and sharded optimizers run AdamW only and refuse a
   selected rule by name (the resident build's store tensors take the device AdamW, so a rule there would reach
   part of the model); a host optimizer state in a narrow format (it keeps f32) is refused likewise. Auxiliary
@@ -584,8 +589,8 @@ WP-05 optimizers and schedules (B-007..B-011, B-010)
   offered.
 
 WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
-- PT-B17 (rest, see Status) huginn `FROM_SCRATCH` (needs a full `ChatTrainer`), `init`/tokenizer in the served
-  `init_model`; selective-head skipping enabled from the trainers' options.
+- PT-B17 (rest, see Status) `init`/tokenizer in the served `init_model`; selective-head skipping enabled from the
+  trainers' options.
 
 WP-07 architecture (B-016..B-020)
 - PT-B18 (rest, see Status) `initial_moments` through `Pretrain` and the served action.

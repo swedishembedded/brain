@@ -25,10 +25,12 @@
 //! This crate owns the config/parameter layout, checkpoint import, the
 //! execution graph ([`model`], forward and the analytic backward through the
 //! recurrent core), token-at-a-time decoding with one attention history per
-//! stage ([`decode`]) and the paged continuous-batching engine ([`serve`]).
+//! stage ([`decode`]), the paged continuous-batching engine ([`serve`]) and the full-parameter trainer the generic
+//! fine-tuners, pretraining and the from-scratch initialization run on ([`finetune`]).
 
 pub mod config;
 pub mod decode;
+pub mod finetune;
 pub mod import;
 pub mod init;
 pub mod model;

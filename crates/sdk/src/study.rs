@@ -338,6 +338,7 @@ const ARCHS: &[ArchEntry] = &[
     ArchEntry::of::<Qwen35Moe>().with_chat_trainer::<qwen35moe::finetune::Qwen35MoeTrainer>(),
     ArchEntry::of::<Ripple>().with_chat_trainer::<ricursive::finetune::RippleTrainer>(),
     ArchEntry::trainer_only::<ouro::finetune::OuroTrainer>("ouro", ouro::finetune::FAMILY),
+    ArchEntry::trainer_only::<huginn::finetune::HuginnTrainer>("huginn", huginn::finetune::FAMILY),
     ArchEntry::of::<Inkling2>().with_chat_trainer::<inkling2::finetune::Inkling2Trainer>(),
     ArchEntry::trainer_only::<qwen4exp::train::finetune::Qwen4Trainer>("qwen4exp", qwen4exp::train::finetune::FAMILY).with_lora_fine_tune().with_token_objectives().with_chat_protocol(qwen4exp::encoding::open_chat_protocol).with_base_text(crate::base_text::open_qwen4exp_text),
 ];

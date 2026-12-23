@@ -55,6 +55,14 @@ fn served_answer_logprob(arch: &str, dir: &std::path::Path, records: &[String]) 
             let mut e = ouro::serve::Engine::open(weights.to_str().unwrap(), 512, 16, 1).unwrap();
             score(&mut |ids, from| e.score_continuation(model::paged::BASE_KV_NAMESPACE, ids, from, 1.0).unwrap())
         }
+        // No teacher-forced scoring pass: each prefix prefilled on its own, its last state read by the served head.
+        "huginn" => {
+            let mut e = huginn::serve::Engine::open(weights.to_str().unwrap(), 512, 16).unwrap();
+            score(&mut |ids, from| {
+                let positions: Vec<usize> = (from - 1..ids.len() - 1).collect();
+                e.hidden_at(ids, &positions).iter().zip(&positions).map(|(h, &p)| model::logprobs::row_logprob_at(&e.logits(h), ids[p + 1] as usize, 1.0)).collect()
+            })
+        }
         "qwen3" => {
             let mut e = qwen3::serve::Engine::load(dir.to_str().unwrap(), 16, 64, 1, 32, 512, false, &model::ops::TierPolicy::uniform(gpu_core::select::Dtype::F32));
             score(&mut |ids, from| e.score_continuation(model::paged::BASE_KV_NAMESPACE, ids, from, 1.0).unwrap())

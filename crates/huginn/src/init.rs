@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 
 use data::rng::Rng;
+use model::init_spec::{InitDecls, InitManifest, InitRole, InitSpec, ParamDecl, SharedParam};
 
 use crate::config::HuginnConfig;
 
@@ -33,6 +34,34 @@ pub fn init_weights(cfg: &HuginnConfig, seed: u64) -> HashMap<String, Vec<f32>> 
         w.insert(name, v);
     }
     w
+}
+
+/// Every parameter of `cfg` with its role in a from-scratch initialization ([`model::init_spec`]): norm gains 1, the
+/// Q/K biases 0, the attention output and MLP projections residual outputs (scaled by the depth the spec counts, every
+/// block application of a forward at the configuration's mean recurrence), the embedding table (which serves the tied
+/// head) as an embedding, and the rest (the fused QKV and FC projections, the input adapter) hidden.
+pub fn init_decls(cfg: &HuginnConfig) -> InitDecls {
+    let params = cfg
+        .param_list()
+        .into_iter()
+        .map(|(name, numel)| {
+            let role = match () {
+                _ if is_norm(&name) => InitRole::Ones,
+                _ if name.ends_with("attn.q_bias") || name.ends_with("attn.k_bias") => InitRole::Zeros,
+                _ if name.ends_with("attn.wo.weight") || name.ends_with("mlp.proj.weight") => InitRole::ResidualOut,
+                _ if name == "tok.weight" => InitRole::Embedding,
+                _ => InitRole::Hidden,
+            };
+            ParamDecl::new(name, numel, role)
+        })
+        .collect();
+    let layers = (cfg.n_prelude + cfg.n_recurrent * cfg.mean_recurrence.max(1) + cfg.n_coda) as usize;
+    InitDecls { params, shared: vec![SharedParam { name: "tok.weight".to_string(), serves: vec!["lm_head.weight".to_string()] }], layers }
+}
+
+/// Every parameter of `cfg` drawn by `spec` at `seed`, and the manifest of the draw.
+pub fn init_weights_spec(cfg: &HuginnConfig, spec: &InitSpec, seed: u64) -> Result<(HashMap<String, Vec<f32>>, InitManifest), String> {
+    spec.initialize(&init_decls(cfg), seed, &|_| true)
 }
 
 #[cfg(test)]

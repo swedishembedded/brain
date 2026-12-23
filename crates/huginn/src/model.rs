@@ -1130,6 +1130,48 @@ impl model::Model for Huginn {
         self.cfg.param_list().into_iter().map(|(n, _)| n).collect()
     }
 
+    /// The tied embedding, every block's fused QKV, output, fused gate/up and down projections and the input adapter
+    /// (`[d, 2d]` over the latent state and the embedded input) hidden matrices, and the norm gains and the per-head
+    /// Q/K biases element-wise vectors; refused for a layer-streamed build, whose blocks its own state updates.
+    fn param_roles(&self) -> Result<Vec<model::roles::ParamInfo>, String> {
+        if self.streamed.is_some() {
+            return Err("a layer-streamed build updates its blocks in its own streamed state".into());
+        }
+        let c = &self.cfg;
+        let (d, ff, qkv) = (c.d_model as usize, c.d_ff as usize, c.qkv_dim() as usize);
+        let mut matrices = vec![model::roles::Matrix::hidden("adapter.weight", d, 2 * d)];
+        let mut elementwise = Vec::new();
+        for (group, n) in c.groups() {
+            for i in 0..n {
+                let p = |leaf: &str| format!("{}.{i}.{leaf}", crate::config::segment_name(group));
+                for (leaf, out, inn) in [("attn.wqkv.weight", qkv, d), ("attn.wo.weight", d, d), ("mlp.fc.weight", 2 * ff, d), ("mlp.proj.weight", d, ff)] {
+                    matrices.push(model::roles::Matrix::hidden(p(leaf), out, inn));
+                }
+                if c.qk_bias {
+                    elementwise.extend([p("attn.q_bias"), p("attn.k_bias")]);
+                }
+            }
+        }
+        let names = model::roles::DecoderNames { embedding: "tok.weight", head: None, tied: true };
+        model::roles::decoder_roles(&c.param_list(), &matrices, &elementwise, &names, d)
+    }
+
+    /// Replace `name`'s gradient with the data-parallel reduction's (in the parameter store, where the optimizer step
+    /// reads it); a layer-streamed build's blocks keep no gradient past their window and refuse by name.
+    fn write_grad(&self, name: &str, data: &[f32]) -> Result<(), String> {
+        if self.holds_streamed(name) {
+            return Err(format!("huginn: {name} streams through a layer window and keeps no gradient for a reduction"));
+        }
+        if !self.ps.params.iter().any(|(n, _)| n == name) {
+            return Err(format!("huginn: {name} is not a parameter of this model, so it has no gradient to reduce"));
+        }
+        if data.len() != self.ps.numel(name) {
+            return Err(format!("huginn: {name}: a reduced gradient of {} values for a tensor of {}", data.len(), self.ps.numel(name)));
+        }
+        self.ps.write_grad(&self.gpu, name, data);
+        Ok(())
+    }
+
     fn read_weight(&self, name: &str) -> Vec<f32> {
         match &self.streamed {
             Some(stream) if stream.holds(name) => stream.read_weight(&self.gpu, name).unwrap_or_else(|e| panic!("huginn: reading {name}: {e}")),

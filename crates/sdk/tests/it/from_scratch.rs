@@ -68,6 +68,11 @@ pub fn tiny_config(arch: &str) -> Option<serde_json::Value> {
             "linear_value_head_dim": 16, "linear_conv_kernel_dim": 4, "num_experts": 4, "num_experts_per_tok": 2,
             "moe_intermediate_size": 32, "shared_expert_intermediate_size": 32, "tie_word_embeddings": false
         })),
+        "huginn" => Some(serde_json::json!({
+            "architectures": ["RavenForCausalLM"], "model_type": "huginn_raven", "n_embd": 32, "n_heads": 2, "head_dim": 16,
+            "intermediate_size": 64, "n_layers_in_prelude": 1, "n_layers_in_recurrent_block": 1, "n_layers_in_coda": 1,
+            "block_size": 512, "rope_base": 10000.0, "norm_eps": 1e-6, "mean_recurrence": 2, "tie_embeddings": true, "qk_bias": true
+        })),
         "qwen3" => Some(serde_json::json!({
             "architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3", "hidden_size": 32, "num_hidden_layers": 2,
             "num_attention_heads": 2, "num_key_value_heads": 1, "head_dim": 16, "intermediate_size": 64,
@@ -153,7 +158,7 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
 #[brain_testutil::test]
 fn every_from_scratch_architecture_runs_the_whole_sequence() {
     let archs = brain::from_scratch_architectures();
-    assert!(["ouro", "qwen3", "qwen35", "qwen35moe"].iter().all(|a| archs.contains(a)), "{archs:?}");
+    assert!(["huginn", "ouro", "qwen3", "qwen35", "qwen35moe"].iter().all(|a| archs.contains(a)), "{archs:?}");
     for arch in archs {
         assert!(tiny_config(arch).is_some(), "{arch} declares a from-scratch initialization: give it a tiny config here");
         let dir = TempDir::new(&format!("from-scratch-{arch}"));
@@ -749,11 +754,12 @@ fn every_document_gets_a_loss_and_a_gradient_utility_against_the_target() {
 fn pretraining_trains_with_the_optimizer_and_schedule_it_names() {
     let schedule = brain::Schedule::from_json(&serde_json::json!({"kind": "wsd", "warmup": 2, "stable": 4, "decay": 4})).unwrap();
     for arch in brain::from_scratch_architectures() {
-        let mut groups = vec![
-            serde_json::json!({"role": "embedding", "rule": "adamw", "lr_scale": 0.25}),
-            serde_json::json!({"role": "head", "rule": "adamw", "lr_scale": 0.25}),
-            serde_json::json!({"role": "vector", "rule": "adamw", "lr_scale": 0.25, "weight_decay": 0.0}),
-        ];
+        let mut groups = vec![serde_json::json!({"role": "vector", "rule": "adamw", "lr_scale": 0.25, "weight_decay": 0.0})];
+        match arch {
+            // Its embedding is its head.
+            "huginn" => groups.push(serde_json::json!({"role": "tied", "rule": "adamw", "lr_scale": 0.25})),
+            _ => groups.extend([serde_json::json!({"role": "embedding", "rule": "adamw", "lr_scale": 0.25}), serde_json::json!({"role": "head", "rule": "adamw", "lr_scale": 0.25})]),
+        }
         match arch {
             // Its exit gate's bias.
             "ouro" => groups.push(serde_json::json!({"role": "bias", "rule": "adamw", "lr_scale": 0.25, "weight_decay": 0.0})),
