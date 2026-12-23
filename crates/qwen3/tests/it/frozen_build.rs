@@ -39,6 +39,7 @@ fn tiny() -> QwenConfig {
         attn_bias: false,
         lora: None,
         rope_scaling: None,
+        attention_scale: Default::default(),
     }
     .with_defaults()
 }

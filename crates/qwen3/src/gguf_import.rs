@@ -329,6 +329,7 @@ pub fn config_from_kv(kv: &ArchKv, mg: &MmapGguf) -> Result<QwenConfig, String> 
         attn_bias: has("attn_q.bias"),
         lora: None,
         rope_scaling: rope_scaling(kv, mg)?,
+        attention_scale: Default::default(),
     }
     .with_defaults())
 }

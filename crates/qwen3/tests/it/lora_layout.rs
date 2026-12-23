@@ -38,6 +38,7 @@ fn seven_b() -> QwenConfig {
         attn_bias: true,
         lora: Some(qwen3::LoraCfg::attn(8, 16.0)),
         rope_scaling: None,
+        attention_scale: Default::default(),
     }
 }
 

@@ -231,6 +231,7 @@ mod tests {
             attn_bias: false,
             lora: None,
             rope_scaling: None,
+            attention_scale: Default::default(),
         };
         // Every one of the 7 linears is [32,32] at this shape (q/k/v/o all
         // n=k=32 since n_heads=n_kv_heads=1, head_dim=32=d_model; d_ff=32=d_model).

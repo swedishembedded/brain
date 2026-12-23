@@ -541,6 +541,7 @@ impl model::finetune::ChatTrainer for Qwen35Trainer {
     /// The tensors of [`crate::init::init_weights_spec`] at `seed`, written as the brain checkpoint a full fine-tune
     /// exports ([`model::finetune::BRAIN_WEIGHTS_FILE`], the config in its header), which [`open_base`] opens.
     fn init_checkpoint(config: &serde_json::Value, init: &model::init_spec::InitSpec, seed: u64, out_dir: &Path) -> Result<model::init_spec::InitManifest, String> {
+        init.refuse_mup_attention("qwen35")?;
         let cfg = crate::fp8_source::hf_config_value(config)?;
         let (mut weights, manifest) = crate::init::init_weights_spec(&cfg, init, seed)?;
         let tensors: Vec<(String, Vec<u64>, Vec<f32>)> = cfg

@@ -117,6 +117,7 @@ impl ChatTrainer for OuroTrainer {
     /// that mass to the pass it learns first, so the final pass (the released checkpoints' 1.0) is the one it trains
     /// least; serving the median exit serves the pass it trains.
     fn init_checkpoint(config: &serde_json::Value, init: &model::init_spec::InitSpec, seed: u64, out_dir: &Path) -> Result<model::init_spec::InitManifest, String> {
+        init.refuse_mup_attention("ouro")?;
         let mut cfg = OuroConfig::from_json(config)?;
         if config.get("early_exit_threshold").is_none() {
             cfg.early_exit_threshold = FROM_SCRATCH_EXIT_THRESHOLD;
@@ -141,6 +142,17 @@ impl ChatTrainer for OuroTrainer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The looped forward attends at 1/sqrt(head_dim): a muP initialization, which needs 1/head_dim, is refused by name
+    /// before anything is written.
+    #[test]
+    fn a_mup_initialization_is_refused_by_name() {
+        let spec = model::init_spec::InitSpec { mup: Some(model::init_spec::Mup { base_width: 8, width: 16 }), ..Default::default() };
+        let dir = std::env::temp_dir().join(format!("ouro-mup-refused-{}", std::process::id()));
+        let e = OuroTrainer::init_checkpoint(&OuroConfig::tiny().to_json(), &spec, 1, &dir).unwrap_err();
+        assert!(e.contains("muP") && e.contains("ouro"), "{e}");
+        assert!(!dir.exists(), "nothing written");
+    }
 
     /// There is no LoRA trainer for the looped stack: an adapter run is refused by name, before any base is read.
     #[test]

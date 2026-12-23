@@ -138,6 +138,7 @@ impl TalkerConfig {
             attn_bias: false,
             lora: None,
             rope_scaling: None,
+            attention_scale: Default::default(),
         }
         .with_defaults()
     }
@@ -219,6 +220,7 @@ impl MtpConfig {
             attn_bias: false,
             lora: None,
             rope_scaling: None,
+            attention_scale: Default::default(),
         }
         .with_defaults()
     }

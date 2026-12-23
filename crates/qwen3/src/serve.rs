@@ -1356,8 +1356,11 @@ impl Engine {
 
     /// Whether this engine can hold `tiers`: every tier it names is a serving tier (F32, I8, BF16,
     /// F16, NF4, Q4, and the K-quants Q4K/Q8K a GGUF checkpoint stores), bf16 and f16 are not both used (one inline-decode kernel set is built), and the tensors
-    /// fused into one GEMM ([`model::Model::coupled_tensors`]) take one tier. A refusal names the rule.
+    /// fused into one GEMM ([`model::Model::coupled_tensors`]) take one tier; and whether it can serve `cfg` at all (a muP attention scale it does not apply,
+    /// [`QwenConfig::check_standard_attention`]). A refusal names the rule.
     pub fn check_tiers(cfg: &QwenConfig, tiers: &TierPolicy) -> Result<(), String> {
+        // Every serving entry point asks this before building; the paged kernels attend at 1/sqrt(head_dim).
+        cfg.check_standard_attention("the paged engine")?;
         if let Some(bad) = tiers.dtypes().find(|t| !matches!(t, Dtype::F32 | Dtype::I8 | Dtype::BF16 | Dtype::F16 | Dtype::NF4 | Dtype::Q4 | Dtype::Q4K | Dtype::Q8K)) {
             return Err(format!("{bad:?} weights are not a serving tier (F32, I8, BF16, F16, NF4, Q4, Q4K, Q8K)"));
         }
@@ -5032,6 +5035,7 @@ mod tests {
             attn_bias: false,
             lora: None,
             rope_scaling: None,
+            attention_scale: Default::default(),
         }
     }
 
@@ -5164,6 +5168,7 @@ mod tests {
             attn_bias: false,
             lora: None,
             rope_scaling: None,
+            attention_scale: Default::default(),
         }
     }
 
@@ -7778,6 +7783,7 @@ mod tests {
             attn_bias: false,
             lora: None,
             rope_scaling: None,
+            attention_scale: Default::default(),
         }
     }
 

@@ -109,6 +109,7 @@ fn qwen_config(c: &Config) -> QwenConfig {
         attn_bias: false,
         lora: None,
         rope_scaling: None,
+        attention_scale: Default::default(),
     }
 }
 

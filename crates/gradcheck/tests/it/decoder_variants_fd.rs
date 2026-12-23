@@ -4,7 +4,8 @@
 //! Finite-difference gradient checks for every decoder variant the qwen3
 //! decoder serves and trains: Llama (full multi-head and grouped-query
 //! attention, no QK-norm, no bias, an untied head), Qwen2 (q/k/v bias, no
-//! QK-norm, untied), and a non-default RMSNorm epsilon. Each variant is
+//! QK-norm, untied), a non-default RMSNorm epsilon, and muP's `1/head_dim`
+//! attention scale. Each variant is
 //! checked fully trainable and as a LoRA fine-tune over all seven
 //! projections; the parameters whose gradient is easiest to get subtly wrong
 //! (biases, norm gains, a tied embedding table that collects the head's
@@ -45,11 +46,22 @@ fn rms_eps() -> QwenConfig {
     QwenConfig { rms_eps: 1e-2, ..QwenConfig::tiny() }
 }
 
+/// muP's 1/head_dim attention logit scale (a model initialized under muP): the rotated queries are scaled before the
+/// attention, and their gradient by the same factor before the RoPE backward.
+fn mup_attention() -> QwenConfig {
+    QwenConfig { attention_scale: model::init_spec::AttentionScale::InvHeadDim, ..QwenConfig::tiny() }
+}
+
 /// A config constructor.
 type ConfigFn = fn() -> QwenConfig;
 
-const VARIANTS: [(&str, ConfigFn); 4] =
-    [("llama (MHA, untied)", llama_mha), ("llama (GQA, untied)", llama_gqa), ("qwen2 (GQA, bias, untied)", qwen2_gqa_untied), ("rms_eps 1e-2", rms_eps)];
+const VARIANTS: [(&str, ConfigFn); 5] = [
+    ("llama (MHA, untied)", llama_mha),
+    ("llama (GQA, untied)", llama_gqa),
+    ("qwen2 (GQA, bias, untied)", qwen2_gqa_untied),
+    ("rms_eps 1e-2", rms_eps),
+    ("muP attention scale 1/head_dim", mup_attention),
+];
 
 /// The model at `cfg` with a fixed batch where every position is supervised.
 fn built(cfg: QwenConfig, seed: u64) -> Qwen {

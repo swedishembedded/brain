@@ -46,6 +46,13 @@ pub struct QwenConfig {
     /// `Some` selects LoRA fine-tuning (frozen base + adapters); `None` is a
     /// full (all-parameter) model.
     pub lora: Option<LoraCfg>,
+    /// The attention logit scale: the standard `1/sqrt(head_dim)`, or muP's
+    /// `1/head_dim` for a model initialized under muP
+    /// ([`model::init_spec::InitSpec::attention_scale`]). The training forward
+    /// and backward apply it (the rotated queries times `1/sqrt(head_dim)`);
+    /// the cached decode, the paged engine and the exports refuse it by name
+    /// ([`Self::check_standard_attention`]).
+    pub attention_scale: model::init_spec::AttentionScale,
 }
 
 /// A saved adapter of this family carries the `"qwen"` tag on its card ([`model::adapter::file::save_model_adapter`]).
@@ -79,6 +86,7 @@ impl QwenConfig {
             attn_bias: false,
             lora: None,
             rope_scaling: None,
+            attention_scale: Default::default(),
         }
     }
 
@@ -121,6 +129,7 @@ impl QwenConfig {
             attn_bias: false,
             lora: None,
             rope_scaling: None,
+            attention_scale: Default::default(),
         }
     }
 
@@ -145,6 +154,7 @@ impl QwenConfig {
             attn_bias: false,
             lora: None,
             rope_scaling: None,
+            attention_scale: Default::default(),
         }
     }
 
@@ -169,6 +179,7 @@ impl QwenConfig {
             attn_bias: false,
             lora: None,
             rope_scaling: None,
+            attention_scale: Default::default(),
         }
     }
 
@@ -194,6 +205,7 @@ impl QwenConfig {
             attn_bias: false,
             lora: None,
             rope_scaling: None,
+            attention_scale: Default::default(),
         }
     }
 
@@ -224,6 +236,7 @@ impl QwenConfig {
             attn_bias: false,
             lora: None,
             rope_scaling: None,
+            attention_scale: Default::default(),
         }
     }
 
@@ -284,7 +297,38 @@ impl QwenConfig {
         if let Some(scaling) = &self.rope_scaling {
             v["rope_scaling"] = scaling.to_config();
         }
+        // Written only when not the standard scale, so every other checkpoint's header is what it always was.
+        if self.attention_scale != model::init_spec::AttentionScale::default() {
+            v["attention_scale"] = serde_json::to_value(self.attention_scale).expect("a unit enum serializes");
+        }
         v
+    }
+
+    /// The query factor the training forward applies after RoPE so the attention kernels' `1/sqrt(head_dim)`
+    /// becomes [`Self::attention_scale`]; `None` at the standard scale, where nothing is dispatched.
+    pub fn query_factor(&self) -> Option<f32> {
+        self.attention_scale.query_factor(self.head_dim)
+    }
+
+    /// Refuses a configuration whose attention `path` (the cached decode, the paged engine, an export) does not
+    /// apply: muP's `1/head_dim` logit scale is applied by the training forward and backward only, and a path
+    /// that attends at `1/sqrt(head_dim)` would compute a different model.
+    pub fn check_standard_attention(&self, path: &str) -> Result<(), String> {
+        match self.attention_scale {
+            model::init_spec::AttentionScale::InvSqrtHeadDim => Ok(()),
+            model::init_spec::AttentionScale::InvHeadDim => Err(format!(
+                "{path}: this checkpoint attends with muP's 1/head_dim logit scale (`attention_scale: inv_head_dim`), which {path} does not apply; it is applied by the training forward and backward only"
+            )),
+        }
+    }
+
+    /// The `attention_scale` a brain checkpoint header declares (absent: the standard scale), refusing a value this
+    /// decoder does not know.
+    fn attention_scale_of(c: &Value) -> Result<model::init_spec::AttentionScale, String> {
+        match c.get("attention_scale") {
+            None | Some(Value::Null) => Ok(model::init_spec::AttentionScale::default()),
+            Some(v) => serde_json::from_value(v.clone()).map_err(|_| format!("config: attention_scale {v} is not one of \"inv_sqrt_head_dim\", \"inv_head_dim\"")),
+        }
     }
 
     /// Every JSON key [`Self::from_json`] must find to read this config's real
@@ -319,6 +363,7 @@ impl QwenConfig {
     /// to mismatch against) should call this, not `from_json` directly.
     pub fn from_json_checked(c: &Value) -> Result<QwenConfig, String> {
         model::rope_scaling::RopeScaling::from_config(&c["rope_scaling"]).map_err(|e| format!("config: {e}"))?;
+        Self::attention_scale_of(c)?;
         let missing = Self::missing_shape_keys(c);
         if !missing.is_empty() {
             return Err(format!(
@@ -373,6 +418,8 @@ impl QwenConfig {
             attn_bias: c["attention_bias"].as_bool().unwrap_or(false),
             lora: c.get("lora").and_then(|l| l.as_object()).map(LoraCfg::from_json),
             rope_scaling,
+            // Refused by `from_json_checked`; this unchecked reader panics on an unknown scale rather than run another.
+            attention_scale: Self::attention_scale_of(c).unwrap_or_else(|e| panic!("qwen {e}")),
         }
         .with_defaults()
     }
@@ -397,6 +444,7 @@ impl QwenConfig {
             attn_bias: true,
             lora: None,
             rope_scaling: None,
+            attention_scale: Default::default(),
         }
     }
 

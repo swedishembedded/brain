@@ -86,6 +86,7 @@ mod lsa_engine;
 mod lsa_native;
 mod mem_budget_inference;
 mod mixed_precision;
+mod mup_attention;
 mod mm_pipeline;
 mod mm_splice_regions;
 mod no_kernel_names;

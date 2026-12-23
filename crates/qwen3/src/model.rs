@@ -1462,6 +1462,11 @@ impl Qwen {
             tiers.describe()
         );
         assert!(!(decode_only && train), "decode-only build is inference-only");
+        if decode_only {
+            if let Err(e) = cfg.check_standard_attention("the cached decode") {
+                panic!("qwen3: {e}");
+            }
+        }
         // This trainer always rebuilds a layer in the backward from its saved input (`build_backward_steps`):
         // the policies it can follow are Recompute and Quantized boundaries; Keep has no implementation here.
         assert!(saved.recomputes(), "qwen3 training recomputes each layer in the backward; SavedPolicy::Keep is not available");
@@ -2939,6 +2944,11 @@ impl Qwen {
                     s.push(self.rope_step(&ids, q_buf, n, nh, hd, hq, t_use, c.rope_theta, false));
                     s.push(self.rope_step(&ids, k_buf, n, nkv, hd, hkv, t_use, c.rope_theta, false));
                 }
+                // muP's 1/head_dim logit scale: the rotated queries times 1/sqrt(head_dim), in place, so every attention
+                // kernel below (each scaling by 1/sqrt(head_dim)) attends at 1/head_dim. Nothing at the standard scale.
+                if let Some(factor) = c.query_factor() {
+                    s.push(self.gpu.step(GRAD_SCALE, &[q_buf], &[n * hq, factor.to_bits()], n * hq));
+                }
                 // The masked encoder path as one native launch where the
                 // device offers it: it never visits the key tiles past the
                 // last live key, so a short caption padded far costs its
@@ -3225,6 +3235,11 @@ impl Qwen {
                 }
                 Some(fl) => s.extend(block::flash_gqa_causal_bwd(&self.gpu, fl, &ga, q_buf, k_buf, &lb.v, &lb.ctx, &self.attn_lse, &self.d_ctx, &self.attn_dsum, &self.d_q, &self.d_k, &self.d_v)),
                 None => s.extend(block::gqa_bwd(&self.gpu, &ids, &ga, q_buf, k_buf, &lb.v, &lb.probs, &self.d_ctx, &self.d_scores, &self.d_q, &self.d_k, &self.d_v)),
+            }
+            // The forward's muP query factor ([`QwenConfig::query_factor`]): the gradient of the rotated queries is the
+            // scaled queries' gradient times the same factor.
+            if let Some(factor) = c.query_factor() {
+                s.push(self.gpu.step(GRAD_SCALE, &[&self.d_q], &[n * hq, factor.to_bits()], n * hq));
             }
             // RoPE backward (in place on d_q/d_k)
             if self.mrope.get() {
@@ -4311,6 +4326,10 @@ impl Qwen {
 
     /// The decode KV cache, allocated on first use by a training build.
     fn kv_cache(&self) -> &KvCache {
+        // Every cached path (decode steps, chunked prefill) attends through this cache, at 1/sqrt(head_dim).
+        if let Err(e) = self.cfg.check_standard_attention("the cached decode") {
+            panic!("qwen3: {e}");
+        }
         self.kv.get_or_init(|| KvCache::new(&self.gpu, self.cfg.n_layers, self.t as u64 * self.cfg.kv_dim() as u64))
     }
 

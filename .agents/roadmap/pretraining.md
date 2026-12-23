@@ -169,11 +169,26 @@ keep their ids). Tests: `model` `init_spec::tests` (tabulated truncated variance
 errors and bounds for all three distributions with and without muP, seed determinism, refusals), `sdk`
 `it::from_scratch::an_initialization_spec_and_an_imported_tokenizer_reach_the_checkpoint`. Open: huginn has no
 `ChatTrainer` (no full trainer to pretrain with), so it cannot declare `FROM_SCRATCH`; the served `init_model` takes
-neither `init` nor an imported tokenizer yet; muP's attention scale `1/d` is not applied by any family's forward;
+neither `init` nor an imported tokenizer yet;
 `model::gdn_mixer::init_params` (the qwen35 test filler) is uniform with half-width 0.02, not std 0.02 as its doc said
 (doc corrected, values kept because goldens depend on them); selective-head work skipping (A6) not started. The
 qwen35moe serving engine has no whole-sequence scoring pass (`score_continuation`): `sdk` `it::from_scratch_chat`
 scores it prefix by prefix (`PagedDecoder::hidden_at`).
+
+PT-B17 muP attention scale (done 2026-12-23): `model::init_spec::AttentionScale` (`1/sqrt(d)` or muP's `1/d`;
+`InitSpec::attention_scale`, `query_factor`); `QwenConfig::attention_scale` (brain header `attention_scale:
+"inv_head_dim"`, `config.json` `attention_multiplier = 1/head_dim`, both written only at muP so every other header is
+unchanged; an unknown value refused), set by `Qwen3Trainer::init_checkpoint` from the spec. qwen3's training forward
+multiplies the rotated queries by `1/sqrt(head_dim)` (one `grad_scale`) before every attention kernel, and the backward
+scales `d_q` by the same factor before the RoPE backward; nothing is dispatched at the standard scale. Refused by name:
+the cached decode (`kv_cache`, decode-only builds), the paged engine (`Engine::check_tiers`, which every serving entry
+point asks), the GGUF and NPU exports; ouro, qwen35 and qwen35moe refuse a `mup` spec (`InitSpec::refuse_mup_attention`)
+since their forwards have no such scale. Tests: `qwen3` `it::mup_attention` (at `head_dim` 16 the factor is a power of
+two, so a muP model with its query projection times four equals the standard model bit for bit: loss, log-probabilities,
+every gradient, the query gradient at exactly a quarter; the scale changes the loss on the same weights; header and
+`config.json` round trips; refusals), `gradcheck` `it::decoder_variants_fd` (muP variant, full and LoRA), `model`
+`init_spec::tests::mup_selects_the_inverse_head_dim_attention_scale`. Open: the paged engine and cached decode applying
+the scale (a query factor in their RoPE step) so a muP checkpoint can be served.
 
 PT-B20 MoE diagnostics (done 2026-12-23): `model::moe_diagnostics` (`MoeProbe` through `Model::moe_probe`,
 `MoeDiagnostics<O>` wrapping any objective): per MoE layer router entropy (softmax of the recorded logits, f64), expert

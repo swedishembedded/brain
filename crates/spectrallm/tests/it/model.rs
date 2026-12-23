@@ -131,6 +131,7 @@ fn swiglu_control_is_the_qwen3_decoder() {
         attn_bias: false,
         lora: None,
         rope_scaling: None,
+        attention_scale: Default::default(),
     };
     let init: HashMap<String, Vec<f32>> = spectrallm::init_weights(&cfg, 4);
     let names: Vec<String> = qcfg.param_list().into_iter().map(|(n, _)| n).collect();

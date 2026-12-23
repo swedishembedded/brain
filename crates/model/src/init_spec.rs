@@ -23,7 +23,9 @@
 //! matrices are drawn at `std / sqrt(m)`, the head at `std / m` (the readout multiplier `1/m` folded into its
 //! initialization), the embedding at its own scale; the manifest's `lr_scale` is `1/m` for hidden matrices,
 //! residual projections, routers and the head and `1` for everything else, for the optimizer to apply. The
-//! attention logit scale `1/d` of muP is not applied here: it is a forward-pass choice of each family.
+//! attention logit scale `1/d` of muP is not a draw: [`InitSpec::attention_scale`] names it ([`AttentionScale`]) for
+//! the family's configuration, whose forward applies it; a family whose forward does not refuses a muP spec
+//! ([`InitSpec::refuse_mup_attention`]) rather than train half of muP.
 
 use std::collections::HashMap;
 
@@ -57,6 +59,38 @@ pub enum Distribution {
 pub struct Mup {
     pub base_width: u32,
     pub width: u32,
+}
+
+/// The scale of an attention logit `q . k` over a head of `head_dim` channels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionScale {
+    /// `1 / sqrt(head_dim)`, the standard transformer scale.
+    #[default]
+    InvSqrtHeadDim,
+    /// `1 / head_dim`, muP's (Tensor Programs V): at muP's initialization `q` and `k` become correlated as training
+    /// goes on, so their dot product grows like `head_dim`, not its square root.
+    InvHeadDim,
+}
+
+impl AttentionScale {
+    /// The factor a forward multiplies the (rotated) queries by so that attention kernels scaling by
+    /// `1 / sqrt(head_dim)` compute this scale: `None` for the standard scale (nothing to apply),
+    /// `1 / sqrt(head_dim)` for muP's.
+    pub fn query_factor(self, head_dim: u32) -> Option<f32> {
+        match self {
+            AttentionScale::InvSqrtHeadDim => None,
+            AttentionScale::InvHeadDim => Some(1.0 / (head_dim as f32).sqrt()),
+        }
+    }
+
+    /// The logit scale itself, `1 / sqrt(head_dim)` or `1 / head_dim`.
+    pub fn logit_scale(self, head_dim: u32) -> f64 {
+        match self {
+            AttentionScale::InvSqrtHeadDim => 1.0 / (head_dim as f64).sqrt(),
+            AttentionScale::InvHeadDim => 1.0 / head_dim as f64,
+        }
+    }
 }
 
 /// What a from-scratch initialization draws. Every field has the dense decoders' default.
@@ -225,6 +259,25 @@ impl InitSpec {
         Ok(())
     }
 
+    /// The attention logit scale a model drawn by this spec trains with: muP's `1 / head_dim` when the spec selects
+    /// muP, the standard `1 / sqrt(head_dim)` otherwise. The family records it in its configuration.
+    pub fn attention_scale(&self) -> AttentionScale {
+        if self.mup.is_some() {
+            AttentionScale::InvHeadDim
+        } else {
+            AttentionScale::InvSqrtHeadDim
+        }
+    }
+
+    /// Refuses a muP spec for a `family` whose forward has no muP attention scale, naming both: initializing at
+    /// muP's widths while attending at `1 / sqrt(head_dim)` is not muP, and no learning rate would transfer.
+    pub fn refuse_mup_attention(&self, family: &str) -> Result<(), String> {
+        match self.mup {
+            Some(_) => Err(format!("init: muP needs the 1/head_dim attention scale, which the {family} forward does not apply; initialize {family} without `mup`")),
+            None => Ok(()),
+        }
+    }
+
     /// `width / base_width` under muP, else 1.
     pub fn width_multiplier(&self) -> f32 {
         self.mup.map_or(1.0, |m| m.width as f32 / m.base_width as f32)
@@ -380,5 +433,22 @@ mod tests {
         let parsed: InitSpec = serde_json::from_str(r#"{"distribution": {"kind": "truncated_normal", "cutoff": 2.0}, "mup": {"base_width": 256, "width": 1024}}"#).unwrap();
         assert_eq!(parsed.std, 0.02);
         assert!(serde_json::from_str::<InitSpec>(r#"{"sdt": 0.02}"#).is_err(), "unknown fields are refused");
+    }
+
+    /// muP selects the `1 / head_dim` logit scale; the default keeps `1 / sqrt(head_dim)` and asks the forward for
+    /// nothing; a family without the scale refuses muP by name.
+    #[test]
+    fn mup_selects_the_inverse_head_dim_attention_scale() {
+        let mup = InitSpec { mup: Some(Mup { base_width: 16, width: 64 }), ..InitSpec::default() };
+        assert_eq!(InitSpec::default().attention_scale(), AttentionScale::InvSqrtHeadDim);
+        assert_eq!(mup.attention_scale(), AttentionScale::InvHeadDim);
+        assert_eq!(AttentionScale::InvSqrtHeadDim.query_factor(64), None);
+        assert_eq!(AttentionScale::InvHeadDim.query_factor(64), Some(0.125));
+        // The kernels' 1/sqrt(d) times the query factor is muP's 1/d.
+        assert_eq!(AttentionScale::InvHeadDim.logit_scale(64), 0.125 * 0.125);
+        assert_eq!(AttentionScale::InvSqrtHeadDim.logit_scale(64), 0.125);
+        assert!(InitSpec::default().refuse_mup_attention("ouro").is_ok());
+        let e = mup.refuse_mup_attention("ouro").unwrap_err();
+        assert!(e.contains("ouro") && e.contains("muP"), "{e}");
     }
 }

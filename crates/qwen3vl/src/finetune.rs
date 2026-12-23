@@ -333,6 +333,7 @@ mod tests {
                 attn_bias: false,
                 lora: None,
                 rope_scaling: None,
+                attention_scale: Default::default(),
             },
             mrope_section: [4, 2, 2],
             image_token_id: 5,

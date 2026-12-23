@@ -148,6 +148,11 @@ pub fn hf_config(cfg: &QwenConfig, dtype: HfDtype) -> Result<Value, String> {
         // brain's decoder has no Llama bias to export.
         v["attention_bias"] = json!(false);
     }
+    // muP's 1/head_dim logit scale, under the name `transformers` gives the softmax scale (Granite); brain's reader
+    // ([`crate::hf::decoder_config`]) reads it back. Absent at the standard scale, so those exports are unchanged.
+    if cfg.query_factor().is_some() {
+        v["attention_multiplier"] = json!(cfg.attention_scale.logit_scale(cfg.head_dim));
+    }
     Ok(v)
 }
 
@@ -530,6 +535,8 @@ fn tokenizer_kv(dir: &Path, rows: u32) -> Result<Vec<(String, GgufValue)>, Strin
 /// `keep_going` is asked before each tensor is read; once it says no the
 /// export answers `Err(CANCELLED)` and removes the unfinished file.
 pub fn export_gguf(src: &dyn TensorSource, cfg: &QwenConfig, path: &Path, opts: &GgufExport, keep_going: &mut dyn FnMut() -> bool) -> Result<(), String> {
+    // A GGUF reader attends at 1/sqrt(head_dim): the format has no key for muP's scale.
+    cfg.check_standard_attention("the GGUF export")?;
     let tokenizer = tokenizer_kv(opts.tokenizer_dir, cfg.vocab)?;
     write_gguf(src, cfg, path, opts.dtype, opts.name, tokenizer, keep_going)
 }

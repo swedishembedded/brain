@@ -12,6 +12,7 @@ use qwen3::config::QwenConfig;
 /// Build the fp32 ONNX decoder for `seq_len` and return `(bytes, config)`.
 pub fn build_qwen_fp32_bytes(reader: &WeightReader, seq_len: usize) -> std::io::Result<(Vec<u8>, QwenConfig)> {
     let cfg = QwenConfig::from_reader(reader).map_err(std::io::Error::other)?;
+    cfg.check_standard_attention("the NPU decoder export").map_err(std::io::Error::other)?;
     let mut g = GraphBuilder::new("qwen_decoder");
     crate::qwen_topology::build_qwen_graph(&cfg, reader, seq_len, &mut g);
     Ok((g.finish(), cfg))
@@ -147,6 +148,7 @@ fn export_mtp_decode(reader: &WeightReader, out_path: &str, cap: usize, quant: b
         attn_bias: false,
         lora: None,
         rope_scaling: None,
+        attention_scale: Default::default(),
     };
     let mut g = GraphBuilder::new("qwen_mtp_decode");
     crate::qwen_topology::build_talker_decode_graph(&cfg, reader, cap, crate::topo::Quant::from_bool(quant), &mut g);
@@ -178,6 +180,7 @@ pub fn export_mtp_fused(reader: &WeightReader, out_path: &str) -> std::io::Resul
         attn_bias: false,
         lora: None,
         rope_scaling: None,
+        attention_scale: Default::default(),
     };
     let emb = gu("embedding_dim", gu("d_model", 1024)) as usize;
     let vocab = gu("vocab_size", 2048) as usize;
@@ -219,6 +222,7 @@ const EXTERNAL_THRESHOLD: usize = 1 << 20; // 1 MiB
 /// large weights). The pair is read back with a file-based OpenVINO loader.
 pub fn export_qwen_fp32(reader: &WeightReader, out_path: &str, seq_len: usize) -> std::io::Result<()> {
     let cfg = QwenConfig::from_reader(reader).map_err(std::io::Error::other)?;
+    cfg.check_standard_attention("the NPU decoder export").map_err(std::io::Error::other)?;
     let mut g = GraphBuilder::new("qwen_decoder");
     crate::qwen_topology::build_qwen_graph(&cfg, reader, seq_len, &mut g);
     g.finish_external(out_path, EXTERNAL_THRESHOLD)

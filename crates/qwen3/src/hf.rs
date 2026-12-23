@@ -54,6 +54,10 @@ struct HfDecoderConfig {
     hidden_act: Option<String>,
     use_sliding_window: Option<bool>,
     rope_scaling: Option<serde_json::Value>,
+    /// The attention softmax scale (`transformers`' Granite spelling of this quantity). brain writes it for a
+    /// checkpoint trained with muP's `1/head_dim` scale; the standard `1/sqrt(head_dim)` is also accepted, any
+    /// other value refused.
+    attention_multiplier: Option<f64>,
 }
 
 /// The sequence length a freshly imported checkpoint is built for. Not
@@ -156,9 +160,19 @@ fn from_hf(c: HfDecoderConfig, arch_id: &str) -> Result<QwenConfig, String> {
         attn_bias: qkv_bias_fixed,
         lora: None,
         rope_scaling,
+        attention_scale: Default::default(),
     }
     .with_defaults();
-    Ok(cfg)
+    let attention_scale = match c.attention_multiplier {
+        None => model::init_spec::AttentionScale::default(),
+        Some(m) => {
+            let near = |scale: model::init_spec::AttentionScale| (m - scale.logit_scale(cfg.head_dim)).abs() <= 1e-6 * scale.logit_scale(cfg.head_dim);
+            [model::init_spec::AttentionScale::InvSqrtHeadDim, model::init_spec::AttentionScale::InvHeadDim].into_iter().find(|s| near(*s)).ok_or_else(|| {
+                format!("config.json: attention_multiplier {m} is neither 1/sqrt(head_dim) nor muP's 1/head_dim (head_dim {}), the two scales this decoder implements", cfg.head_dim)
+            })?
+        }
+    };
+    Ok(QwenConfig { attention_scale, ..cfg })
 }
 
 /// What one HF tensor is to this decoder.

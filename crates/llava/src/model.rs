@@ -187,6 +187,7 @@ mod tests {
             attn_bias: false,
             lora: None,
             rope_scaling: None,
+            attention_scale: Default::default(),
         };
         let dweights = qwen3::init_weights(&dcfg, 3);
 

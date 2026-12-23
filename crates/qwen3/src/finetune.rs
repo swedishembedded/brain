@@ -941,7 +941,8 @@ impl model::finetune::ChatTrainer for Qwen3Trainer {
     /// [`crate::init::init_weights_spec`] at `seed`, written as the `transformers` directory a full fine-tune exports
     /// (`config.json` and one f32 `model.safetensors`), which every qwen3 loader opens.
     fn init_checkpoint(config: &serde_json::Value, init: &model::init_spec::InitSpec, seed: u64, out_dir: &Path) -> Result<model::init_spec::InitManifest, String> {
-        let cfg = crate::hf::decoder_config(&config.to_string())?;
+        // The model trains with the attention scale its initialization selects (muP's 1/head_dim under `mup`).
+        let cfg = QwenConfig { attention_scale: init.attention_scale(), ..crate::hf::decoder_config(&config.to_string())? };
         let (weights, manifest) = crate::init::init_weights_spec(&cfg, init, seed)?;
         let opts = crate::export::HfExport { dtype: crate::export::HfDtype::F32, shard_bytes: u64::MAX, tokenizer_dir: None, adapter: None };
         crate::export::export_hf(&weights, &cfg, out_dir, &opts, &mut || true)?;
