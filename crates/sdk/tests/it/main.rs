@@ -35,6 +35,7 @@ mod training_records;
 mod chat_finetune_data_parallel;
 mod chat_full_finetune;
 mod chat_full_finetune_ouro;
+mod pretrain_documents;
 mod edit_qwen4exp;
 mod objectives_qwen4exp;
 mod chat_full_finetune_policy_gradient;

@@ -8,9 +8,10 @@
 
 //! `pretrain`: raw-text causal-LM training of every weight of a base, as a job of the service
 //! ([`brain::Pretrain`]). The corpus and an optional held-out corpus come by digest or blob (JSONL `{"text": ...}`
-//! documents); each document is encoded with the base's tokenizer and followed by a separator token, every position
-//! is supervised, and the held-out corpus is scored every `eval_every` steps (an `eval_loss` on that step's frame).
-//! The checkpoint leaves like every checkpoint job's.
+//! documents); each document is encoded with the base's tokenizer and followed by a separator token, trained in
+//! windows that never cross a document (every token after a document's first is a target), and the held-out corpus is
+//! scored every `eval_every` steps (an `eval_loss` on that step's frame). The report carries the corpus revision and
+//! the exposure ledger. The checkpoint leaves like every checkpoint job's.
 
 use std::time::Instant;
 
@@ -31,7 +32,7 @@ pub const MAX_SEPARATOR_BYTES: usize = 128;
 pub fn spec() -> ActionSpec {
     let f = |name: &str, help: &str, min: f64, max: f64| ParamSpec::new(name, ParamType::Float, help).min(min).max(max);
     let count = |name: &str, help: &str, default: u32, min: f64, max: f64| ParamSpec::new(name, ParamType::Int, help).default(json!(default)).min(min).max(max).step(1.0);
-    ActionSpec::new(ACTION, "pretrain every weight of a base on raw text (JSONL {\"text\"} documents, each followed by a separator token, every position supervised), scoring a held-out corpus as it goes: the checkpoint leaves by manifest digest in the artifact store (and optionally into the model store)")
+    ActionSpec::new(ACTION, "pretrain every weight of a base on raw text (JSONL {\"text\"} documents, each followed by a separator token, trained in windows that never cross a document), scoring a held-out corpus as it goes: the checkpoint leaves by manifest digest in the artifact store (and optionally into the model store)")
         .training()
         .streaming()
         .cancellable()
@@ -262,5 +263,20 @@ pub(crate) fn report(o: &brain::PretrainOutcome) -> serde_json::Value {
         "block": o.block,
         "lr": o.lr,
         "exit_entropy": o.exit_entropy,
+        "corpus_revision": o.corpus_revision,
+        "exposure": o.exposure.as_ref().map(|ledger| exposure(&ledger.totals)),
+    })
+}
+
+/// The run's exposure totals and per-domain exposure (`brain::Pretrain`'s ledger without its per-document counts).
+fn exposure(e: &model::exposure::Exposure) -> serde_json::Value {
+    json!({
+        "complete": e.complete,
+        "forwarded": e.forwarded_tokens,
+        "loss": e.loss_tokens,
+        "update": e.update_tokens,
+        "discarded": e.discarded_tokens,
+        "unique": e.unique_tokens,
+        "domains": e.domains.iter().map(|d| json!({"name": d.name, "loss": d.loss_tokens, "trainable": d.trainable_tokens, "epochs": d.epochs, "delivered_share": d.delivered_share, "requested_share": d.requested_share})).collect::<Vec<_>>(),
     })
 }

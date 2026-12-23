@@ -7,7 +7,9 @@ A pretraining corpus is stored tokenized, as immutable shards with an index of
 its documents (`brain.token-corpus/v1`). The library writes and reads the
 format through `data::token_shard` (`CorpusWriter`, `TokenCorpus`), and a
 training dataset reads it lazily through `TokenDataset::from_corpus`: windows of
-at most one row that never cross a document.
+at most one row that never cross a document. `brain::Pretrain::corpus` accepts a
+corpus directory as well as a JSONL file, which it encodes into one under
+`<out_dir>/prepared/train.tokens`.
 
 ## Layout
 
@@ -74,6 +76,17 @@ digest, so a run that records it records exactly what it trained on.
 - **Bounded memory.** A reader keeps the manifest and the document index (64
   bytes a document) and no token cache: it holds the bytes of the one span it
   reads, so training memory does not grow with the corpus.
+
+## How pretraining reads it
+
+Each document is cut into consecutive windows of at most `block` tokens, one
+window a row. A window's last token is trained on its document's next token,
+the document's last token predicts nothing, and no row shows or trains one
+document's tokens from another; a one-token document has nothing to train.
+Every token of a document after its first is a target once per epoch. The run
+records, in its outcome, the tokens it forwarded, trained and applied, the
+distinct tokens it trained, the effective epochs per domain and the tokens each
+document contributed (`PretrainOutcome::exposure`).
 
 A prepared dataset names a corpus split with `<split>.corpus.json`
 (`brain.prepared-corpus/v1`: the corpus directory, its revision and its

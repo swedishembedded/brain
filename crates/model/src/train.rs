@@ -462,7 +462,49 @@ fn read_supervision_mask(dir: &Path, split: &str, tokens: usize) -> std::io::Res
     Ok(Some(mask))
 }
 
+/// A prepared dataset whose training split is a token corpus (`train.corpus.json`, [`data::token_shard`]): the corpus
+/// trains as windows that never cross a document ([`TokenDataset::from_corpus`]), read from its shards on demand. The
+/// held-out split is a corpus too, or a token stream (empty: no held-out scoring). Refused: a split that is both a
+/// corpus and a token stream, per-token side files beside a corpus (masks, example indexes, weights, rehearsal
+/// tokens: a corpus trains every token of its documents), a dataset without `meta.json`, and a corpus whose
+/// vocabulary is larger than the dataset's. `None` when the training split is not a corpus.
+fn load_corpora(dir: &Path, opts: &FitOpts) -> std::io::Result<Option<Loaded>> {
+    let Some(train) = data::token_shard::open_split_corpus(dir, "train")? else { return Ok(None) };
+    let refuse = |why: String| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: {why}", dir.display()));
+    let meta = std::fs::read_to_string(dir.join("meta.json")).map_err(|e| refuse(format!("meta.json: {e}; a corpus dataset declares its vocabulary there")))?;
+    let vocab = Meta::from_json(&meta).map_err(|e| refuse(format!("meta.json: {e}")))?.vocab_size as u32;
+    let batch_cfg = BatchConfig { batch_size: opts.batch_size as usize, block_size: opts.block_size as usize, ..BatchConfig::default() };
+    let open = |split: &str, corpus: Option<data::token_shard::TokenCorpus>| -> std::io::Result<Option<TokenDataset>> {
+        for side in ["u32.bin", "bin", "mask.bin", "ex.bin", "weight.bin", "champion.bin"] {
+            let file = dir.join(format!("{split}.{side}"));
+            if corpus.is_some() && file.exists() {
+                return Err(refuse(format!("the {split} split is a token corpus and {} is beside it; a corpus split carries nothing else", file.display())));
+            }
+        }
+        let Some(corpus) = corpus else { return Ok(None) };
+        if corpus.manifest().vocab_size > u64::from(vocab) {
+            return Err(refuse(format!("the {split} corpus has a vocabulary of {} and the dataset {vocab}", corpus.manifest().vocab_size)));
+        }
+        Ok(Some(TokenDataset::from_corpus(std::sync::Arc::new(corpus), 0, &batch_cfg)))
+    };
+    let train = open("train", Some(train))?.expect("a corpus split opens");
+    let val = match open("val", data::token_shard::open_split_corpus(dir, "val")?)? {
+        Some(val) => val,
+        None => {
+            let tok = binio::read_tokens_u32(&dir.join("val"))?;
+            if !tok.is_empty() && tok.len() <= batch_cfg.block_size {
+                return Err(refuse(format!("the validation split has {} tokens, too few for block_size {}", tok.len(), batch_cfg.block_size)));
+            }
+            TokenDataset::new(tok, &batch_cfg)
+        }
+    };
+    Ok(Some(Loaded { train, val, vocab, batch_cfg, itos: None }))
+}
+
 fn load(dir: &Path, opts: &FitOpts) -> std::io::Result<Loaded> {
+    if let Some(loaded) = load_corpora(dir, opts)? {
+        return Ok(loaded);
+    }
     // Width-detecting read: `train.u32.bin` (large-vocab, e.g. Qwen) wins over
     // `train.bin` (u16, char/GPT-2), both surfaced as `u32`.
     let train_tok = binio::read_tokens_u32(&dir.join("train"))?;

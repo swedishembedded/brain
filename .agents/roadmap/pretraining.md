@@ -12,7 +12,7 @@ Planned 2026-12-22 from a source survey of `e986aeed`. What already exists and i
 `FitOpts`/`fit_controlled` with exact resume, `StepWork`, `FitReport::applied_steps`, `UpdateGate`;
 `LrSchedule` (warmup, hold, cosine); `optim::Rule` (AdamW, Lion, SGD, Adafactor; only AdamW reachable);
 `data::packing` (`RowPacker`, `Batch::LmPacked`), `EpochOrder`, example boundaries and token weights
-(unused by `Pretrain`, which trains one separator-joined stream); `TrainPrecision` and its per-trainer
+(unused by `Pretrain`, which trained one separator-joined stream); `TrainPrecision` and its per-trainer
 support matrix; `DataParallel`, ZeRO `Sharding`, `jobfault`, loopback and in-process collectives;
 `modelcost`, `model::score::score_bytes`; `model::eigen`, `hostmath::thin_qr_q`; `act_quant`, FP8 storage
 tiers; GDN chunk forward/backward with an f64 oracle; `model::{mhc, gated_residual, depth_attn, looped}`.
@@ -46,6 +46,43 @@ implements the reference algebra only, and `gdn_mixer` still calls the reference
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".
 
+Done (WP-02 token data, data part of WP-09):
+- PT-B04 `brain.token-corpus/v1` (`data::token_shard`, `docs/reference/token-corpus.md`): `CorpusWriter`
+  (into `<dir>.tmp`, renamed on finish; bytes independent of ingestion chunking), `TokenCorpus::open`
+  (structural and tokenizer-digest refusal naming file and field) and `verify` (digest and vocabulary range,
+  bounded chunks); `TokenDataset::from_corpus` reads spans on demand, resident token bytes bounded by one row
+  (`peak_resident_bytes`). Tests: `data` `it::token_shards`. The document index is held in memory
+  (64 bytes a document, at most 2^26 documents): a lazily read index is open below.
+- PT-B05 `data::batch_source::RecordSource` below `CausalLm`: sequential, uniform (counter-based), shuffled
+  epoch (`epoch_order`, the old `EpochOrder` moved byte for byte), weighted domain (`Mixture`: smooth weighted
+  round robin, delivered within one record of the requested share at every prefix; `Exhaustion::{Error,
+  Repeat, Renormalize}`, never a substitution) with a `SourceState` that replays exactly; `CausalLm` draws
+  through it (`causal_lm_mixture` for a corpus's domains; an exhausted mixture aborts the step naming the
+  domain). Tests: `data` `it::batch_sources`, `model` `train::tests::a_mixture_run_*`; the existing resume and
+  shard tests unchanged.
+- PT-B06 `Pretrain` (and the served `pretrain`) encode JSONL a document at a time into a token corpus (or take
+  a corpus directory as `corpus`/`held_out`) and train windows of at most `block` tokens that never cross a
+  document (`load_corpora`, `train.corpus.json`); the resume identity records `"documents": "windows/1"`.
+  Equality against separate-document runs on qwen3 and ouro: `sdk` `it::pretrain_documents`. Packed rows with
+  segment masks stay `Inkling2Train`'s (qwen3/ouro still refuse `reads_packed_rows`): windows were chosen for
+  them, see open items.
+- PT-B07 exposure ledger (`model::exposure`): forwarded, loss, update, discarded, unique tokens, per-domain
+  loss/trainable/epochs/delivered vs requested share, per-document loss tokens; `StepReport::exposure`,
+  `FitReport::exposure`, `PretrainOutcome::exposure`, the served report's `exposure` and `corpus_revision`;
+  carried in the cursor of a corpus run so a resume continues it (`complete: false` after a resume from a state
+  without one). Test: `model` `train::tests::the_exposure_ledger_accounts_for_every_trained_token`.
+- PT-B23 (data part) `RankPartitioned`: rank `r` of `world` trains global positions `n % world == r`; over each
+  shuffled epoch every record is trained by exactly one rank (`it::batch_sources`), and `CausalLm`'s sharded draw
+  is this source.
+
+Open from WP-02/WP-09 data:
+- The served `pretrain` names its corpus by blob digest (one JSONL file): a token corpus is a directory of
+  digests, so `data.train` as a corpus manifest by digest needs the artifact store to stage a manifest's files;
+  `mixture` is reachable through `model::causal_lm_mixture` only (not yet a `Pretrain`/served parameter).
+- Packed rows with a segment mask and position reset on qwen3 and ouro (needs their attention to read
+  `Batch::LmPacked`); a document index read lazily for corpora past 2^26 documents; encoding a JSONL corpus
+  one document at a time is single-threaded.
+
 ### The served pretraining contract (what an orchestrator sends)
 
 `pretrain` stays one action and grows additively (old requests keep their meaning): `train_precision`
@@ -76,20 +113,6 @@ WP-01 one pretraining engine (B-001, B-021, B-038, B-040)
   reports it skipped.
 - PT-B03 Budgets: `max_tokens` and `max_seconds` stop at a step boundary, recorded with the overshoot;
   the clock is injected so the test owns it.
-
-WP-02 token data (B-002..B-005, B-026)
-- PT-B04 Token-shard format: immutable shards (explicit little-endian, u16/u32 by vocabulary), a document
-  index (id, source digest, domain, token span), a manifest naming the tokenizer digest; corrupt,
-  truncated or foreign-tokenizer shards are refused. `TokenDataset` reads shards lazily (bounded memory).
-- PT-B05 `BatchSource` below `CausalLm`: sequential, uniform, shuffled-epoch, weighted-domain (requested
-  vs delivered proportions, an explicit exhaustion policy) and rank-partitioned sources, each with a
-  saved state that replays exactly. Acceptance: the existing resume tests unchanged; replay from state
-  equals the uninterrupted run.
-- PT-B06 Documents in pretraining: `Pretrain` trains on document boundaries (packed rows with a segment
-  mask and position reset, or windows that do not cross documents) on qwen3 and ouro; gradcheck against
-  separate-document runs.
-- PT-B07 Exposure ledger: forwarded, loss-contributing, update-contributing, discarded and unique tokens,
-  effective epochs per domain, per-document exposure counts; in `StepReport`, `FitReport` and the report.
 
 WP-05 optimizers and schedules (B-007..B-011, B-010)
 - PT-B08 `FitOpts::optimizer` selects a `Rule` (part of the resume identity); the CPU and streamed paths
@@ -139,7 +162,7 @@ WP-08 precision (B-021..B-024)
   fine-tune under `gemm=` equals the host emulation of its linears and learns what f32 learns.
 
 WP-09 distributed (B-025..B-035, CPU part)
-- PT-B23 Rank-partitioned corpus with exposure guarantees; checkpoint resharding between world sizes
+- PT-B23 Checkpoint resharding between world sizes
   (`zero::checkpoint::read_logical`) for pretraining; per-rank generator state in the checkpoint; ring
   all-reduce as a `Collective` on loopback; failure injection through `jobfault` on local processes.
 

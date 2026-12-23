@@ -30,11 +30,15 @@
 //! # let _ = trained; Ok(()) }
 //! ```
 //!
-//! **The corpus** is JSONL, one document per line as `{"text": "..."}` (unknown fields refused, blank lines skipped).
-//! For pretraining each document is encoded with the checkpoint's own tokenizer, special tokens matched whole (so a
-//! conversation serialized in the model's chat template trains the template's own tokens), and followed by the
-//! separator token; the documents are concatenated into one stream and the run draws windows of `block + 1` tokens
-//! from it, every position supervised. A held-out corpus is encoded the same way and scored every `eval_every` steps.
+//! **The corpus** is JSONL, one document per line as `{"text": "..."}` (unknown fields refused, blank lines skipped),
+//! or a token corpus directory (`brain.token-corpus/v1`, [`data::token_shard`]) encoded with the checkpoint's own
+//! tokenizer. For pretraining each JSONL document is encoded with that tokenizer, special tokens matched whole (so a
+//! conversation serialized in the model's chat template trains the template's own tokens), followed by the
+//! separator token, and streamed into a token corpus under `out_dir/prepared`. The run trains windows of at most
+//! `block` tokens that never cross a document: a document longer than a row is cut into consecutive windows, each
+//! window's last token trained on the document's next token, and nothing of one document is visible from or trained
+//! by another. The windows are drawn in shuffled epochs, and the outcome reports the exposure ledger
+//! ([`model::exposure`]). A held-out corpus is prepared the same way and scored every `eval_every` steps.
 //!
 //! **The template contract** a from-scratch model meets is checked before a weight is written: the template compiles,
 //! a conversation renders with its last assistant turn a suffix of the prompt the model is asked from (the boundary
@@ -469,6 +473,12 @@ pub struct PretrainOutcome {
     pub lr: f32,
     /// The exit-entropy weight the run trained with (0 for a family without exit gates).
     pub exit_entropy: f32,
+    /// `sha256:<hex>` of the training corpus's manifest: the corpus revision the run trained on
+    /// ([`data::token_shard`]).
+    pub corpus_revision: String,
+    /// What the run showed the model, per domain and per document ([`model::exposure`]); `None` for a run that took
+    /// no step.
+    pub exposure: Option<model::exposure::ExposureLedger>,
 }
 
 impl Pretrain {
@@ -513,12 +523,14 @@ impl Pretrain {
         self.models_dir = Some(dir.into());
         self
     }
-    /// The JSONL training corpus (required).
+    /// The training corpus (required): a JSONL file of `{"text": ...}` documents, or a token corpus directory
+    /// written with this checkpoint's tokenizer.
     pub fn corpus(mut self, path: impl Into<PathBuf>) -> Self {
         self.corpus = Some(path.into());
         self
     }
-    /// A JSONL held-out corpus, scored every [`Self::eval_every`] steps and never trained on.
+    /// A held-out corpus (JSONL or a token corpus directory), scored every [`Self::eval_every`] steps and never
+    /// trained on.
     pub fn held_out(mut self, path: impl Into<PathBuf>) -> Self {
         self.held_out = Some(path.into());
         self
@@ -667,24 +679,17 @@ impl Pretrain {
             None => data::text_record::document_separator(&tok).map_err(|e| Error::InvalidRequest(format!("Pretrain: {e}; name a separator")))?,
         };
         let vocab = (chat.vocab)(&open).map_err(Error::Backend)?;
-        let encode = |path: &Path| -> Result<(usize, Vec<u32>)> {
-            let docs = read_text_corpus(path, None)?;
-            let ids = data::text_record::encode_documents(&tok, &docs, &separator, separator_id);
-            if let Some(id) = ids.iter().find(|id| **id as usize >= vocab) {
-                return Err(Error::Backend(format!("{}: encodes to token {id}, past the model's vocabulary of {vocab}", path.display())));
-            }
-            Ok((docs.len(), ids))
-        };
-        let (documents, train) = encode(corpus)?;
-        let (held_out_documents, val) = match &self.held_out {
-            Some(path) => encode(path)?,
-            None => (0, Vec::new()),
-        };
+        let tokenizer = digest(&tok_path)?;
         let prepared = out_dir.join("prepared");
         std::fs::create_dir_all(&prepared).map_err(|e| Error::Backend(format!("{}: {e}", prepared.display())))?;
         let io = |e: std::io::Error| Error::Backend(format!("{}: {e}", prepared.display()));
-        data::binio::write_u32_bin(&prepared.join("train.u32.bin"), &train).map_err(io)?;
-        data::binio::write_u32_bin(&prepared.join("val.u32.bin"), &val).map_err(io)?;
+        let text = TextCorpus { tok: &tok, separator: &separator, separator_id, tokenizer: &tokenizer, vocab };
+        let train = text.prepare(corpus, &prepared, "train")?;
+        let held_out = self.held_out.as_deref().map(|path| text.prepare(path, &prepared, "val")).transpose()?;
+        if held_out.is_none() {
+            // No held-out corpus: an empty held-out stream, the dataset's "nothing to score".
+            data::binio::write_u32_bin(&prepared.join("val.u32.bin"), &[]).map_err(io)?;
+        }
         std::fs::write(prepared.join("meta.json"), data::binio::Meta::vocab_only(vocab)).map_err(io)?;
 
         let set = if self.placed {
@@ -716,9 +721,11 @@ impl Pretrain {
         let mut identity = serde_json::json!({
             "objective": "pretrain",
             "base": base_digest,
-            "corpus": digest(corpus)?,
-            "held_out": self.held_out.as_deref().map(digest).transpose()?,
+            "corpus": train.revision,
+            "held_out": held_out.as_ref().map(|c| c.revision.clone()),
             "separator": separator,
+            // Windows that never cross a document: a state trained on the document-blind stream is not this run's.
+            "documents": "windows/1",
         });
         // Part of the arithmetic: a state trained at another weight is not this run's. Absent at 0, so the identity
         // of a run of a family without exit gates is what it was.
@@ -740,10 +747,12 @@ impl Pretrain {
             initial_loss: trained.report.initial_loss,
             final_loss: trained.report.final_loss,
             evaluations: trained.report.evaluations.iter().map(|e| (e.step, e.train_loss, e.eval_loss)).collect(),
-            documents,
-            tokens: train.len(),
-            held_out_documents,
-            held_out_tokens: val.len(),
+            documents: train.documents,
+            tokens: train.tokens as usize,
+            held_out_documents: held_out.as_ref().map_or(0, |c| c.documents),
+            held_out_tokens: held_out.as_ref().map_or(0, |c| c.tokens as usize),
+            corpus_revision: train.revision,
+            exposure: trained.report.exposure.clone(),
             separator,
             separator_id,
             batch: self.batch,
@@ -751,6 +760,82 @@ impl Pretrain {
             lr: self.lr,
             exit_entropy,
         })
+    }
+}
+
+/// Tokens a pretraining corpus shard is closed at (64 MiB of `u32` tokens).
+pub const PRETRAIN_SHARD_TOKENS: u64 = 1 << 24;
+
+/// What a pretraining split was prepared from.
+struct PreparedCorpus {
+    documents: usize,
+    tokens: u64,
+    revision: String,
+}
+
+/// How a pretraining corpus is encoded: the checkpoint's tokenizer and the separator that ends every document.
+struct TextCorpus<'a> {
+    tok: &'a data::qwen_tokenizer::QwenBpe,
+    separator: &'a str,
+    separator_id: u32,
+    tokenizer: &'a str,
+    vocab: usize,
+}
+
+impl TextCorpus<'_> {
+    /// Make `source` the `split` of the prepared dataset `prepared`: a token corpus directory
+    /// ([`data::token_shard`]) is opened against the checkpoint's tokenizer and verified; a JSONL file is encoded a
+    /// document at a time into a corpus under `prepared` (each document followed by the separator, one domain
+    /// `text`), streamed so memory does not grow with the corpus.
+    fn prepare(&self, source: &Path, prepared: &Path, split: &str) -> Result<PreparedCorpus> {
+        let io = |e: std::io::Error| Error::Backend(format!("{}: {e}", source.display()));
+        for stale in ["u32.bin", "bin", "corpus.json"] {
+            let file = prepared.join(format!("{split}.{stale}"));
+            if file.exists() {
+                std::fs::remove_file(&file).map_err(|e| Error::Backend(format!("{}: {e}", file.display())))?;
+            }
+        }
+        let corpus = if source.is_dir() {
+            let corpus = data::token_shard::TokenCorpus::open(source, self.tokenizer).map_err(io)?;
+            corpus.verify().map_err(io)?;
+            corpus
+        } else {
+            let out = prepared.join(format!("{split}.tokens"));
+            if out.exists() {
+                std::fs::remove_dir_all(&out).map_err(|e| Error::Backend(format!("{}: {e}", out.display())))?;
+            }
+            self.encode(source, &out)?;
+            data::token_shard::TokenCorpus::open(&out, self.tokenizer).map_err(io)?
+        };
+        if corpus.manifest().vocab_size > self.vocab as u64 {
+            return Err(Error::Backend(format!("{}: the corpus has a vocabulary of {} and the model {}", source.display(), corpus.manifest().vocab_size, self.vocab)));
+        }
+        data::token_shard::write_split_corpus(prepared, split, &corpus).map_err(io)?;
+        Ok(PreparedCorpus { documents: corpus.documents().len(), tokens: corpus.tokens(), revision: corpus.revision().to_string() })
+    }
+
+    /// Encode the JSONL corpus at `path` (`{"text": ...}` per line, blank lines skipped) into a token corpus at `out`.
+    fn encode(&self, path: &Path, out: &Path) -> Result<()> {
+        use std::io::BufRead;
+        let refuse = |at: usize, why: String| Error::Backend(format!("{}: line {}: {why}", path.display(), at + 1));
+        let file = std::fs::File::open(path).map_err(|e| Error::Backend(format!("{}: {e}", path.display())))?;
+        let spec = data::token_shard::CorpusSpec { tokenizer: self.tokenizer.to_string(), vocab_size: self.vocab as u64, domains: vec!["text".to_string()], shard_tokens: PRETRAIN_SHARD_TOKENS };
+        let mut writer = data::token_shard::CorpusWriter::create(out, spec).map_err(|e| Error::Backend(e.to_string()))?;
+        for (at, line) in std::io::BufReader::new(file).lines().enumerate() {
+            let line = line.map_err(|e| refuse(at, e.to_string()))?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let text = data::text_record::parse_line(&line).map_err(|e| refuse(at, e))?;
+            let mut ids = data::tokenizer::Tokenizer::encode(self.tok, &text);
+            ids.push(self.separator_id);
+            writer.push_document(data::token_shard::source_digest(text.as_bytes()), "text", &ids).map_err(|e| refuse(at, format!("{e} (separator {:?})", self.separator)))?;
+        }
+        match writer.finish() {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => Err(Error::Backend(format!("{}: holds no documents", path.display()))),
+            Err(e) => Err(Error::Backend(format!("{}: {e}", out.display()))),
+        }
     }
 }
 

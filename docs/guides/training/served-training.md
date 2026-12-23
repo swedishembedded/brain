@@ -161,8 +161,12 @@ for qwen3), `tokenizer.json`, `tokenizer_config.json` (the template and the spec
 
 **`pretrain`** trains every weight of a base on raw text: each document of the corpus is encoded with the base's own
 tokenizer (special tokens matched whole, so conversations serialized in the model's template train its own tokens)
-and followed by the separator token; the documents form one stream, the run draws windows of `block + 1` tokens from
-it with every position supervised, and a held-out corpus is scored every `eval_every` steps. `data` is `{"train":
+and followed by the separator token; the documents become a token corpus ([token corpus format](../../reference/token-corpus.md))
+trained in windows of at most `block` tokens that never cross a document (every token after a document's first is a
+target once per epoch), and a held-out corpus is scored every `eval_every` steps. The report adds `corpus_revision`
+(the corpus manifest's digest) and `exposure`: tokens `forwarded`, `loss`, `update` (in applied steps), `discarded`
+(in skipped steps) and `unique`, and per domain the loss tokens, trainable tokens, effective `epochs` and the
+delivered share. `data` is `{"train":
 SRC, "held_out"?: SRC}` (the blobs are `dataset` and `held_out`); params `steps`, `batch` (rows per micro-batch,
 default 8), `block` (tokens per row, default 256, at most the model's positions), `grad_accum`, `lr` (default
 1e-3), `min_lr` (default a tenth of `lr`), `warmup` (default a twentieth of the run), `weight_decay` (default 0.1),
