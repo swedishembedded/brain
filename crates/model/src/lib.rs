@@ -117,6 +117,7 @@ pub mod ops;
 pub mod devcollective;
 pub mod gradbucket;
 pub mod netcollective;
+pub mod ringcollective;
 pub mod sealedwire;
 pub mod parallel;
 pub mod plan;
@@ -155,6 +156,7 @@ pub use collective::{payload_bytes, CollectiveProfile, OpKind, OpSnapshot, Shape
 pub use optim::{grad_multiplier, Adam};
 pub use distributed::{federated_average, reduce_grads, reduce_grads_weighted, DdpOptimizer};
 pub use netcollective::NetworkCollective;
+pub use ringcollective::RingCollective;
 pub use devcollective::{CollectivePath, JobCollective};
 pub use job::{CheckpointCommit, CommitFile, JobContext, JobPlan};
 pub use sealedwire::JobSecret;

@@ -249,6 +249,11 @@ Done (WP-02 token data, data part of WP-09):
 - PT-B23 (data part) `RankPartitioned`: rank `r` of `world` trains global positions `n % world == r`; over each
   shuffled epoch every record is trained by exactly one rank (`it::batch_sources`), and `CausalLm`'s sharded draw
   is this source.
+- PT-B23 ring all-reduce (2026-12-23): `model::RingCollective`, a `Collective` over sealed TCP formed over the
+  job's star; chunk `c` is summed from rank `c + 1` around the ring, a fixed order the loopback test holds bit for
+  bit against an oracle written from that definition (2-5 ranks, lengths that do not divide the world, an element
+  whose ring sum differs from the rank-order sum), plus gather, broadcast and prompt failure of every rank when one
+  disagrees or aborts (`model` lib `ringcollective::tests`). Not yet selectable by a job plan.
 
 Open from WP-02/WP-09 data:
 - The served `pretrain` names its corpus by blob digest (one JSONL file): a token corpus is a directory of

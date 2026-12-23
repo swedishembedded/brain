@@ -14,14 +14,15 @@
 //!   through host RAM (today's 2×P40 box, no NVLink); or
 //! * processes on different machines over a network -
 //!   [`crate::netcollective::NetworkCollective`], the coordinator-star TCP
-//!   transport behind this same trait. brain's sharding code never names the
-//!   transport, so a future ring/tree all-reduce is a new `Collective` impl,
-//!   not a rewrite.
+//!   transport behind this same trait, or [`crate::ringcollective::RingCollective`],
+//!   the bandwidth-optimal ring formed over such a group. brain's sharding code
+//!   never names the transport.
 //!
 //! Ops are the standard set: `all_reduce` (sum, everyone gets the total),
 //! `all_gather` (concat in rank order), `reduce_scatter` (sum then each rank
 //! keeps its slice), `broadcast` (root's data to all). Reductions are **sum** in
-//! a fixed rank order so the result is deterministic / bit-reproducible.
+//! a fixed order so the result is deterministic / bit-reproducible: rank order
+//! for the host and star transports, the ring's own order for the ring.
 //!
 //! ## Payload, error channel, async (M7.2 - closes audit F34's "no error channel"
 //! gap the doc here used to carry)

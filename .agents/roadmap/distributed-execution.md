@@ -212,11 +212,20 @@ measures the communication part of C9.
   fine-tune (`model::resident_ft`) keeps its linears' gradients outside the
   store and still reduces through the host star; the payload ops
   (`Collective::all_reduce` and friends) stay on the host transport.
-- Ring/tree all-reduce for worlds where the coordinator star's bandwidth
-  matters (sealing runs at about 1.3 GB/s per connection, so a ring also
-  spreads the encryption over every rank's cores), and cross-rank validation
-  of every op on the worker side (the coordinator validates today; a worker's
-  own rank/length is checked locally).
+- Ring all-reduce: built 2026-12-23 as `RingCollective`
+  (`crates/model/src/ringcollective.rs`), a `Collective` formed over the star
+  (addresses all-gathered through it), each rank sealed to its two neighbours;
+  reduce-scatter then all-gather, chunk `c` summed from rank `c + 1` around the
+  ring (fixed by the world size, bit-reproducible, not the star's rank order);
+  every frame carries its dtype and the sender's payload length, so a
+  neighbour's disagreement is a typed error, and any error breaks the whole
+  ring at once. Tests (loopback, threads): bit-exact against a fixed-order
+  oracle for 2-5 ranks and lengths that do not divide, gather/broadcast, a
+  disagreeing or aborting rank failing every rank promptly. Open: a plan field
+  (`JobPlan`) and `JobContext` constructor that select it for a job, a tree for
+  latency-bound small ops, its measured bandwidth against the star across
+  nodes (sealing at about 1.3 GB/s per connection is what it spreads), and the
+  star's worker-side validation of every op.
 - Sharded optimizer state, and the tensor- and expert-parallel dimensions
   whose groups `Grid` already addresses. Expert parallelism has its forward
   (`model::moe::ep`, Delivered); open there: the backward (the same two

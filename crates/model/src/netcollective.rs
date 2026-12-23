@@ -12,8 +12,8 @@
 //! as the host transport) and sends each rank its result. A star is the simplest
 //! correct transport and is ideal for the two workloads that matter here:
 //! federated rounds (infrequent, one average per round) and modest cluster sizes.
-//! A bandwidth-optimal ring/tree all-reduce is a drop-in replacement behind this
-//! same trait when the world grows large - the point of the abstraction.
+//! The bandwidth-optimal ring is [`crate::ringcollective::RingCollective`], behind
+//! this same trait, formed over a group like this one.
 //!
 //! Every connection is a [`SealedStream`]: before anything else, each side
 //! proves the job's [`JobSecret`] to the other, and every frame after that is
@@ -41,7 +41,7 @@ use gpu_core::select::Dtype;
 /// Wire tag for [`Payload::dtype`] - one byte ahead of the length-prefixed f32
 /// payload. Declaration order must match [`dtype_from_tag`]; covered by
 /// `tests::every_dtype_round_trips_its_wire_tag`.
-fn dtype_tag(d: Dtype) -> u8 {
+pub(crate) fn dtype_tag(d: Dtype) -> u8 {
     match d {
         Dtype::F32 => 0,
         Dtype::F16 => 1,
@@ -60,7 +60,7 @@ fn dtype_tag(d: Dtype) -> u8 {
     }
 }
 
-fn dtype_from_tag(t: u8) -> Option<Dtype> {
+pub(crate) fn dtype_from_tag(t: u8) -> Option<Dtype> {
     Some(match t {
         0 => Dtype::F32,
         1 => Dtype::F16,
@@ -83,12 +83,12 @@ fn dtype_from_tag(t: u8) -> Option<Dtype> {
 /// Largest accepted message, in f32 elements (1 GiB of payload). The length
 /// arrives off the wire: without a bound a corrupt or hostile frame header
 /// could demand a 16 GB allocation before any data is read.
-const MAX_MSG_ELEMS: usize = 1 << 28;
+pub(crate) const MAX_MSG_ELEMS: usize = 1 << 28;
 
 /// The frame tag no dtype uses: an abort carrying a UTF-8 reason. A rank that
 /// cannot take part sends one instead of a result, so its peers fail with the
 /// reason rather than waiting for a payload that will never come.
-const ABORT_TAG: u8 = 255;
+pub(crate) const ABORT_TAG: u8 = 255;
 
 /// Largest accepted join announcement, in bytes. The plan is a few hundred
 /// bytes; the bound stops a corrupt length from allocating arbitrarily.
@@ -97,7 +97,7 @@ pub const MAX_PLAN_BYTES: usize = 1 << 20;
 /// How long a connecting peer has to prove it holds the job secret. The
 /// exchange is a few dozen bytes, so this only has to cover a slow network;
 /// it is what bounds a peer that connects and then says nothing.
-const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How many connections may be proving the secret at once. A connection over
 /// the bound is closed unread, so a flood of peers cannot grow threads.
