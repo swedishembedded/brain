@@ -207,6 +207,35 @@ path.
 The step frame of an evaluating step carries `eval_loss`; the report adds `evaluations` (`[{step, train_loss,
 eval_loss}]`), `documents`, `tokens`, `held_out_documents`, `held_out_tokens`, `separator` and `separator_id`.
 
+`optimizer` (a JSON document) selects the update rule instead of the default AdamW: `{"rule": NAME, ...constants,
+"groups"?: [...], "diagnostics_every"?: N}`. The element-wise rules are `adamw` (`beta1` 0.9, `beta2` 0.999, `eps`
+1e-8), `lion` (`beta1` 0.9, `beta2` 0.99), `sgd` (`momentum` required, `nesterov`) and `adafactor` (`decay` 0.8,
+`eps` 1e-30, `clip_threshold` 1); the matrix rules are `muon` (momentum 0.95 with Nesterov, five quintic
+Newton-Schulz iterations, `scale` `"shape_ratio"`, `{"match_rms": {"rms": R}}` or `"unit"`), `hyperball` (`eps`
+required, `radius`), `muon_gs`, `samuon` (`momentum`, `gamma`, `warmup_steps`, `power_iters`, `lite` or `rank` and
+`oversample`), `variance_adaptive_muon` (`variant` `{"noise_to_signal": {"gamma": G}}` or `"variance_scaled"`,
+`beta`, `eps`, `scale`), `monarch_muon` (`blocks`, `momentum`, `scale`), `shampoo` (`epsilon`) and `soap`
+(`beta1`, `beta2`, `eps`, `shampoo_beta`, `precondition_frequency`); every rule takes `weight_decay` (default 0).
+Constants without a default must be given. Each group is `{"role", "rule"?, "lr_scale"?, "weight_decay"?}` for a
+role `embedding`, `head`, `hidden_matrix`, `vector`, `bias`, `router`, `expert` or `tied` (an embedding that is
+also the head, updated once); a matrix rule updates the hidden and expert matrices only, so every other role of the
+model must be given a rule, for example `{"rule": "muon", "weight_decay": 0.1, "groups": [{"role": "tied", "rule":
+"adamw"}, {"role": "vector", "rule": "adamw", "weight_decay": 0}]}`. The update runs on the host. A rule the run
+cannot execute is refused before anything trains, never replaced: a matrix rule or groups for an architecture
+whose manifest declares no roles, a run that shards its optimizer, a resident (`weights=`) build or a non-default
+optimizer-state precision. With `diagnostics_every`, every N-th applied update measures per group the weight,
+gradient, update and momentum norms, the update/weight ratio, non-finite gradients, and for matrices the effective
+rank and orthogonality residual of the update.
+
+`schedule` (a JSON document) replaces the warmup-cosine of `lr`, `min_lr` and `warmup`: `{"kind": KIND, "unit"?:
+"steps"|"tokens", ...fields, "weight_decay"?: {"kind": ...}}`, a factor of `lr` (and of `weight_decay`) at each
+applied update, counted in applied updates or in the tokens they were drawn over (rows × block × accumulation). The
+kinds are `constant`; `linear` and `warmup_cosine` (`warmup`, `total`, `final_factor`); `wsd` (`warmup`, `stable`,
+`decay`, `final_factor`, `decay_shape` `linear`|`cosine`|`sqrt`); `piecewise` (`points`, `[[position, factor],
+...]`, linear between them); and `cyclic` (`warmup`, `period`, `low_factor`, `wave` `triangle`|`cosine`). A group's
+`lr_scale` multiplies the scheduled rate. Both documents are part of a run's resume identity, and the report carries
+them with every default written out (`optimizer`, `schedule`).
+
 ## Speech fine-tuning
 
 **`speech_sft`** fine-tunes a Qwen3-TTS checkpoint (Talker and code predictor) on recorded speech, with new languages

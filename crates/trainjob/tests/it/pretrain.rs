@@ -88,6 +88,12 @@ fn pretrain_refuses_what_it_has_no_use_for_before_any_work() {
         (json!({"batch": 100_000}), "batch"),
         (json!({"out": "elsewhere"}), "unknown param"),
         (json!({"save": "elsewhere"}), "unknown param"),
+        (json!({"optimizer": "{not json"}), "optimizer is not a JSON document"),
+        (json!({"optimizer": json!({"rule": "rmsprop"}).to_string()}), "rmsprop"),
+        (json!({"optimizer": json!({"rule": "muon", "momentum": 1.5}).to_string()}), "momentum"),
+        (json!({"optimizer": json!({"rule": "adamw", "groups": [{"role": "bias"}, {"role": "bias"}]}).to_string()}), "twice"),
+        (json!({"schedule": json!({"kind": "warmup_cosine", "warmup": 10, "total": 5}).to_string()}), "total"),
+        (json!({"schedule": json!({"kind": "constant", "unit": "epochs"}).to_string()}), "unit"),
     ] {
         let e = ask(patch.clone(), &[]);
         assert!(e.contains(needle), "{patch}: {e}");

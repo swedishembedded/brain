@@ -60,6 +60,8 @@ pub fn spec() -> ActionSpec {
         .param(exit_entropy_param(&brain::from_scratch::PRETRAIN_EXIT_ENTROPY.to_string()))
         .param(ParamSpec::new("objectives", ParamType::Str, "JSON array of auxiliary objective terms trained beside the next-token loss, each {\"term\": T, \"weight\": w, \"from\"?: first update, \"until\"?: first update past it} with T one of \"z_loss\", \"label_smoothing\", {\"multi_token\": {\"offset\": k}}, {\"intermediate_head\": {\"layer\": l}}, {\"distill\": {\"temperature\"?, \"top_k\"?, \"tail\"?: \"bucket\" | \"renormalize\"}}, {\"hidden_align\": {\"layer\": l, \"teacher_layer\": m, \"loss\"?: \"mse\" | \"cosine\"}}; a term the architecture's trainer cannot run is refused by name"))
         .param(ParamSpec::new("teacher", ParamType::Str, "the teacher a distill or hidden_align term reads, `<vendor>/<repo>` in the server's model store, of the base's architecture (required exactly when such a term is given)"))
+        .param(ParamSpec::new("optimizer", ParamType::Str, "JSON document naming the update rule and its parameter groups: {\"rule\": \"adamw\"|\"lion\"|\"sgd\"|\"adafactor\"|\"muon\"|\"hyperball\"|\"muon_gs\"|\"samuon\"|\"variance_adaptive_muon\"|\"monarch_muon\"|\"shampoo\"|\"soap\", ...constants, \"groups\"?: [{\"role\", \"rule\"?, \"lr_scale\"?, \"weight_decay\"?}], \"diagnostics_every\"?: N} (default: AdamW with weight_decay)"))
+        .param(ParamSpec::new("schedule", ParamType::Str, "JSON document of the learning-rate (and optional weight-decay) schedule as factors of lr and weight_decay: {\"kind\": \"constant\"|\"linear\"|\"warmup_cosine\"|\"wsd\"|\"piecewise\"|\"cyclic\", \"unit\"?: \"steps\"|\"tokens\", ...fields, \"weight_decay\"?: {\"kind\": ...}} (default: warmup then cosine to min_lr)"))
         .input(BlobSpec::new("dataset", Media::Bytes, "the training corpus (JSONL)"))
         .input(BlobSpec::new("held_out", Media::Bytes, "the held-out corpus (JSONL)"))
         .output(BlobSpec::new("report", Media::Text, "the report (JSON) when the server has no artifact store to publish a checkpoint to"))
@@ -93,6 +95,8 @@ pub struct Params {
     pub exit_entropy: Option<f32>,
     pub objectives: Option<String>,
     pub teacher: Option<String>,
+    pub optimizer: Option<String>,
+    pub schedule: Option<String>,
 }
 
 /// A request that passed the spec and every check that needs no file and no device.
@@ -101,6 +105,8 @@ pub struct Request {
     pub params: Params,
     pub data: DataRefs,
     pub objectives: brain::ObjectiveSpec,
+    pub optimizer: Option<brain::OptimizerSpec>,
+    pub schedule: Option<brain::Schedule>,
 }
 
 impl Request {
@@ -149,7 +155,10 @@ impl Request {
             (false, true) => return Err(format!("{ACTION}: a teacher was given but no objective term reads it")),
             _ => {}
         }
-        Ok(Request { params, data, objectives })
+        let document = |name: &str, text: &str| serde_json::from_str::<serde_json::Value>(text).map_err(|e| format!("{ACTION}: {name} is not a JSON document: {e}"));
+        let optimizer = params.optimizer.as_deref().map(|t| document("optimizer", t).and_then(|v| brain::OptimizerSpec::from_json(&v).map_err(|e| format!("{ACTION}: {e}")))).transpose()?;
+        let schedule = params.schedule.as_deref().map(|t| document("schedule", t).and_then(|v| brain::Schedule::from_json(&v).map_err(|e| format!("{ACTION}: {e}")))).transpose()?;
+        Ok(Request { params, data, objectives, optimizer, schedule })
     }
 
     /// The SDK run over the staged corpora, every setting applied.
@@ -199,6 +208,12 @@ impl Request {
         }
         if let Some(v) = p.seed {
             run = run.seed(v);
+        }
+        if let Some(spec) = &self.optimizer {
+            run = run.optimizer(spec.clone());
+        }
+        if let Some(schedule) = &self.schedule {
+            run = run.schedule(schedule.clone());
         }
         Ok(run)
     }
@@ -286,6 +301,8 @@ pub(crate) fn report(o: &brain::PretrainOutcome) -> serde_json::Value {
         "terms": o.terms,
         "corpus_revision": o.corpus_revision,
         "exposure": o.exposure.as_ref().map(|ledger| exposure(&ledger.totals)),
+        "optimizer": o.optimizer,
+        "schedule": o.schedule,
     })
 }
 

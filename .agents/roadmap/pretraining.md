@@ -136,6 +136,9 @@ Built (WP-05, `pt/optim`):
 - PT-B13 `OptimizerSpec::diagnostics_every`: per group weight, gradient, update and momentum norms, the
   update/weight ratio, non-finite gradient counts, and for matrices the effective rank and orthogonality residual
   of the update without its decoupled decay, with their seconds, in `StepReport::optimizer`.
+- Served and SDK: `Pretrain::optimizer`/`schedule` and the `pretrain` action's `optimizer` and `schedule` JSON
+  documents (`docs/guides/training/served-training.md`); the report carries both with every default written out.
+  Per-tensor resolved groups for the report's `resolved` belong with PT-B02.
 
 Every item below has a CPU acceptance test (tiny models, `BRAIN_DEVICE=cpu`); hardware qualification of
 the same mechanism is listed under "Needs a GPU run or hardware".

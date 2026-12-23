@@ -444,6 +444,8 @@ pub struct Pretrain {
     placed: bool,
     resume_state: Option<PathBuf>,
     checkpoint_every: u32,
+    optimizer: Option<model::optimizer::OptimizerSpec>,
+    schedule: Option<model::schedule::Schedule>,
 }
 
 /// What one pretraining run did.
@@ -485,6 +487,10 @@ pub struct PretrainOutcome {
     pub objectives: crate::ObjectiveSpec,
     /// Each term's report for the last step this call took; empty without terms or steps.
     pub terms: Vec<crate::TermReport>,
+    /// The optimizer the run trained with, every constant written out; `None`: the default AdamW.
+    pub optimizer: Option<serde_json::Value>,
+    /// The schedule the run trained with, every default written out; `None`: the default warmup-cosine.
+    pub schedule: Option<serde_json::Value>,
 }
 
 impl Pretrain {
@@ -518,6 +524,8 @@ impl Pretrain {
             placed: false,
             resume_state: None,
             checkpoint_every: 0,
+            optimizer: None,
+            schedule: None,
         }
     }
 
@@ -663,6 +671,20 @@ impl Pretrain {
         self
     }
 
+    /// The update rule of every tensor and its parameter groups (default: AdamW with [`Self::weight_decay`]); see
+    /// [`crate::OptimizerSpec::from_json`] for the JSON form. Part of the run's resume identity.
+    pub fn optimizer(mut self, spec: model::optimizer::OptimizerSpec) -> Self {
+        self.optimizer = Some(spec);
+        self
+    }
+    /// The learning-rate and weight-decay schedule, as factors of [`Self::lr`] and [`Self::weight_decay`] (default:
+    /// warmup then cosine to [`Self::min_lr`]); see [`crate::Schedule::from_json`]. Part of the run's
+    /// resume identity.
+    pub fn schedule(mut self, schedule: model::schedule::Schedule) -> Self {
+        self.schedule = Some(schedule);
+        self
+    }
+
     /// Run to completion.
     pub fn run(&self) -> Result<PretrainOutcome> {
         self.run_with(&CancelToken::default(), |_| {})
@@ -750,6 +772,8 @@ impl Pretrain {
             initial_probe_batches: 0,
             objectives: self.objectives.clone(),
             teacher: teacher.as_ref().map(|(path, _)| path.clone()),
+            optimizer: self.optimizer.clone(),
+            schedule: self.schedule.clone(),
             ..fit_opts(self.steps, self.block, self.lr, seed)
         };
         let opts = model::training_plan::ValidatedTrainingPlan::build(requested, &[]).map_err(|e| Error::InvalidRequest(format!("Pretrain: {e}")))?.into_opts();
@@ -809,6 +833,8 @@ impl Pretrain {
             exit_entropy,
             objectives: self.objectives.clone(),
             terms,
+            optimizer: self.optimizer.as_ref().map(model::optimizer::OptimizerSpec::to_json),
+            schedule: self.schedule.as_ref().map(model::schedule::Schedule::to_json),
         })
     }
 }

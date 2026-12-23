@@ -206,6 +206,12 @@ pub use model::StepWork;
 /// Auxiliary objective terms of a training run ([`Pretrain::objectives`]) and what each reported.
 pub use model::objectives::{ObjectiveSpec, TermReport};
 #[cfg(feature = "study")]
+/// The update rule of every tensor of a run and its parameter groups ([`Pretrain::optimizer`]), and one rule.
+pub use model::optimizer::{OptimizerSpec, RuleChoice};
+#[cfg(feature = "study")]
+/// The learning-rate and weight-decay schedule of a run ([`Pretrain::schedule`]).
+pub use model::schedule::Schedule;
+#[cfg(feature = "study")]
 /// Where a training loop's wall time has gone so far: optimizer steps, evaluation, checkpoints, waiting for records
 /// ([`FineTuneProgress::time`]).
 pub use model::LoopTime;
