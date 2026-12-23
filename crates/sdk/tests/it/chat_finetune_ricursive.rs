@@ -34,7 +34,7 @@ fn write_small_tokenizer(dir: &Path) {
 }
 
 /// A tiny Ripple checkpoint (brain format) over the small vocabulary.
-fn ripple_model_dir(tag: &str) -> TempDir {
+pub(crate) fn ripple_model_dir(tag: &str) -> TempDir {
     let dir = TempDir::new(tag);
     let mut cfg = ricursive::TrainConfig::tiny();
     cfg.block_size = 128;

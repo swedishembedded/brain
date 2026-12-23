@@ -2316,6 +2316,7 @@ dependencies = [
  "brain-lfm2",
  "brain-minimaxh3",
  "brain-model",
+ "brain-ouro",
  "brain-qwen3",
  "brain-qwen35",
  "brain-qwen35moe",

@@ -367,9 +367,20 @@ Done (WP-01, WP-10, run control):
   operations a parameter, `estimated`), recompute and diagnostics, each `unknown`/null where nothing prices it, and
   `six_nd`; `hardware` is `perf::env::Env` without the working tree's commit. Test:
   `sdk it from_scratch::a_pretraining_report_prices_every_operation_and_names_the_hardware` (qwen3 priced, priced
-  work within 0.5-1.5 x 6ND on the tiny model; ouro unknown). Open: training pricers for ouro, qwen35, qwen35moe and
-  huginn; per-step `work.flops` on the step frames (the run totals only today); a `measured` figure needs device
-  counters (GPU).
+  work within 0.5-1.5 x 6ND on the tiny model). Training pricers for ouro (its loops and exit heads; probes of 1-3
+  layers), qwen35 and qwen35moe (each layer kind priced alone: an interval of 1 makes every layer full attention, a
+  larger one every layer Gated DeltaNet; the stack is the empty build plus each kind's count) (2026-12-23); the MoE
+  trainer runs each expert over the rows its routing reads back, which a dry pass reads as zeros, so the routed
+  experts are priced from their shapes for the `top_k` a token visits (`moe_routed_experts`: `6 d moe_ff` per routed
+  row forward, twice that backward; bytes not counted). Each step's progress carries its priced work
+  (`FineTuneProgress::flops`: forward and backward of its rows, a recomputed forward, its update) and the served step
+  frame `work.flops`; the steps sum to the run's. Tests: `modelcost` lib `pricers::tests::a_training_pricer_equals_a_
+  whole_dry_pass_of_the_stack` (exact on stacks small enough to record whole) and `priced_training_work_is_within_a_
+  stated_tolerance_of_six_n_active_d` (width 256, rows of 64: within 0.8-1.25 x 6 N_active D, the input embedding
+  excluded, a mixture's idle experts excluded, ouro's blocks and head once per loop and its rule 8 N D because its
+  backward replays every block's forward), `sdk it from_scratch::a_pretraining_report_prices_every_operation_*` (all
+  four from-scratch families priced, per-step figures summing to the run's; ricursive unknown, null per step). Open:
+  huginn's pricer; a `measured` figure needs device counters (GPU).
 - PT-B16 (2026-12-23): `model::runctl::RunControl` on `FitOpts::control` (a shared handle; `send` numbers and
   merges `ControlUpdate`s: `lr_scale`, `checkpoint_now`, `stop_after`, `domain_weights`) is applied at the next step
   boundary, rank 0's view broadcast to a group; `RunLedger::control` (`AppliedControl`: settings in force and every

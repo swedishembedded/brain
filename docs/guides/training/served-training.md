@@ -301,7 +301,9 @@ qwen3 and qwen35 families today; another is refused by name).
 
 Every step frame (of every training action) carries `work` (that step's phase seconds, `useful_tokens`,
 `computed_tokens`, `supervised_positions`, `device_peak_bytes`, null when the backend does not account for its
-memory) and `updates` (`{attempted, applied, skipped_nonfinite}` so far).
+memory, and `flops`: a `pretrain` step's priced work, the forward and backward of its rows, a recomputed forward and
+its optimizer update, summing over the steps to the report's; null for an architecture without a training pricer and
+for the other actions) and `updates` (`{attempted, applied, skipped_nonfinite}` so far).
 
 `optimizer` (a JSON document) selects the update rule instead of the default AdamW: `{"rule": NAME, ...constants,
 "groups"?: [...], "diagnostics_every"?: N}`. The element-wise rules are `adamw` (`beta1` 0.9, `beta2` 0.999, `eps`

@@ -183,11 +183,16 @@ pub struct TrainCost {
 pub type TrainPriceFn = fn(&Value, u32) -> Result<TrainCost, String>;
 
 /// The training pricer of architecture `id`, when one is registered. It derives the whole stack from probes of at
-/// most two layers built on the host CPU backend (so pricing never holds a model-sized allocation, nor touches the
-/// card a run trains on), checked affine in depth before it is extrapolated.
+/// most three layers (of each kind, for a hybrid stack) built on the host CPU backend (so pricing never holds a
+/// model-sized allocation, nor touches the card a run trains on), checked affine in depth before it is extrapolated.
+/// A mixture-of-experts stack's routed experts are priced for the `top_k` of them each token visits, so the figure
+/// follows the active parameters.
 pub fn train_pricer(id: &str) -> Option<TrainPriceFn> {
     match id {
         "qwen3" => Some(pricers::train_qwen3),
+        "ouro" => Some(pricers::train_ouro),
+        "qwen35" => Some(pricers::train_qwen35),
+        "qwen35moe" => Some(pricers::train_qwen35moe),
         _ => None,
     }
 }

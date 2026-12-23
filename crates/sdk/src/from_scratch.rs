@@ -1371,10 +1371,23 @@ impl Pretrain {
             identity["teacher"] = serde_json::json!(crate::finetune::base_digest(path)?);
         }
         let run = FullRun { chat: &chat, open: &open, tokenizer_dir: &model_dir, prepared_dir: &prepared, out_dir, opts: &opts, set: &set, precision: &self.precision, resume_state: self.resume_state.as_deref(), checkpoint_every: self.checkpoint_every, identity, parallel: self.parallel.as_ref(), policy_gradient: None, stream: None };
+        let params = crate::full_finetune::param_count(&open)?;
+        let recompute = matches!(self.precision.activations, Some(model::saved::SavedPolicy::Recompute));
+        let pricing = crate::work_ledger::Pricing::of(&arch, &open, self.block, params);
         let mut terms = Vec::new();
+        // Each step's priced work, its update counted when the run's applied count gained one over the step before (on
+        // this call's first step, which has no step before it here, when every attempted update so far was applied).
+        let mut applied_before: Option<u32> = None;
         let mut on_step = |p: &FineTuneProgress| {
             terms.clone_from(&p.terms);
-            on_progress(p);
+            let applied = match applied_before {
+                Some(before) => p.ledger.applied > before,
+                None => p.ledger.applied == p.ledger.attempted,
+            };
+            applied_before = Some(p.ledger.applied);
+            let mut priced = p.clone();
+            priced.flops = pricing.step_flops(&p.work, self.block, applied, recompute);
+            on_progress(&priced);
         };
         // A milestone's checkpoint is exported where the run's versions go and stays there: nothing more to hand on.
         let mut keep = |_: u32, _: &Path| -> std::io::Result<()> { Ok(()) };
@@ -1386,10 +1399,7 @@ impl Pretrain {
             resolved["optimizer"]["groups"] = groups.clone();
         }
         let ledger = trained.report.ledger.clone();
-        let params = crate::full_finetune::param_count(&open)?;
         let eval_rows = trained.report.evaluations.len() as u64 * u64::from(self.eval_batches) * u64::from(self.batch);
-        let recompute = matches!(self.precision.activations, Some(model::saved::SavedPolicy::Recompute));
-        let pricing = crate::work_ledger::Pricing::of(&arch, &open, self.block, params);
         let operations = pricing.ledger(ledger.forwarded_tokens, self.block, ledger.applied, eval_rows, recompute);
         // The milestones the run reached, each exported by this attempt or an earlier one of the same run.
         let reached = if trained.status == FineTuneStatus::Completed && self.parallel.as_ref().is_none_or(|p| p.rank() == 0) { milestones.iter().copied().filter(|&m| m <= trained.report.steps_completed).collect() } else { Vec::new() };

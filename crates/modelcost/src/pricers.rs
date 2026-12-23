@@ -121,6 +121,140 @@ pub(crate) fn train_qwen3(config: &Value, block: u32) -> Result<crate::TrainCost
     Ok(crate::TrainCost { forward: whole(|p| &p.0)?, backward: whole(|p| &p.1)? })
 }
 
+/// One training row of `m` (built for one row of `block` tokens), dry-recorded: the forward that computes the loss, then
+/// the backward. Nothing executes under the recording ([`Recording::dry`]); a value a pass reads back is a zero, so a
+/// dispatch whose shape follows the data is priced at that data: the one such here, a mixture's routed experts, is
+/// priced from its shapes instead ([`routed_experts`]).
+fn train_pass<M: model::Model>(m: &M, block: u32, vocab: u32) -> (CostReport, CostReport) {
+    let tokens = synthetic_tokens(block as usize, vocab);
+    m.set_batch(model::Batch::Lm { tokens: &tokens, targets: &tokens });
+    let rec = Recording::dry();
+    let _ = m.forward();
+    let forward = rec.take();
+    let rec = Recording::dry();
+    m.backward();
+    (forward, rec.take())
+}
+
+/// `probe(n)` priced at `n = first, first + 1, first + 2` units and checked affine: the stack with no units and the
+/// cost of one, for a stack of interchangeable units whose smallest buildable depth is `first` (at least 1 for a model
+/// that does not build without a layer).
+fn extrapolate(first: usize, mut probe: impl FnMut(usize) -> CostReport) -> Result<(CostReport, CostReport), String> {
+    let mut base = None;
+    let per_unit = per_unit_cost(|n| {
+        let r = probe(first + n);
+        if n == 0 {
+            base = Some(r.clone());
+        }
+        r
+    })?;
+    let base = base.expect("the first probe ran");
+    // `base` holds `first` units: the stack at zero units is `base - first * per_unit`.
+    let empty = base.checked_sub(&per_unit.scaled(first as u64)).ok_or("the probe stack does not contain its own units")?;
+    Ok((empty, per_unit))
+}
+
+/// Add the routed experts' work of `layers` mixture layers over `rows` rows to a dry report of a training pass, as one
+/// entry (`moe_routed_experts`) priced from the shapes: each row visits `top_k` experts, each a gate and an up projection
+/// `[moe_ff, d]` and a down projection `[d, moe_ff]`, `6 d moe_ff` operations forward and twice that backward (the
+/// input and the weight gradients). The training build reads the routing back and runs each expert over the rows routed
+/// to it alone, so the dry pass, whose routing reads back as zeros, dispatches the experts over no rows; whatever the
+/// routing, the routed rows total `top_k` per row, which is the figure here. Its bytes are not counted.
+fn routed_experts(report: &mut CostReport, layers: u64, rows: u64, top_k: u64, d: u64, moe_ff: u64, backward: bool) {
+    let per_row = if backward { 12 } else { 6 } * d * moe_ff * top_k;
+    let cost = gpu_core::cost::Cost { flops: layers * rows * per_row, int_ops: 0, bytes: 0 };
+    report.total.add(cost);
+    report.steps += layers;
+    report.covered += layers;
+    report.by_kernel.insert("moe_routed_experts".to_string(), gpu_core::cost::KernelCost { calls: layers, cost });
+}
+
+/// The training row of a stack with two kinds of interchangeable layers, `(full, linear)` counted: the empty stack
+/// plus each kind's own per-layer cost, both derived from probes of up to three layers of one kind.
+fn two_kinds(full: (u64, &mut dyn FnMut(usize) -> (CostReport, CostReport)), linear: (u64, &mut dyn FnMut(usize) -> (CostReport, CostReport))) -> Result<crate::TrainCost, String> {
+    let (n_full, full_probe) = full;
+    let (n_linear, linear_probe) = linear;
+    let probes_full: Vec<(CostReport, CostReport)> = (1..4).map(&mut *full_probe).collect();
+    let probes_linear: Vec<(CostReport, CostReport)> = (1..4).map(&mut *linear_probe).collect();
+    let side = |pick: fn(&(CostReport, CostReport)) -> &CostReport| -> Result<CostSummary, String> {
+        let (empty, per_full) = extrapolate(1, |n| pick(&probes_full[n - 1]).clone())?;
+        let (_, per_linear) = extrapolate(1, |n| pick(&probes_linear[n - 1]).clone())?;
+        let mut total = empty;
+        total.merge(&per_full.scaled(n_full));
+        total.merge(&per_linear.scaled(n_linear));
+        Ok(CostSummary::from(&total))
+    };
+    Ok(crate::TrainCost { forward: side(|p| &p.0)?, backward: side(|p| &p.1)? })
+}
+
+/// [`crate::TrainCost`] of ouro over one row of `block` tokens: the full-parameter training build (every loop's pass
+/// and its exit head) at 1, 2 and 3 layers on the host CPU backend, checked affine in depth, extrapolated to the
+/// config's layer count.
+pub(crate) fn train_ouro(config: &Value, block: u32) -> Result<crate::TrainCost, String> {
+    let mut cfg = ouro::OuroConfig::from_json(config)?;
+    cfg.block_size = block;
+    let layers = u64::from(cfg.n_layers);
+    let probes: Vec<(CostReport, CostReport)> = (1..4)
+        .map(|n| {
+            let probe = ouro::OuroConfig { n_layers: n, ..cfg.clone() };
+            let init = ouro::init::init_weights(&probe, 0);
+            let m = gpu_core::with_backend(gpu_core::Backend::Cpu, || ouro::model::Ouro::new_train(probe.clone(), 1, block, &init));
+            train_pass(&m, block, probe.vocab)
+        })
+        .collect();
+    let whole = |pick: fn(&(CostReport, CostReport)) -> &CostReport| -> Result<CostSummary, String> {
+        let (mut total, per_layer) = extrapolate(1, |n| pick(&probes[n - 1]).clone())?;
+        total.merge(&per_layer.scaled(layers));
+        Ok(CostSummary::from(&total))
+    };
+    Ok(crate::TrainCost { forward: whole(|p| &p.0)?, backward: whole(|p| &p.1)? })
+}
+
+/// [`crate::TrainCost`] of qwen35 over one row of `block` tokens. The stack mixes full-attention and Gated DeltaNet
+/// layers (every `full_attention_interval`-th is full), so each kind is priced from probes of 1-3 layers of that kind
+/// alone (an interval of 1 makes every layer full, a larger interval than the probe every layer linear) and the stack
+/// is the empty build plus each kind's count of its own layer.
+pub(crate) fn train_qwen35(config: &Value, block: u32) -> Result<crate::TrainCost, String> {
+    let mut cfg = qwen35::config::Qwen35Config::from_json_checked(config)?;
+    cfg.block_size = block;
+    let n_full = u64::from(cfg.n_layers / cfg.full_attention_interval.max(1));
+    let n_linear = u64::from(cfg.n_layers) - n_full;
+    let probe = |interval: u32| {
+        let cfg = cfg.clone();
+        move |n: usize| {
+            let probe = qwen35::config::Qwen35Config { n_layers: n as u32, full_attention_interval: interval, ..cfg.clone() };
+            let init = qwen35::init::init_weights(&probe, 0);
+            let m = qwen35::Qwen35::new_train_on(gpu_core::Gpu::new_cpu(qwen35::model::pipelines()), probe.clone(), 1, block, &init);
+            train_pass(&m, block, probe.vocab)
+        }
+    };
+    two_kinds((n_full, &mut probe(1)), (n_linear, &mut probe(u32::MAX)))
+}
+
+/// [`crate::TrainCost`] of qwen35moe over one row of `block` tokens, priced as [`train_qwen35`] prices its dense
+/// sibling, with the routed experts' work priced from their shapes ([`routed_experts`]): the work of the `top_k` experts
+/// a token visits, not of every expert, so the figure follows the active parameters.
+pub(crate) fn train_qwen35moe(config: &Value, block: u32) -> Result<crate::TrainCost, String> {
+    let mut cfg = qwen35moe::config::Qwen35Config::from_json_checked(config)?;
+    cfg.block_size = block;
+    let n_full = u64::from(cfg.n_layers / cfg.full_attention_interval.max(1));
+    let n_linear = u64::from(cfg.n_layers) - n_full;
+    let (top_k, d, moe_ff) = (u64::from(cfg.top_k), u64::from(cfg.d_model), u64::from(cfg.moe_intermediate_size));
+    let probe = |interval: u32| {
+        let cfg = cfg.clone();
+        move |n: usize| {
+            let probe = qwen35moe::config::Qwen35Config { n_layers: n as u32, full_attention_interval: interval, ..cfg.clone() };
+            let init = qwen35moe::init::init_weights(&probe, 0);
+            let m = qwen35moe::Qwen35::new_train_on(gpu_core::Gpu::new_cpu(qwen35moe::model::pipelines()), probe.clone(), 1, block, &init);
+            let (mut forward, mut backward) = train_pass(&m, block, probe.vocab);
+            routed_experts(&mut forward, n as u64, u64::from(block), top_k, d, moe_ff, false);
+            routed_experts(&mut backward, n as u64, u64::from(block), top_k, d, moe_ff, true);
+            (forward, backward)
+        }
+    };
+    two_kinds((n_full, &mut probe(1)), (n_linear, &mut probe(u32::MAX)))
+}
+
 pub(crate) fn manifest_qwen3(config: &Value) -> Result<Vec<(String, usize)>, String> {
     Ok(qwen3::QwenConfig::from_json_checked(config)?.param_list())
 }
@@ -451,6 +585,97 @@ mod tests {
         let mut r = CostReport { total: gpu_core::cost::Cost { flops, int_ops: 0, bytes: 0 }, steps: 1, covered: 1, ..CostReport::default() };
         r.by_kernel.insert("probe".to_string(), gpu_core::cost::KernelCost { calls: 1, cost: r.total });
         r
+    }
+
+    fn whole<M: model::Model>(m: &M, block: u32, vocab: u32) -> (u64, u64) {
+        let (f, b) = train_pass(m, block, vocab);
+        (f.total.flops, b.total.flops)
+    }
+
+    fn priced(cost: crate::TrainCost) -> (u64, u64) {
+        (cost.forward.flops, cost.backward.flops)
+    }
+
+    /// The training pricers extrapolate from probes of at most three layers; on a stack small enough to dry-record
+    /// whole (ouro's loops, qwen35's two layer kinds at their interval, qwen35moe's with its routed experts priced
+    /// from their shapes) the extrapolation is that whole pass exactly.
+    #[test]
+    fn a_training_pricer_equals_a_whole_dry_pass_of_the_stack() {
+        let block = 16;
+        let cfg = ouro::OuroConfig { n_layers: 4, ..ouro::OuroConfig::tiny() };
+        let m = gpu_core::with_backend(gpu_core::Backend::Cpu, || ouro::model::Ouro::new_train(cfg.clone(), 1, block, &ouro::init::init_weights(&cfg, 0)));
+        assert_eq!(priced(train_ouro(&cfg.to_json(), block).unwrap()), whole(&m, block, cfg.vocab), "ouro");
+
+        let cfg = qwen35::config::Qwen35Config { n_layers: 6, full_attention_interval: 3, ..qwen35::config::Qwen35Config::tiny() };
+        let m = qwen35::Qwen35::new_train_on(gpu_core::Gpu::new_cpu(qwen35::model::pipelines()), cfg.clone(), 1, block, &qwen35::init::init_weights(&cfg, 0));
+        assert_eq!(priced(train_qwen35(&cfg.to_json(), block).unwrap()), whole(&m, block, cfg.vocab), "qwen35");
+
+        let cfg = qwen35moe::config::Qwen35Config::tiny();
+        let m = qwen35moe::Qwen35::new_train_on(gpu_core::Gpu::new_cpu(qwen35moe::model::pipelines()), cfg.clone(), 1, block, &qwen35moe::init::init_weights(&cfg, 0));
+        let (mut f, mut b) = train_pass(&m, block, cfg.vocab);
+        let (layers, top_k, d, moe_ff) = (u64::from(cfg.n_layers), u64::from(cfg.top_k), u64::from(cfg.d_model), u64::from(cfg.moe_intermediate_size));
+        routed_experts(&mut f, layers, u64::from(block), top_k, d, moe_ff, false);
+        routed_experts(&mut b, layers, u64::from(block), top_k, d, moe_ff, true);
+        assert_eq!(priced(train_qwen35moe(&cfg.to_json(), block).unwrap()), (f.total.flops, b.total.flops), "qwen35moe");
+    }
+
+    /// Priced training work against the 6 N D rule on configs whose matrices dominate (hidden width 256, rows of 64
+    /// tokens): N is the parameters a token's forward multiplies (the input embedding, a lookup, excluded; a looped
+    /// stack's blocks and head counted once per loop; a mixture's experts counted at the `top_k` a token visits), and the
+    /// priced forward plus backward is within 0.8-1.25 x 6 N D. The rest of the work (attention scores, the recurrence,
+    /// norms and activations, the backward's input gradient of the first layer) is what moves it off 1. Ouro's backward
+    /// replays every block's forward from its saved residual (it always recomputes), so its rule is 8 N D.
+    #[test]
+    fn priced_training_work_is_within_a_stated_tolerance_of_six_n_active_d() {
+        let block = 64u32;
+        let ratio = |cost: crate::TrainCost, n_active: u64, per_param: u64| (cost.forward.flops + cost.backward.flops) as f64 / (per_param * n_active * u64::from(block)) as f64;
+        let check = |name: &str, r: f64| assert!((0.8..=1.25).contains(&r), "{name}: priced work is {r:.3} x the rule's N_active D");
+
+        let ouro = ouro::OuroConfig { vocab: 512, d_model: 256, n_layers: 2, n_heads: 4, n_kv_heads: 4, head_dim: 64, d_ff: 1024, total_ut_steps: 2, ..ouro::OuroConfig::tiny() };
+        let per_token: u64 = ouro.param_list().iter().filter(|(n, _)| n != "tok.weight").map(|(_, n)| *n as u64).sum();
+        check("ouro", ratio(train_ouro(&ouro.to_json(), block).unwrap(), per_token * u64::from(ouro.total_ut_steps), 8));
+
+        let dense = qwen35::config::Qwen35Config {
+            vocab: 512,
+            d_model: 256,
+            n_layers: 4,
+            n_heads: 4,
+            n_kv_heads: 2,
+            head_dim: 64,
+            linear_num_key_heads: 2,
+            linear_num_value_heads: 4,
+            linear_key_head_dim: 64,
+            linear_value_head_dim: 64,
+            intermediate_size: 1024,
+            block_size: 64,
+            max_position_embeddings: 64,
+            ..qwen35::config::Qwen35Config::tiny()
+        };
+        let n: u64 = dense.param_list().iter().filter(|(n, _)| n != "tok.weight").map(|(_, n)| *n as u64).sum();
+        check("qwen35", ratio(train_qwen35(&dense.to_json(), block).unwrap(), n, 6));
+
+        let moe = qwen35moe::config::Qwen35Config {
+            vocab: 512,
+            d_model: 256,
+            n_layers: 4,
+            n_heads: 4,
+            n_kv_heads: 2,
+            head_dim: 64,
+            linear_num_key_heads: 2,
+            linear_num_value_heads: 4,
+            linear_key_head_dim: 64,
+            linear_value_head_dim: 64,
+            n_experts: 8,
+            top_k: 2,
+            moe_intermediate_size: 256,
+            shared_expert_intermediate_size: 256,
+            block_size: 64,
+            max_position_embeddings: 64,
+            ..qwen35moe::config::Qwen35Config::tiny()
+        };
+        let all: u64 = moe.param_list().iter().filter(|(n, _)| n != "tok.weight").map(|(_, n)| *n as u64).sum();
+        let idle_experts = u64::from(moe.n_layers) * u64::from(moe.n_experts - moe.top_k) * 3 * u64::from(moe.d_model) * u64::from(moe.moe_intermediate_size);
+        check("qwen35moe", ratio(train_qwen35moe(&moe.to_json(), block).unwrap(), all - idle_experts, 6));
     }
 
     #[test]

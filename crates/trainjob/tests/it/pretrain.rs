@@ -54,6 +54,11 @@ fn a_created_model_pretrains_with_evaluations_installs_and_takes_a_chat_fine_tun
     for f in frames.steps() {
         assert_eq!((f["work"]["computed_tokens"].as_u64(), &f["updates"]["applied"], &f["updates"]["skipped_nonfinite"]), (Some(2 * 32), &f["step"], &json!(0)), "every step frame carries its work and the updates so far: {f}");
     }
+    // Each step frame's priced work, which over the run's steps is the report's trained work.
+    let stepped: u64 = frames.steps().iter().map(|f| f["work"]["flops"].as_u64().unwrap_or_else(|| panic!("a qwen3 step is priced: {f}"))).sum();
+    let flops = &out["work"]["flops"];
+    let priced = |op: &str| flops[op]["flops"].as_u64().unwrap_or_else(|| panic!("{op}: {flops}"));
+    assert_eq!(stepped, priced("forward") + priced("backward") + priced("recompute") + priced("optimizer"), "{flops}");
     assert_eq!(out["updates"]["applied"], 6, "{out}");
     assert_eq!((out["tokens"]["forwarded"].as_u64(), out["resolved"]["block"].as_u64()), (Some(6 * 2 * 32), Some(32)), "{out}");
     assert_eq!(out["installed_as"], "local/pre-1");

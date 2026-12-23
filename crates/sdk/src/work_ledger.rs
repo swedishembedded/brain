@@ -42,6 +42,18 @@ impl Pricing {
         Pricing { per_row, params }
     }
 
+    /// The priced work of one step that computed `work.computed_tokens` in rows of `block`: the forward and backward
+    /// of its rows, their replayed forwards when `recompute`, and its AdamW update when it `applied` one; `None` when
+    /// the architecture has no training pricer (the step's work is then unknown, never 0). Summed over a run's steps it
+    /// is the trained work of [`Self::ledger`].
+    pub(crate) fn step_flops(&self, work: &model::StepWork, block: u32, applied: bool, recompute: bool) -> Option<u64> {
+        let cost = self.per_row.as_ref().ok()?;
+        let rows = work.computed_tokens / u64::from(block.max(1));
+        let replay = if recompute { cost.forward.flops } else { 0 };
+        let optimizer = if applied { self.params.saturating_mul(ADAMW_FLOPS_PER_PARAM) } else { 0 };
+        Some(rows.saturating_mul(cost.forward.flops + cost.backward.flops + replay).saturating_add(optimizer))
+    }
+
     /// The ledger of a run that forwarded `forwarded_tokens` training tokens in rows of `block`, applied `applied`
     /// updates, scored `eval_rows` held-out rows, and replayed every layer's forward before its backward when
     /// `recompute`.
