@@ -141,7 +141,9 @@ brain-model	kvcalib	3
 brain-model	memplan	3
 brain-model	message_gate	3
 brain-model	moe	3
+brain-model	moe_routing	3
 brain-model	probe	3
+brain-model	probes	3
 brain-model	projgrad	3
 brain-model	rowemit	3
 brain-model	training	3

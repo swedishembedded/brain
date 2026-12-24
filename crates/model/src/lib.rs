@@ -110,6 +110,7 @@ pub mod gated_residual;
 pub mod glu;
 pub mod moe;
 pub mod moe_diagnostics;
+pub mod moe_routing;
 pub mod moe_i8;
 pub mod moe_kq;
 pub mod nestor;
@@ -131,6 +132,7 @@ pub mod projector;
 pub mod prunable;
 pub mod surgery;
 pub mod probe;
+pub mod probes;
 pub mod hostopt;
 pub mod projgrad;
 pub mod resident_ft;
@@ -487,6 +489,12 @@ pub trait Model {
     /// The MoE routing and expert gradients a training run can observe ([`moe_diagnostics`]). `None` (the default)
     /// for a model without experts or without the probe; [`moe_diagnostics::MoeDiagnostics`] refuses it by name.
     fn moe_probe(&self) -> Option<&dyn moe_diagnostics::MoeProbe> {
+        None
+    }
+
+    /// The activation captures a mechanistic probe pass reads ([`probes::ProbeSeams`]). `None` (the default) means the
+    /// model offers none, and [`probes::measure`] refuses it by name.
+    fn probe_seams(&self) -> Option<&dyn probes::ProbeSeams> {
         None
     }
 
