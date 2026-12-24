@@ -18,6 +18,12 @@ machine.
   and inputs are size- and depth-bounded, so an overly large or maliciously nested
   request is turned away with a 4xx rather than exhausting memory or hanging the
   server.
+- **Callers do not share cached prompts.** With `--caller`, the prefix cache is kept
+  per caller, so a caller cannot learn by its time to first token, or by the
+  `cached_tokens` of its reply, whether another caller sent a prompt with the same
+  beginning. A server with a single key has one caller and shares as one. The
+  server-wide `/metrics` counters add up every caller's requests: they show how much
+  the cache is used overall, never whose prompt it served.
 - **What brain talks to on the network:** fetching is opt-in - by default brain
   makes no outbound connections at all and a request for a model it doesn't
   have locally is an error naming what is missing. Passing `--autofetch` to

@@ -14,7 +14,7 @@
 //!
 //! Shared by every engine whose layers keep a recurrent state (Gated-DeltaNet
 //! and the like): the entry is keyed like the block cache ([`crate::paged::PrefixCache`]) -
-//! namespace (adapter identity) plus exact token prefix - and evicted by the same
+//! scope (security domain and adapter identity) plus exact token prefix - and evicted by the same
 //! recency rule, but resumes from a state snapshot instead of by sharing blocks
 //!
 //! An agent resends the same long history every turn; prefilling it again costs
@@ -38,9 +38,9 @@
 //! exact-token prefixes (no hashing, no false sharing between prompts that
 //! merely look alike), at most `capacity` of them, evicted least recently used.
 //!
-//! An entry belongs to the KV namespace of the sequence that prefilled it (its
+//! An entry belongs to the KV scope (domain and adapter) of the sequence that prefilled it (its
 //! `table`'s): K/V computed under one adapter are not the base's or another
-//! adapter's, so a prompt only ever resumes from an entry of its own namespace.
+//! adapter's, so a prompt only ever resumes from an entry of its own scope.
 //!
 //! # Looped decoders
 //!
@@ -52,7 +52,7 @@
 
 use std::sync::Arc;
 
-use crate::paged::{BlockTable, KvNamespace};
+use crate::paged::{BlockTable, KvNamespace, KvScope};
 use crate::serve::ContentKey;
 
 /// A prompt as the cache sees it: its tokens, and what the embedding rows inside it make of each prefix
@@ -147,18 +147,18 @@ impl<P> Entry<P> {
         self.beside
     }
 
-    /// Whether `self` is a cached prefix of `prompt` in `namespace` that a turn
+    /// Whether `self` is a cached prefix of `prompt` in `scope` that a turn
     /// extending it replaces. A branch point is replaced only by the same prefix
     /// filed again (two prompts that left one document at once both file it).
-    fn superseded_by(&self, namespace: KvNamespace, prompt: Prompt<'_>) -> bool {
-        self.is_prefix_of(namespace, prompt) && (!self.branch || self.tokens.len() == prompt.tokens.len())
+    fn superseded_by(&self, scope: KvScope, prompt: Prompt<'_>) -> bool {
+        self.is_prefix_of(scope, prompt) && (!self.branch || self.tokens.len() == prompt.tokens.len())
     }
 
-    /// Whether `self` is a cached prefix of `prompt` in `namespace`: its tokens begin the prompt and the embedding
+    /// Whether `self` is a cached prefix of `prompt` in `scope`: its tokens begin the prompt and the embedding
     /// rows inside them are the prompt's.
-    fn is_prefix_of(&self, namespace: KvNamespace, prompt: Prompt<'_>) -> bool {
+    fn is_prefix_of(&self, scope: KvScope, prompt: Prompt<'_>) -> bool {
         let n = self.tokens.len();
-        self.table.kv_namespace() == namespace && n <= prompt.tokens.len() && prompt.tokens[..n] == self.tokens[..] && self.content.digest_at(n) == prompt.content.digest_at(n)
+        self.table.kv_scope() == scope && n <= prompt.tokens.len() && prompt.tokens[..n] == self.tokens[..] && self.content.digest_at(n) == prompt.content.digest_at(n)
     }
 }
 
@@ -207,12 +207,12 @@ impl<P> SnapshotPrefixCache<P> {
     }
 
     /// The entry [`Self::lookup`] would pick, without counting the lookup or refreshing the entry.
-    pub fn peek<'p>(&self, namespace: KvNamespace, prompt: impl Into<Prompt<'p>>) -> Option<usize> {
+    pub fn peek<'p>(&self, scope: KvScope, prompt: impl Into<Prompt<'p>>) -> Option<usize> {
         let prompt = prompt.into();
         self.entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.is_prefix_of(namespace, prompt))
+            .filter(|(_, e)| e.is_prefix_of(scope, prompt))
             .max_by_key(|(_, e)| e.tokens.len())
             .map(|(i, _)| i)
     }
@@ -220,10 +220,10 @@ impl<P> SnapshotPrefixCache<P> {
     /// The entry holding the longest cached prefix of `prompt` (an entry equal
     /// to the whole prompt qualifies), refreshed as most recently used.
     /// Counts the lookup for [`Self::stats`].
-    pub fn lookup<'p>(&mut self, namespace: KvNamespace, prompt: impl Into<Prompt<'p>>) -> Option<usize> {
+    pub fn lookup<'p>(&mut self, scope: KvScope, prompt: impl Into<Prompt<'p>>) -> Option<usize> {
         let prompt = prompt.into();
         self.lookup_tokens += prompt.tokens.len() as u64;
-        let best = self.peek(namespace, prompt)?;
+        let best = self.peek(scope, prompt)?;
         self.tick += 1;
         self.entries[best].stamp = self.tick;
         self.hit_tokens += self.entries[best].tokens.len() as u64;
@@ -234,12 +234,12 @@ impl<P> SnapshotPrefixCache<P> {
         &self.entries[i]
     }
 
-    /// The payload of the entry for exactly `tokens` in `namespace`, to update
+    /// The payload of the entry for exactly `tokens` in `scope`, to update
     /// what became true of it after it was filed (`None` once it is gone).
     /// `prompt`'s tokens are the entry's exactly (its rows, inside them, too).
-    pub fn payload_mut<'p>(&mut self, namespace: KvNamespace, prompt: impl Into<Prompt<'p>>) -> Option<&mut P> {
+    pub fn payload_mut<'p>(&mut self, scope: KvScope, prompt: impl Into<Prompt<'p>>) -> Option<&mut P> {
         let prompt = prompt.into();
-        self.entries.iter_mut().find(|e| e.tokens.len() == prompt.tokens.len() && e.is_prefix_of(namespace, prompt)).map(|e| &mut e.payload)
+        self.entries.iter_mut().find(|e| e.tokens.len() == prompt.tokens.len() && e.is_prefix_of(scope, prompt)).map(|e| &mut e.payload)
     }
 
     /// Where `prompt` leaves the cached prompt it shares the most with, floored
@@ -252,13 +252,13 @@ impl<P> SnapshotPrefixCache<P> {
     /// entry ends inside its own continuation. A prefill that files the state
     /// at the branch point as an entry ([`Entry::branch`]) turns the document
     /// into a prefix every later such prompt resumes from.
-    pub fn branch_point<'p>(&self, namespace: KvNamespace, prompt: impl Into<Prompt<'p>>, align: usize, min: usize) -> Option<usize> {
+    pub fn branch_point<'p>(&self, scope: KvScope, prompt: impl Into<Prompt<'p>>, align: usize, min: usize) -> Option<usize> {
         let prompt = prompt.into();
-        let resumable = self.peek(namespace, prompt).map_or(0, |i| self.entries[i].tokens.len());
+        let resumable = self.peek(scope, prompt).map_or(0, |i| self.entries[i].tokens.len());
         let shared = self
             .entries
             .iter()
-            .filter(|e| e.table.kv_namespace() == namespace)
+            .filter(|e| e.table.kv_scope() == scope)
             .map(|e| {
                 let n = e.tokens.iter().zip(prompt.tokens).take_while(|(a, b)| a == b).count();
                 // Rows that differ inside the shared tokens leave a text prefix and nothing a branch could keep.
@@ -269,7 +269,7 @@ impl<P> SnapshotPrefixCache<P> {
         (at >= min && at > resumable && at < prompt.tokens.len()).then_some(at)
     }
 
-    /// A snapshot row for a prefill of `prompt` (in `namespace`) that is about
+    /// A snapshot row for a prefill of `prompt` (in `scope`) that is about
     /// to finish: a free one, else the row of an entry `prompt` supersedes (a
     /// cached prefix of it: the earlier turn of the same conversation, which
     /// [`Self::insert`] retires anyway), else the least recently used entry's.
@@ -283,21 +283,21 @@ impl<P> SnapshotPrefixCache<P> {
     ///
     /// The evicted entry's block table is returned for the caller to release;
     /// `None` row when every row is held by a prefill still in flight.
-    pub fn take_row<'p>(&mut self, namespace: KvNamespace, prompt: impl Into<Prompt<'p>>) -> (Option<u32>, Option<BlockTable>) {
-        self.take_row_for(namespace, prompt.into(), false)
+    pub fn take_row<'p>(&mut self, scope: KvScope, prompt: impl Into<Prompt<'p>>) -> (Option<u32>, Option<BlockTable>) {
+        self.take_row_for(scope, prompt.into(), false)
     }
 
     /// [`Self::take_row`] for an entry filed [`Entry::beside`] the prefixes it extends: a free row, else the least
     /// recently used answer's; `None` when every row holds a prompt, which an answer never displaces, or when the
     /// answer's ids are an entry's already.
-    pub fn take_row_beside<'p>(&mut self, namespace: KvNamespace, prompt: impl Into<Prompt<'p>>) -> (Option<u32>, Option<BlockTable>) {
-        self.take_row_for(namespace, prompt.into(), true)
+    pub fn take_row_beside<'p>(&mut self, scope: KvScope, prompt: impl Into<Prompt<'p>>) -> (Option<u32>, Option<BlockTable>) {
+        self.take_row_for(scope, prompt.into(), true)
     }
 
-    fn take_row_for(&mut self, namespace: KvNamespace, prompt: Prompt<'_>, beside: bool) -> (Option<u32>, Option<BlockTable>) {
+    fn take_row_for(&mut self, scope: KvScope, prompt: Prompt<'_>, beside: bool) -> (Option<u32>, Option<BlockTable>) {
         // An answer that adds no id to a cached prefix (a reply of one token, which no step fed back) is that prefix
         // already: filing it would shadow the entry a repeat resumes from with one that cannot answer it.
-        if beside && self.entries.iter().any(|e| e.tokens.len() == prompt.tokens.len() && e.is_prefix_of(namespace, prompt)) {
+        if beside && self.entries.iter().any(|e| e.tokens.len() == prompt.tokens.len() && e.is_prefix_of(scope, prompt)) {
             return (None, None);
         }
         if let Some(row) = self.free_rows.pop() {
@@ -310,7 +310,7 @@ impl<P> SnapshotPrefixCache<P> {
         let victim = if beside {
             oldest_answer
         } else {
-            let superseded = self.entries.iter().position(|e| e.superseded_by(namespace, prompt));
+            let superseded = self.entries.iter().position(|e| e.superseded_by(scope, prompt));
             superseded.or(oldest_answer).or_else(|| self.entries.iter().enumerate().min_by_key(|(_, e)| e.stamp).map(|(i, _)| i))
         };
         match victim {
@@ -330,7 +330,7 @@ impl<P> SnapshotPrefixCache<P> {
         let mut retired = Vec::new();
         let mut i = 0;
         while i < self.entries.len() {
-            if !entry.beside && self.entries[i].superseded_by(entry.table.kv_namespace(), Prompt::new(&entry.tokens, &entry.content)) {
+            if !entry.beside && self.entries[i].superseded_by(entry.table.kv_scope(), Prompt::new(&entry.tokens, &entry.content)) {
                 let e = self.entries.remove(i);
                 self.free_rows.push(e.snap_row);
                 retired.push(e.table);
@@ -359,10 +359,10 @@ impl<P> SnapshotPrefixCache<P> {
         self.evict_lru_sparing(None)
     }
 
-    /// [`Self::evict_lru`] sparing the entry [`Self::lookup`] would pick for `prompt` in `namespace`: the
+    /// [`Self::evict_lru`] sparing the entry [`Self::lookup`] would pick for `prompt` in `scope`: the
     /// admission of that prompt is about to resume from it. `None` when nothing else is cached.
-    pub fn evict_lru_keeping<'p>(&mut self, namespace: KvNamespace, prompt: impl Into<Prompt<'p>>) -> Option<BlockTable> {
-        let keep = self.peek(namespace, prompt);
+    pub fn evict_lru_keeping<'p>(&mut self, scope: KvScope, prompt: impl Into<Prompt<'p>>) -> Option<BlockTable> {
+        let keep = self.peek(scope, prompt);
         self.evict_lru_sparing(keep)
     }
 
@@ -388,7 +388,7 @@ impl<P> SnapshotPrefixCache<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::paged::BASE_KV_NAMESPACE;
+    use crate::paged::{DomainIds, KvDomain};
 
     fn entry(tokens: &[u32], row: u32) -> Entry<u32> {
         Entry::new(tokens.to_vec(), BlockTable::new(), row, 0)
@@ -399,15 +399,15 @@ mod tests {
     #[test]
     fn lookup_finds_the_longest_cached_prefix_only() {
         let mut c = SnapshotPrefixCache::<u32>::new(4);
-        let r1 = c.take_row(BASE_KV_NAMESPACE, &[]).0.unwrap();
+        let r1 = c.take_row(KvScope::BASE, &[]).0.unwrap();
         assert!(c.insert(entry(&[1, 2, 3], r1)).is_empty());
-        let r2 = c.take_row(BASE_KV_NAMESPACE, &[]).0.unwrap();
+        let r2 = c.take_row(KvScope::BASE, &[]).0.unwrap();
         // Not a prefix of the first: a different conversation.
         c.insert(entry(&[1, 2, 9, 9], r2));
-        assert_eq!(c.lookup(BASE_KV_NAMESPACE, &[1, 2, 3, 4, 5]).map(|i| c.entry(i).tokens.len()), Some(3));
-        assert_eq!(c.lookup(BASE_KV_NAMESPACE, &[1, 2, 3]).map(|i| c.entry(i).tokens.len()), Some(3), "an identical prompt hits");
-        assert!(c.lookup(BASE_KV_NAMESPACE, &[1, 2]).is_none(), "a prompt shorter than the entry cannot reuse it");
-        assert!(c.lookup(BASE_KV_NAMESPACE, &[7, 7, 7]).is_none());
+        assert_eq!(c.lookup(KvScope::BASE, &[1, 2, 3, 4, 5]).map(|i| c.entry(i).tokens.len()), Some(3));
+        assert_eq!(c.lookup(KvScope::BASE, &[1, 2, 3]).map(|i| c.entry(i).tokens.len()), Some(3), "an identical prompt hits");
+        assert!(c.lookup(KvScope::BASE, &[1, 2]).is_none(), "a prompt shorter than the entry cannot reuse it");
+        assert!(c.lookup(KvScope::BASE, &[7, 7, 7]).is_none());
     }
 
     /// Two prompts that share a document and then diverge leave no entry the next such prompt can resume from:
@@ -418,25 +418,25 @@ mod tests {
         let mut c = SnapshotPrefixCache::<u32>::new(4);
         let doc: Vec<u32> = (0..10).collect();
         let first: Vec<u32> = doc.iter().copied().chain([50, 51, 52]).collect();
-        let r = c.take_row(BASE_KV_NAMESPACE, &first).0.unwrap();
+        let r = c.take_row(KvScope::BASE, &first).0.unwrap();
         c.insert(entry(&first, r));
         let second: Vec<u32> = doc.iter().copied().chain([60, 61, 62]).collect();
-        assert_eq!(c.branch_point(BASE_KV_NAMESPACE, &second, 4, 4), Some(8), "10 shared tokens, floored to the alignment");
-        assert_eq!(c.branch_point(BASE_KV_NAMESPACE, &second, 4, 12), None, "shorter than the minimum is not worth a row");
-        assert_eq!(c.branch_point(7, &second, 4, 4), None, "only entries of the prompt's own namespace count");
+        assert_eq!(c.branch_point(KvScope::BASE, &second, 4, 4), Some(8), "10 shared tokens, floored to the alignment");
+        assert_eq!(c.branch_point(KvScope::BASE, &second, 4, 12), None, "shorter than the minimum is not worth a row");
+        assert_eq!(c.branch_point(KvScope::new(KvDomain::SHARED, 7), &second, 4, 4), None, "only entries of the prompt's own namespace count");
         let extended: Vec<u32> = first.iter().copied().chain([53]).collect();
-        assert_eq!(c.branch_point(BASE_KV_NAMESPACE, &extended, 4, 4), None, "a prompt the entry is a prefix of resumes from it instead");
-        assert_eq!(c.branch_point(BASE_KV_NAMESPACE, &[9, 9, 9, 9, 9, 9], 4, 4), None);
+        assert_eq!(c.branch_point(KvScope::BASE, &extended, 4, 4), None, "a prompt the entry is a prefix of resumes from it instead");
+        assert_eq!(c.branch_point(KvScope::BASE, &[9, 9, 9, 9, 9, 9], 4, 4), None);
 
         // Filed, the branch entry serves every later prompt that shares the document.
-        let r = c.take_row(BASE_KV_NAMESPACE, &second[..8]).0.unwrap();
+        let r = c.take_row(KvScope::BASE, &second[..8]).0.unwrap();
         c.insert(entry(&second[..8], r).branch());
         let third: Vec<u32> = doc.iter().copied().chain([70]).collect();
-        assert_eq!(c.peek(BASE_KV_NAMESPACE, &third).map(|i| c.entry(i).tokens.len()), Some(8));
-        assert_eq!(c.branch_point(BASE_KV_NAMESPACE, &third, 4, 4), None, "the cache already resumes from 8");
-        *c.payload_mut(BASE_KV_NAMESPACE, &second[..8]).expect("filed") = 5;
-        assert_eq!(c.entry(c.peek(BASE_KV_NAMESPACE, &third).unwrap()).payload, 5);
-        assert!(c.payload_mut(BASE_KV_NAMESPACE, &second[..7]).is_none(), "only the exact prefix names an entry");
+        assert_eq!(c.peek(KvScope::BASE, &third).map(|i| c.entry(i).tokens.len()), Some(8));
+        assert_eq!(c.branch_point(KvScope::BASE, &third, 4, 4), None, "the cache already resumes from 8");
+        *c.payload_mut(KvScope::BASE, &second[..8]).expect("filed") = 5;
+        assert_eq!(c.entry(c.peek(KvScope::BASE, &third).unwrap()).payload, 5);
+        assert!(c.payload_mut(KvScope::BASE, &second[..7]).is_none(), "only the exact prefix names an entry");
     }
 
     /// A branch entry is shared by different continuations: a longer prompt it is a prefix of does not supersede it,
@@ -444,14 +444,14 @@ mod tests {
     #[test]
     fn a_branch_entry_outlives_the_prompts_that_extend_it() {
         let mut c = SnapshotPrefixCache::<u32>::new(2);
-        let r = c.take_row(BASE_KV_NAMESPACE, &[]).0.unwrap();
+        let r = c.take_row(KvScope::BASE, &[]).0.unwrap();
         c.insert(entry(&[1, 2, 3, 4], r).branch());
-        let r = c.take_row(BASE_KV_NAMESPACE, &[]).0.unwrap();
+        let r = c.take_row(KvScope::BASE, &[]).0.unwrap();
         assert!(c.insert(entry(&[1, 2, 3, 4, 5, 6], r)).is_empty(), "the branch entry is not retired");
         assert_eq!(c.stats().2, 2);
-        let (row, evicted) = c.take_row(BASE_KV_NAMESPACE, &[1, 2, 3, 4, 5, 6, 7]);
+        let (row, evicted) = c.take_row(KvScope::BASE, &[1, 2, 3, 4, 5, 6, 7]);
         assert!(row.is_some() && evicted.is_some());
-        assert_eq!(c.peek(BASE_KV_NAMESPACE, &[1, 2, 3, 4, 9]).map(|i| c.entry(i).tokens.len()), Some(4), "the conversation's own entry went, not the branch");
+        assert_eq!(c.peek(KvScope::BASE, &[1, 2, 3, 4, 9]).map(|i| c.entry(i).tokens.len()), Some(4), "the conversation's own entry went, not the branch");
         assert_eq!(c.insert(entry(&[1, 2, 3, 4], row.unwrap()).branch()).len(), 1, "the same branch point filed twice is kept once");
     }
 
@@ -460,18 +460,18 @@ mod tests {
     #[test]
     fn an_answer_filed_beside_its_prompt_keeps_the_prompt() {
         let mut c = SnapshotPrefixCache::<u32>::new(2);
-        let r = c.take_row(BASE_KV_NAMESPACE, &[]).0.unwrap();
+        let r = c.take_row(KvScope::BASE, &[]).0.unwrap();
         c.insert(entry(&[1, 2, 3], r));
-        let r = c.take_row_beside(BASE_KV_NAMESPACE, &[1, 2, 3, 7, 8]).0.unwrap();
+        let r = c.take_row_beside(KvScope::BASE, &[1, 2, 3, 7, 8]).0.unwrap();
         assert!(c.insert(entry(&[1, 2, 3, 7, 8], r).beside()).is_empty(), "the prompt is not retired");
-        assert_eq!(c.peek(BASE_KV_NAMESPACE, &[1, 2, 3, 9]).map(|i| c.entry(i).tokens.len()), Some(3));
-        assert_eq!(c.peek(BASE_KV_NAMESPACE, &[1, 2, 3, 7, 8, 9]).map(|i| c.entry(i).tokens.len()), Some(5));
-        c.lookup(BASE_KV_NAMESPACE, &[1, 2, 3, 9]);
-        let (row, evicted) = c.take_row_beside(BASE_KV_NAMESPACE, &[1, 2, 3, 9, 4, 4]);
+        assert_eq!(c.peek(KvScope::BASE, &[1, 2, 3, 9]).map(|i| c.entry(i).tokens.len()), Some(3));
+        assert_eq!(c.peek(KvScope::BASE, &[1, 2, 3, 7, 8, 9]).map(|i| c.entry(i).tokens.len()), Some(5));
+        c.lookup(KvScope::BASE, &[1, 2, 3, 9]);
+        let (row, evicted) = c.take_row_beside(KvScope::BASE, &[1, 2, 3, 9, 4, 4]);
         assert!(row.is_some() && evicted.is_some(), "a full cache evicts by recency");
-        assert_eq!(c.peek(BASE_KV_NAMESPACE, &[1, 2, 3, 7, 8, 9]).map(|i| c.entry(i).tokens.len()), Some(3), "the older answer went, the prompt stayed");
+        assert_eq!(c.peek(KvScope::BASE, &[1, 2, 3, 7, 8, 9]).map(|i| c.entry(i).tokens.len()), Some(3), "the older answer went, the prompt stayed");
         c.insert(entry(&[1, 2, 3, 9, 4, 4], row.unwrap()).beside());
-        let r = c.take_row(BASE_KV_NAMESPACE, &[1, 2, 3, 9, 4, 4, 5]).0.unwrap();
+        let r = c.take_row(KvScope::BASE, &[1, 2, 3, 9, 4, 4, 5]).0.unwrap();
         c.insert(entry(&[1, 2, 3, 9, 4, 4, 5], r));
         assert_eq!(c.stats().2, 1, "a turn extending the answer replaces it and the prompt");
     }
@@ -481,9 +481,9 @@ mod tests {
     #[test]
     fn an_answer_that_adds_nothing_is_not_filed() {
         let mut c = SnapshotPrefixCache::<u32>::new(4);
-        let r = c.take_row(BASE_KV_NAMESPACE, &[1, 2, 3]).0.unwrap();
+        let r = c.take_row(KvScope::BASE, &[1, 2, 3]).0.unwrap();
         c.insert(entry(&[1, 2, 3], r));
-        let (row, evicted) = c.take_row_beside(BASE_KV_NAMESPACE, &[1, 2, 3]);
+        let (row, evicted) = c.take_row_beside(KvScope::BASE, &[1, 2, 3]);
         assert!(row.is_none() && evicted.is_none());
     }
 
@@ -493,16 +493,16 @@ mod tests {
     #[test]
     fn answers_never_cost_a_prompt_its_entry() {
         let mut c = SnapshotPrefixCache::<u32>::new(2);
-        let r = c.take_row(BASE_KV_NAMESPACE, &[1, 2, 3]).0.unwrap();
+        let r = c.take_row(KvScope::BASE, &[1, 2, 3]).0.unwrap();
         c.insert(entry(&[1, 2, 3], r));
-        let r = c.take_row_beside(BASE_KV_NAMESPACE, &[1, 2, 3, 7, 8]).0.unwrap();
+        let r = c.take_row_beside(KvScope::BASE, &[1, 2, 3, 7, 8]).0.unwrap();
         c.insert(entry(&[1, 2, 3, 7, 8], r).beside());
-        let r = c.take_row(BASE_KV_NAMESPACE, &[4, 5, 6]).0.unwrap();
+        let r = c.take_row(KvScope::BASE, &[4, 5, 6]).0.unwrap();
         c.insert(entry(&[4, 5, 6], r));
-        assert!(c.peek(BASE_KV_NAMESPACE, &[1, 2, 3]).is_some(), "the second prompt took the answer's row");
-        let (row, evicted) = c.take_row_beside(BASE_KV_NAMESPACE, &[4, 5, 6, 7, 8]);
+        assert!(c.peek(KvScope::BASE, &[1, 2, 3]).is_some(), "the second prompt took the answer's row");
+        let (row, evicted) = c.take_row_beside(KvScope::BASE, &[4, 5, 6, 7, 8]);
         assert!(row.is_none() && evicted.is_none(), "a cache of prompts files no answer");
-        assert!(c.peek(BASE_KV_NAMESPACE, &[1, 2, 3]).is_some() && c.peek(BASE_KV_NAMESPACE, &[4, 5, 6]).is_some());
+        assert!(c.peek(KvScope::BASE, &[1, 2, 3]).is_some() && c.peek(KvScope::BASE, &[4, 5, 6]).is_some());
     }
 
     /// A cache whose rows are backed as it fills grows without disturbing what it holds: the rows it already had are
@@ -510,18 +510,18 @@ mod tests {
     #[test]
     fn a_grown_cache_hands_out_its_new_rows_before_evicting() {
         let mut c = SnapshotPrefixCache::<u32>::new(2);
-        let r0 = c.take_row(BASE_KV_NAMESPACE, &[]).0.unwrap();
+        let r0 = c.take_row(KvScope::BASE, &[]).0.unwrap();
         c.insert(entry(&[1], r0));
         c.grow_to(4);
         c.grow_to(3);
         assert_eq!((c.rows(), c.free_row_count()), (4, 3), "growth never shrinks");
         let rows: Vec<u32> = (0..3).map(|i| {
-            let r = c.take_row(BASE_KV_NAMESPACE, &[]).0.unwrap();
+            let r = c.take_row(KvScope::BASE, &[]).0.unwrap();
             c.insert(entry(&[10 + i], r));
             r
         }).collect();
         assert_eq!(rows, vec![1, 2, 3], "the old free row, then the grown ones lowest first");
-        let (row, evicted) = c.take_row(BASE_KV_NAMESPACE, &[]);
+        let (row, evicted) = c.take_row(KvScope::BASE, &[]);
         assert_eq!((row, evicted.is_some()), (Some(r0), true), "with every row held, the least recently used entry goes");
     }
 
@@ -530,13 +530,13 @@ mod tests {
     #[test]
     fn a_longer_prompt_supersedes_the_prefix_it_extends() {
         let mut c = SnapshotPrefixCache::<u32>::new(2);
-        let r1 = c.take_row(BASE_KV_NAMESPACE, &[]).0.unwrap();
+        let r1 = c.take_row(KvScope::BASE, &[]).0.unwrap();
         c.insert(entry(&[1, 2], r1));
-        let r2 = c.take_row(BASE_KV_NAMESPACE, &[]).0.unwrap();
+        let r2 = c.take_row(KvScope::BASE, &[]).0.unwrap();
         let retired = c.insert(entry(&[1, 2, 3, 4], r2));
         assert_eq!(retired.len(), 1, "the shorter entry's block is returned for release");
         assert_eq!(c.stats().2, 1);
-        assert_eq!(c.take_row(BASE_KV_NAMESPACE, &[]).0, Some(r1), "its snapshot row is free again");
+        assert_eq!(c.take_row(KvScope::BASE, &[]).0, Some(r1), "its snapshot row is free again");
     }
 
     /// With every row in use the least recently used entry is evicted, and a
@@ -545,14 +545,14 @@ mod tests {
     fn the_least_recently_used_entry_is_evicted_for_a_row() {
         let mut c = SnapshotPrefixCache::<u32>::new(2);
         for (tokens, _) in [([1u32, 1], 0), ([2, 2], 1)] {
-            let r = c.take_row(BASE_KV_NAMESPACE, &[]).0.unwrap();
+            let r = c.take_row(KvScope::BASE, &[]).0.unwrap();
             c.insert(entry(&tokens, r));
         }
-        c.lookup(BASE_KV_NAMESPACE, &[1, 1, 5]); // [1,1] is now the most recently used
-        let (row, evicted) = c.take_row(BASE_KV_NAMESPACE, &[]);
+        c.lookup(KvScope::BASE, &[1, 1, 5]); // [1,1] is now the most recently used
+        let (row, evicted) = c.take_row(KvScope::BASE, &[]);
         assert!(row.is_some() && evicted.is_some());
-        assert!(c.lookup(BASE_KV_NAMESPACE, &[2, 2, 5]).is_none(), "[2,2] was the least recently used and is gone");
-        assert!(c.lookup(BASE_KV_NAMESPACE, &[1, 1, 5]).is_some());
+        assert!(c.lookup(KvScope::BASE, &[2, 2, 5]).is_none(), "[2,2] was the least recently used and is gone");
+        assert!(c.lookup(KvScope::BASE, &[1, 1, 5]).is_some());
     }
 
     /// Round-robin turns of as many conversations as there are rows: a finishing
@@ -563,14 +563,14 @@ mod tests {
         let mut c = SnapshotPrefixCache::<u32>::new(2);
         let (a1, b1) = ([1u32, 1, 1], [2u32, 2, 2]);
         for tokens in [a1, b1] {
-            let r = c.take_row(BASE_KV_NAMESPACE, &tokens).0.unwrap();
+            let r = c.take_row(KvScope::BASE, &tokens).0.unwrap();
             c.insert(entry(&tokens, r));
         }
         for turn in 2..6u32 {
             for conv in [1u32, 2] {
                 let prompt: Vec<u32> = std::iter::repeat_n(conv, 3).chain(std::iter::repeat_n(9, turn as usize)).collect();
-                assert!(c.lookup(BASE_KV_NAMESPACE, &prompt).is_some(), "turn {turn} of conversation {conv} resumes from its previous turn");
-                let (row, evicted) = c.take_row(BASE_KV_NAMESPACE, &prompt);
+                assert!(c.lookup(KvScope::BASE, &prompt).is_some(), "turn {turn} of conversation {conv} resumes from its previous turn");
+                let (row, evicted) = c.take_row(KvScope::BASE, &prompt);
                 assert!(row.is_some() && evicted.is_some());
                 c.insert(entry(&prompt, row.unwrap()));
             }
@@ -579,25 +579,48 @@ mod tests {
     }
 
     /// K/V computed under an adapter are not the base's: a prompt resumes only
-    /// from an entry of its own namespace, and unloading an adapter drops
+    /// from an entry of its own scope, and unloading an adapter drops
     /// exactly its entries and frees their rows.
     #[test]
     fn entries_belong_to_their_adapters_namespace() {
         let mut c = SnapshotPrefixCache::<u32>::new(3);
         let prompt = [1u32, 2, 3];
-        for ns in [BASE_KV_NAMESPACE, 1, 2] {
-            let r = c.take_row(BASE_KV_NAMESPACE, &[]).0.unwrap();
+        let scope = |ns| KvScope::new(KvDomain::SHARED, ns);
+        for ns in [0, 1, 2] {
+            let r = c.take_row(KvScope::BASE, &[]).0.unwrap();
             c.insert(Entry::new(prompt.to_vec(), BlockTable::with_namespace(ns), r, 0));
         }
         assert_eq!(c.stats().2, 3, "the same prompt in three namespaces is three entries, none superseding another");
-        for ns in [BASE_KV_NAMESPACE, 1, 2] {
-            let hit = c.lookup(ns, &[1, 2, 3, 4]).expect("own namespace hits");
+        for ns in [0, 1, 2] {
+            let hit = c.lookup(scope(ns), &[1, 2, 3, 4]).expect("own namespace hits");
             assert_eq!(c.entry(hit).table.kv_namespace(), ns);
         }
-        assert!(c.lookup(7, &[1, 2, 3, 4]).is_none(), "a namespace with no entry misses");
+        assert!(c.lookup(scope(7), &[1, 2, 3, 4]).is_none(), "a namespace with no entry misses");
         assert_eq!(c.evict_namespace(1).len(), 1);
-        assert!(c.lookup(1, &[1, 2, 3]).is_none() && c.lookup(2, &[1, 2, 3]).is_some());
-        assert!(c.take_row(BASE_KV_NAMESPACE, &[]).0.is_some(), "the dropped entry's snapshot row is free again");
+        assert!(c.lookup(scope(1), &[1, 2, 3]).is_none() && c.lookup(scope(2), &[1, 2, 3]).is_some());
+        assert!(c.take_row(KvScope::BASE, &[]).0.is_some(), "the dropped entry's snapshot row is free again");
+    }
+
+    /// A prompt resumes only from an entry of its own security domain: another domain neither hits, peeks, branches
+    /// from, supersedes nor takes the entry, and an adapter unload drops it in every domain.
+    #[test]
+    fn entries_belong_to_their_domain() {
+        let mut c = SnapshotPrefixCache::<u32>::new(4);
+        let mut domains = DomainIds::default();
+        let (alice, bob) = (KvScope::new(domains.of("alice"), 3), KvScope::new(domains.of("bob"), 3));
+        let prompt = [1u32, 2, 3, 4, 5, 6, 7, 8];
+        let r = c.take_row(alice, &prompt).0.unwrap();
+        c.insert(Entry::new(prompt.to_vec(), BlockTable::with_scope(alice), r, 0));
+        assert!(c.lookup(alice, &prompt).is_some(), "the domain that filed it hits");
+        for other in [bob, KvScope::new(KvDomain::SHARED, 3), KvScope::BASE] {
+            assert!(c.lookup(other, &prompt).is_none() && c.peek(other, &prompt).is_none(), "{other:?} never hits alice's prompt");
+            assert_eq!(c.branch_point(other, &[1, 2, 3, 4, 5, 6, 7, 9], 4, 4), None);
+        }
+        assert_eq!(c.stats(), (8, 32, 1), "only alice's lookup counted a hit");
+        let r = c.take_row(bob, &prompt).0.unwrap();
+        c.insert(Entry::new(prompt.to_vec(), BlockTable::with_scope(bob), r, 0));
+        assert_eq!(c.stats().2, 2, "bob's identical prompt is an entry of his own, superseding nothing");
+        assert_eq!(c.evict_namespace(3).len(), 2, "an adapter unload drops its entries in every domain");
     }
 
     /// A prompt with an image is another prompt for another image, though every token is the same placeholder:
@@ -610,24 +633,24 @@ mod tests {
         let (cat, dog) = (key(1.0), key(2.0));
         let tokens = [1u32, 2, 9, 9, 3, 4];
         let mut c = SnapshotPrefixCache::<u32>::new(4);
-        let r = c.take_row(BASE_KV_NAMESPACE, Prompt::new(&tokens, &cat)).0.unwrap();
+        let r = c.take_row(KvScope::BASE, Prompt::new(&tokens, &cat)).0.unwrap();
         c.insert(entry(&tokens, r).with_content(cat.clone()));
         let longer = [1u32, 2, 9, 9, 3, 4, 5];
-        assert!(c.lookup(BASE_KV_NAMESPACE, Prompt::new(&longer, &cat)).is_some(), "the same image hits");
-        assert!(c.lookup(BASE_KV_NAMESPACE, Prompt::new(&longer, &dog)).is_none(), "another image at the same place misses");
-        assert!(c.lookup(BASE_KV_NAMESPACE, &longer).is_none(), "the placeholders as plain text miss");
-        assert!(c.peek(BASE_KV_NAMESPACE, Prompt::new(&tokens[..2], &dog)).is_none(), "an entry longer than the prompt never serves it");
+        assert!(c.lookup(KvScope::BASE, Prompt::new(&longer, &cat)).is_some(), "the same image hits");
+        assert!(c.lookup(KvScope::BASE, Prompt::new(&longer, &dog)).is_none(), "another image at the same place misses");
+        assert!(c.lookup(KvScope::BASE, &longer).is_none(), "the placeholders as plain text miss");
+        assert!(c.peek(KvScope::BASE, Prompt::new(&tokens[..2], &dog)).is_none(), "an entry longer than the prompt never serves it");
         // An entry that ends before the image serves every prompt that has the same text before it.
-        let r = c.take_row(BASE_KV_NAMESPACE, Prompt::new(&tokens[..2], &cat)).0.unwrap();
+        let r = c.take_row(KvScope::BASE, Prompt::new(&tokens[..2], &cat)).0.unwrap();
         c.insert(entry(&tokens[..2], r).with_content(cat.clone()));
-        let hit = c.lookup(BASE_KV_NAMESPACE, Prompt::new(&longer, &dog)).expect("the text before the image is shared");
+        let hit = c.lookup(KvScope::BASE, Prompt::new(&longer, &dog)).expect("the text before the image is shared");
         assert_eq!(c.entry(hit).tokens.len(), 2);
         // Filing the same tokens with another image supersedes the shared text prefix, not the other image's entry.
-        let r = c.take_row(BASE_KV_NAMESPACE, Prompt::new(&tokens, &dog)).0.unwrap();
+        let r = c.take_row(KvScope::BASE, Prompt::new(&tokens, &dog)).0.unwrap();
         assert_eq!(c.insert(entry(&tokens, r).with_content(dog.clone())).len(), 1);
         assert_eq!(c.stats().2, 2);
-        assert!(c.payload_mut(BASE_KV_NAMESPACE, Prompt::new(&tokens, &dog)).is_some());
-        assert!(c.payload_mut(BASE_KV_NAMESPACE, &tokens).is_none(), "plain text names neither entry");
+        assert!(c.payload_mut(KvScope::BASE, Prompt::new(&tokens, &dog)).is_some());
+        assert!(c.payload_mut(KvScope::BASE, &tokens).is_none(), "plain text names neither entry");
     }
 
     /// Reclaiming for a waiting prompt spares the entry that prompt resumes from, however old it is.
@@ -635,12 +658,12 @@ mod tests {
     fn eviction_for_a_waiting_prompt_spares_the_entry_it_resumes_from() {
         let mut c = SnapshotPrefixCache::<u32>::new(2);
         for tokens in [[1u32, 1, 1], [2, 2, 2]] {
-            let r = c.take_row(BASE_KV_NAMESPACE, &tokens).0.unwrap();
+            let r = c.take_row(KvScope::BASE, &tokens).0.unwrap();
             c.insert(entry(&tokens, r));
         }
-        assert!(c.evict_lru_keeping(BASE_KV_NAMESPACE, &[1, 1, 1, 9]).is_some(), "the other entry goes");
-        assert!(c.peek(BASE_KV_NAMESPACE, &[1, 1, 1, 9]).is_some());
-        assert!(c.evict_lru_keeping(BASE_KV_NAMESPACE, &[1, 1, 1, 9]).is_none(), "nothing else is left to give");
+        assert!(c.evict_lru_keeping(KvScope::BASE, &[1, 1, 1, 9]).is_some(), "the other entry goes");
+        assert!(c.peek(KvScope::BASE, &[1, 1, 1, 9]).is_some());
+        assert!(c.evict_lru_keeping(KvScope::BASE, &[1, 1, 1, 9]).is_none(), "nothing else is left to give");
         assert_eq!(c.stats(), (0, 0, 1), "peeking counts no lookup");
     }
 
@@ -648,17 +671,17 @@ mod tests {
     fn a_disabled_cache_hands_out_no_rows() {
         let mut c = SnapshotPrefixCache::<u32>::new(0);
         assert!(!c.enabled());
-        let (row, evicted) = c.take_row(BASE_KV_NAMESPACE, &[]);
+        let (row, evicted) = c.take_row(KvScope::BASE, &[]);
         assert!(row.is_none() && evicted.is_none());
     }
 
     #[test]
     fn stats_count_hit_and_looked_up_tokens() {
         let mut c = SnapshotPrefixCache::<u32>::new(1);
-        let r = c.take_row(BASE_KV_NAMESPACE, &[]).0.unwrap();
+        let r = c.take_row(KvScope::BASE, &[]).0.unwrap();
         c.insert(entry(&[1, 2, 3], r));
-        c.lookup(BASE_KV_NAMESPACE, &[1, 2, 3, 4]);
-        c.lookup(BASE_KV_NAMESPACE, &[9, 9]);
+        c.lookup(KvScope::BASE, &[1, 2, 3, 4]);
+        c.lookup(KvScope::BASE, &[9, 9]);
         assert_eq!(c.stats(), (3, 6, 1));
     }
 }

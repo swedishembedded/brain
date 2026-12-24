@@ -33,6 +33,9 @@
 //!   prefill would; a decoder that declares no prefix reuse reports none.
 //! * [`adapters_never_share_kv_with_the_base`]: K/V computed under an adapter
 //!   is never served to the base or to another adapter, in either direction.
+//! * [`security_domains_never_share_kv`]: K/V computed for one security domain is never served to another, so a
+//!   caller learns nothing about another's prompts from its own reuse counts (the property holds with and without
+//!   prefix reuse: a domain's own repeat hits exactly when the decoder declares reuse).
 //!
 //! * [`scoring_is_declared_exactly_when_it_works`]: a decoder that declares a teacher-forced scoring pass scores a
 //!   continuation deterministically (under the base and under an adapter) and releases what it took; one that does not
@@ -75,7 +78,7 @@
 //! that lives in the process layer (`brain_shutdown::bound_drain`), not the
 //! decoder, and has its own test there.
 
-use super::{AdapterId, Completion, DraftQuery, Drafter, PagedDecoder, PromptEmbeds, RejectReason, Request, SampleParams, Scheduler, SpecPolicy};
+use super::{AdapterId, Completion, DraftQuery, Drafter, PagedDecoder, PromptEmbeds, RejectReason, Request, SampleParams, Scheduler, SpecPolicy, Submission};
 
 /// How a decoder is brought to the suite.
 pub struct Conformance<D: PagedDecoder> {
@@ -145,6 +148,7 @@ pub fn run_all<D: PagedDecoder>(c: &Conformance<D>) {
     a_cancelled_request_frees_its_state_and_spares_its_neighbours(c);
     a_short_request_is_not_held_behind_a_long_decode(c);
     a_prefix_hit_prefills_only_the_suffix(c);
+    security_domains_never_share_kv(c);
     if c.load_adapter.is_some() {
         adapters_never_share_kv_with_the_base(c);
     }
@@ -346,6 +350,32 @@ pub fn a_prefix_hit_prefills_only_the_suffix<D: PagedDecoder>(c: &Conformance<D>
         assert_eq!(gained, 0, "a decoder declaring no prefix reuse reported hits");
     }
     assert_eq!(warm, alone(c, &second, 4), "output after a prefix hit must equal a cold prefill's");
+}
+
+pub fn security_domains_never_share_kv<D: PagedDecoder>(c: &Conformance<D>) {
+    let mut sched = Scheduler::new((c.make)(), 4);
+    let vocab = sched.decoder_mut().vocab();
+    let prompt = tokens(vocab, 11, c.prefix_prompt_tokens);
+    let ask = |sched: &mut Scheduler<D>, scope: &str| {
+        let domain = sched.domain_of(scope);
+        let id = sched.submit_with(Submission { domain, ..Submission::new(request(prompt.clone(), 4)) });
+        complete_with_meta(sched, id)
+    };
+    let (alice, meta) = ask(&mut sched, "alice");
+    assert_eq!(meta.cached_tokens, 0, "the first request had nothing to adopt");
+    let before = sched.prefix_stats().0;
+    let (bob, meta) = ask(&mut sched, "bob");
+    assert_eq!(sched.prefix_stats().0, before, "a request adopted K/V another security domain computed");
+    assert_eq!(meta.cached_tokens, 0, "a request reported cached tokens another security domain filed");
+    let (anonymous, meta) = ask(&mut sched, "");
+    assert_eq!(sched.prefix_stats().0, before, "the shared domain adopted K/V a named caller computed");
+    assert_eq!(meta.cached_tokens, 0);
+    assert!(alice == bob && bob == anonymous, "isolation changed what a prompt answers");
+    if c.prefix_reuse {
+        let (again, meta) = ask(&mut sched, "alice");
+        assert!(meta.cached_tokens > 0, "a domain's repeated prompt found none of its own cached K/V");
+        assert_eq!(again, bob, "a domain's own hit changed its answer");
+    }
 }
 
 pub fn adapters_never_share_kv_with_the_base<D: PagedDecoder>(c: &Conformance<D>) {

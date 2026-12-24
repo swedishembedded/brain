@@ -29,7 +29,7 @@ const BLOCK: u32 = 4;
 
 /// Tokens of one sequence's host-RAM copy.
 struct HostCopy {
-    namespace: u32,
+    scope: model::paged::KvScope,
     len: u32,
     blocks: Vec<Vec<u32>>,
 }
@@ -170,7 +170,7 @@ impl PagedDecoder for Mock {
             return Err(KvOffloadError::HostPoolFull { need_bytes: need as u64, free_bytes: free as u64 });
         }
         let blocks = table.blocks().iter().map(|b| self.kv[b].clone()).collect();
-        self.host.insert(key, HostCopy { namespace: table.kv_namespace(), len: table.len(), blocks });
+        self.host.insert(key, HostCopy { scope: table.kv_scope(), len: table.len(), blocks });
         table.release(&mut self.alloc);
         self.stats.demotions += 1;
         Ok(need)
@@ -189,7 +189,7 @@ impl PagedDecoder for Mock {
             ids.push(b);
         }
         self.stats.promotions += 1;
-        Ok(BlockTable::restore(copy.namespace, ids, copy.len))
+        Ok(BlockTable::restore(copy.scope, ids, copy.len))
     }
     fn offloaded_blocks(&self, key: u64) -> Option<u32> {
         self.host.get(&key).map(|h| h.blocks.len() as u32)

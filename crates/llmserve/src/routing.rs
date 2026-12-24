@@ -21,7 +21,9 @@ use capability::Invocation;
 use residency::affinity::{text_request_chain, PrefixChain, TextPrompt, PROMPT_SHAPING};
 
 /// `inv`'s prompt as a [`PrefixChain`] ([`text_request_chain`]). `namespace` names the KV namespace the request runs in
-/// (the adapter it asks for, empty for the base), because a prefix cached under one adapter is not another's.
+/// (the adapter it asks for, empty for the base), because a prefix cached under one adapter is not another's; the
+/// caller's scope is part of it too, because the engine's prefix cache is per security domain
+/// ([`model::paged::KvDomain`]), so a prefix another caller sent is not one this caller's request would find warm.
 pub fn request_prefix_chain(inv: &Invocation, namespace: &str) -> PrefixChain {
     let shaping = PROMPT_SHAPING.iter().filter_map(|&key| {
         inv.params.get(key).map(|value| match value.as_str() {
@@ -35,7 +37,11 @@ pub fn request_prefix_chain(inv: &Invocation, namespace: &str) -> PrefixChain {
         Some(messages) => TextPrompt::Messages(messages),
         None => TextPrompt::Raw(&raw),
     };
-    text_request_chain(namespace, shaping, prompt)
+    if inv.scope.is_empty() {
+        text_request_chain(namespace, shaping, prompt)
+    } else {
+        text_request_chain(&format!("{}\u{1f}{namespace}", inv.scope), shaping, prompt)
+    }
 }
 
 #[cfg(test)]
@@ -77,6 +83,19 @@ mod tests {
         assert_eq!(matched(&request_prefix_chain(&a, ""), &request_prefix_chain(&a, "adapter-x")), 0, "another adapter's KV is not this one's");
         let with_tools = a.clone().set("tools", json!("[{\"type\":\"function\"}]"));
         assert_eq!(matched(&request_prefix_chain(&a, ""), &request_prefix_chain(&with_tools, "")), 0, "tools are the start of the rendered prompt");
+    }
+
+    #[test]
+    fn another_callers_prefix_is_not_a_warm_one() {
+        let mut alice = chat("system", &[("user", "hi")]);
+        alice.scope = "alice".to_string();
+        let mut bob = alice.clone();
+        bob.scope = "bob".to_string();
+        let anonymous = chat("system", &[("user", "hi")]);
+        assert_eq!(matched(&request_prefix_chain(&alice, ""), &request_prefix_chain(&bob, "")), 0, "the engine's cache is per caller");
+        assert_eq!(matched(&request_prefix_chain(&alice, ""), &request_prefix_chain(&anonymous, "")), 0);
+        let held = request_prefix_chain(&alice, "");
+        assert_eq!(matched(&held, &request_prefix_chain(&alice, "")), matched(&held, &held), "the same caller's is");
     }
 
     #[test]

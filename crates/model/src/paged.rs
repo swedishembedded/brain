@@ -160,6 +160,59 @@ pub type KvNamespace = u32;
 /// The base model's namespace: the only one a decoder without adapters uses.
 pub const BASE_KV_NAMESPACE: KvNamespace = 0;
 
+/// The security boundary a block's K/V may be shared inside. A caller never reads a block another domain's prompt
+/// filled, whatever the adapter, because a hit is observable: it shortens the time to the first token and shows in the
+/// reuse counters, so a shared cache tells one caller whether another sent a prompt. Domains come from what the
+/// serving surface authenticated ([`DomainIds::of`]); [`KvDomain::SHARED`] is the one domain of every caller that is
+/// not told apart (a single key, the command line).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct KvDomain(u32);
+
+impl KvDomain {
+    /// The domain of a caller that is not told apart from any other.
+    pub const SHARED: KvDomain = KvDomain(0);
+}
+
+/// Hands out [`KvDomain`]s, one per caller scope (`capability::Invocation::scope`, the notion the fair-share order
+/// and the job tables already use), strictly increasing and never repeated for the life of the table. Owned by whatever
+/// builds requests for one serving engine, so no process-wide state decides who shares a cache.
+///
+/// The table holds one entry per distinct scope the surface ever stamps, and a surface stamps only the callers it
+/// authenticated, so it grows with the configured callers and not with request volume.
+#[derive(Clone, Debug, Default)]
+pub struct DomainIds {
+    by_scope: std::collections::HashMap<String, KvDomain>,
+}
+
+impl DomainIds {
+    /// The domain of `scope`: [`KvDomain::SHARED`] for the empty scope (an unnamed caller), otherwise one domain per
+    /// distinct scope, the same one every time it is asked for.
+    pub fn of(&mut self, scope: &str) -> KvDomain {
+        if scope.is_empty() {
+            return KvDomain::SHARED;
+        }
+        let next = u32::try_from(self.by_scope.len() + 1).expect("KV domain ids exhausted");
+        *self.by_scope.entry(scope.to_string()).or_insert(KvDomain(next))
+    }
+}
+
+/// Where a sequence's K/V may be shared: inside one security [`KvDomain`] and one adapter. The prefix caches key every
+/// entry by it, so a lookup reaches only blocks computed under the same weights for the same domain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct KvScope {
+    pub domain: KvDomain,
+    pub adapter: KvNamespace,
+}
+
+impl KvScope {
+    /// The base model in the shared domain: what a decoder without adapters and callers uses.
+    pub const BASE: KvScope = KvScope { domain: KvDomain::SHARED, adapter: BASE_KV_NAMESPACE };
+
+    pub fn new(domain: KvDomain, adapter: KvNamespace) -> KvScope {
+        KvScope { domain, adapter }
+    }
+}
+
 /// Hands out adapter namespaces, strictly increasing and never repeated for
 /// the life of the allocator, so an id retired by an unload can never name a
 /// later adapter's blocks. Owned by whatever assigns adapter identities (one
@@ -190,6 +243,7 @@ pub struct BlockTable {
     blocks: Vec<u32>, // logical block index -> physical block id
     len: u32,         // tokens stored
     kv_namespace: KvNamespace,
+    domain: KvDomain,
     state_row: Option<u32>, // the sequence's row in a hybrid decoder's recurrent-state pool
     /// Prompt tokens a decoder served from its prefix cache when the sequence began (see [`Self::cached_rows`]).
     cached_rows: u32,
@@ -230,14 +284,23 @@ impl BlockTable {
     pub fn new() -> BlockTable {
         BlockTable::default()
     }
-    /// An empty table whose K/V will be computed in `kv_namespace`.
+    /// An empty table whose K/V will be computed in `kv_namespace`, in the shared domain.
     pub fn with_namespace(kv_namespace: KvNamespace) -> BlockTable {
-        BlockTable { kv_namespace, ..BlockTable::default() }
+        BlockTable::with_scope(KvScope::new(KvDomain::SHARED, kv_namespace))
     }
-    /// The namespace this sequence's K/V belong to; fixed for its lifetime,
-    /// including across [`Self::release`].
+    /// An empty table whose K/V will be computed, and may be shared, in `scope`.
+    pub fn with_scope(scope: KvScope) -> BlockTable {
+        BlockTable { kv_namespace: scope.adapter, domain: scope.domain, ..BlockTable::default() }
+    }
+    /// The adapter namespace this sequence's K/V belong to (which bank slot its rows run under); fixed for its
+    /// lifetime, including across [`Self::release`].
     pub fn kv_namespace(&self) -> KvNamespace {
         self.kv_namespace
+    }
+    /// The domain and adapter this sequence's K/V may be shared in: what every prefix cache keys on. Fixed for its
+    /// lifetime, including across [`Self::release`].
+    pub fn kv_scope(&self) -> KvScope {
+        KvScope::new(self.domain, self.kv_namespace)
     }
     /// Tokens stored so far (== the next token's absolute position).
     pub fn len(&self) -> u32 {
@@ -442,7 +505,7 @@ impl BlockTable {
         for &b in &self.blocks {
             alloc.incref(b);
         }
-        BlockTable { blocks: self.blocks.clone(), len: self.len, kv_namespace: self.kv_namespace, state_row: None, cached_rows: 0, index_pages: Vec::new(), node_pages: Vec::new(), routing: None }
+        BlockTable { blocks: self.blocks.clone(), len: self.len, kv_namespace: self.kv_namespace, domain: self.domain, state_row: None, cached_rows: 0, index_pages: Vec::new(), node_pages: Vec::new(), routing: None }
     }
 
     /// Copy-on-write the last (writable) block if it is shared: allocate a private
@@ -479,9 +542,9 @@ impl BlockTable {
     /// and its length is whatever it was when it was demoted - usually a
     /// partially-filled tail block. `kv_namespace` is the one the sequence was
     /// demoted from: the restored bytes are only valid under it.
-    pub fn restore(kv_namespace: KvNamespace, blocks: Vec<u32>, len: u32) -> BlockTable {
+    pub fn restore(scope: KvScope, blocks: Vec<u32>, len: u32) -> BlockTable {
         assert!(!blocks.is_empty() || len == 0, "restore: {len} tokens cannot live in zero blocks");
-        BlockTable { blocks, len, kv_namespace, state_row: None, cached_rows: 0, index_pages: Vec::new(), node_pages: Vec::new(), routing: None }
+        BlockTable { blocks, len, kv_namespace: scope.adapter, domain: scope.domain, state_row: None, cached_rows: 0, index_pages: Vec::new(), node_pages: Vec::new(), routing: None }
     }
 
     /// Start a FRESH table from shared full prefix blocks (incref each): the
@@ -516,13 +579,14 @@ impl BlockTable {
 }
 
 /// Content-addressed index of FULL, immutable KV blocks for prompt-prefix
-/// reuse. An entry maps `(namespace, parent physical block, this block's
+/// reuse. An entry maps `(scope, parent physical block, this block's
 /// token ids)` to the physical block holding that prefix's K/V.
 ///
-/// The namespace is part of the key at the root of every chain, so identical
-/// prompts under the base model and under different adapters index disjoint
-/// chains: a lookup in one namespace can never reach another's blocks (and
-/// below the root, chaining by physical parent keeps it that way).
+/// The [`KvScope`] (security domain and adapter) is part of the key at the root of
+/// every chain, so identical prompts under the base model, under different
+/// adapters and from different domains index disjoint chains: a lookup in one
+/// scope can never reach another's blocks (and below the root, chaining by
+/// physical parent keeps it that way).
 ///
 /// Chaining by the parent's *physical identity* rather than by a rolling hash
 /// makes a hit exact **by construction**: two different prefixes can never
@@ -549,8 +613,8 @@ pub struct PrefixCache {
     lookup_tokens: u64,
 }
 
-/// `(namespace, parent physical block or [`PREFIX_ROOT`], token ids)`.
-type PrefixKey = (KvNamespace, u32, Vec<u32>);
+/// `(scope, parent physical block or [`PREFIX_ROOT`], token ids)`.
+type PrefixKey = (KvScope, u32, Vec<u32>);
 
 #[derive(Debug)]
 struct PrefixEntry {
@@ -595,12 +659,12 @@ impl PrefixCache {
     /// covering at most `max_tokens` tokens. Returns the physical blocks to
     /// adopt (possibly empty). Touches each hit's LRU stamp.
     pub fn lookup(&mut self, prompt: &[u32], block_size: u32, max_tokens: usize) -> Vec<u32> {
-        self.lookup_in(BASE_KV_NAMESPACE, prompt, block_size, max_tokens)
+        self.lookup_in(KvScope::BASE, prompt, block_size, max_tokens)
     }
 
-    /// [`Self::lookup`] within `namespace`: only chains cached under that
-    /// namespace are visible.
-    pub fn lookup_in(&mut self, namespace: KvNamespace, prompt: &[u32], block_size: u32, max_tokens: usize) -> Vec<u32> {
+    /// [`Self::lookup`] within `scope`: only chains cached under that
+    /// scope are visible.
+    pub fn lookup_in(&mut self, scope: KvScope, prompt: &[u32], block_size: u32, max_tokens: usize) -> Vec<u32> {
         let bs = block_size as usize;
         let mut parent = PREFIX_ROOT;
         let mut out = Vec::new();
@@ -608,7 +672,7 @@ impl PrefixCache {
             if (out.len() + 1) * bs > max_tokens {
                 break;
             }
-            match self.map.get_mut(&(namespace, parent, chunk.to_vec())) {
+            match self.map.get_mut(&(scope, parent, chunk.to_vec())) {
                 Some(e) => {
                     self.tick += 1;
                     e.last_use = self.tick;
@@ -626,15 +690,15 @@ impl PrefixCache {
     /// blocks). Takes a cache reference on each newly indexed block. Blocks
     /// `0..from` must be the chain a preceding [`Self::lookup`] returned.
     pub fn insert_chain(&mut self, prompt: &[u32], blocks: &[u32], from: usize, alloc: &mut BlockAllocator) {
-        self.insert_chain_in(BASE_KV_NAMESPACE, prompt, blocks, from, alloc)
+        self.insert_chain_in(KvScope::BASE, prompt, blocks, from, alloc)
     }
 
-    /// [`Self::insert_chain`] within `namespace`: `blocks` must hold K/V
-    /// computed in that namespace, and the preceding lookup must have been
+    /// [`Self::insert_chain`] within `scope`: `blocks` must hold K/V
+    /// computed in that scope, and the preceding lookup must have been
     /// made in it too.
     pub fn insert_chain_in(
         &mut self,
-        namespace: KvNamespace,
+        scope: KvScope,
         prompt: &[u32],
         blocks: &[u32],
         from: usize,
@@ -644,7 +708,7 @@ impl PrefixCache {
         let full = (prompt.len() / bs).min(blocks.len());
         let mut parent = if from == 0 { PREFIX_ROOT } else { blocks[from - 1] };
         for i in from..full {
-            let key = (namespace, parent, prompt[i * bs..(i + 1) * bs].to_vec());
+            let key = (scope, parent, prompt[i * bs..(i + 1) * bs].to_vec());
             if let Some(e) = self.map.get(&key) {
                 // An identical prefix was cached by another sequence; keep the
                 // canonical chain (later lookups follow the cached block).
@@ -668,7 +732,7 @@ impl PrefixCache {
 
     /// [`Self::lookup_in`] without refreshing recency: how much of `prompt`
     /// would hit, for a caller that only needs to know (admission).
-    pub fn peek_in(&self, namespace: KvNamespace, prompt: &[u32], block_size: u32, max_tokens: usize) -> Vec<u32> {
+    pub fn peek_in(&self, scope: KvScope, prompt: &[u32], block_size: u32, max_tokens: usize) -> Vec<u32> {
         let bs = block_size as usize;
         let mut parent = PREFIX_ROOT;
         let mut out = Vec::new();
@@ -676,7 +740,7 @@ impl PrefixCache {
             if (out.len() + 1) * bs > max_tokens {
                 break;
             }
-            match self.map.get(&(namespace, parent, chunk.to_vec())) {
+            match self.map.get(&(scope, parent, chunk.to_vec())) {
                 Some(e) => {
                     parent = e.block;
                     out.push(e.block);
@@ -741,7 +805,7 @@ impl PrefixCache {
         freed
     }
 
-    /// Drop every entry indexed under `namespace` - an adapter unload. The
+    /// Drop every entry indexed under the adapter `namespace`, in every domain - an adapter unload. The
     /// cache releases its reference on each block; a block no sequence still
     /// reads returns to the pool, one a live sequence reads stays allocated
     /// until that sequence releases it (it is merely no longer reachable by
@@ -749,7 +813,7 @@ impl PrefixCache {
     /// and other namespaces are untouched.
     pub fn evict_namespace(&mut self, namespace: KvNamespace, alloc: &mut BlockAllocator) -> u32 {
         let free_before = alloc.free_blocks();
-        let doomed: Vec<PrefixKey> = self.map.keys().filter(|k| k.0 == namespace).cloned().collect();
+        let doomed: Vec<PrefixKey> = self.map.keys().filter(|k| k.0.adapter == namespace).cloned().collect();
         for key in doomed {
             let entry = self.map.remove(&key).expect("key just listed");
             self.by_block.remove(&entry.block);
@@ -1008,10 +1072,19 @@ mod tests {
         ns: KvNamespace,
         prompt: &[u32],
     ) -> BlockTable {
-        let mut t = BlockTable::with_namespace(ns);
+        prefill_in(cache, a, KvScope::new(KvDomain::SHARED, ns), prompt)
+    }
+
+    /// [`prefill_into`] in an explicit `scope`.
+    fn prefill_in(cache: &mut PrefixCache, a: &mut BlockAllocator, scope: KvScope, prompt: &[u32]) -> BlockTable {
+        let mut t = BlockTable::with_scope(scope);
         t.reserve(prompt.len() as u32, a).unwrap();
-        cache.insert_chain_in(ns, prompt, t.blocks(), 0, a);
+        cache.insert_chain_in(scope, prompt, t.blocks(), 0, a);
         t
+    }
+
+    fn shared(ns: KvNamespace) -> KvScope {
+        KvScope::new(KvDomain::SHARED, ns)
     }
 
     /// Under pressure the cache gives up the TAIL of the coldest conversation,
@@ -1063,9 +1136,9 @@ mod tests {
         t.release(&mut a);
         let mut t = prefill_into(&mut cache, &mut a, BASE_KV_NAMESPACE, &second);
         t.release(&mut a);
-        assert_eq!(cache.peek_in(BASE_KV_NAMESPACE, &first, 4, 4), first_blocks);
+        assert_eq!(cache.peek_in(KvScope::BASE, &first, 4, 4), first_blocks);
         assert_eq!(cache.evict(1, &mut a), 1);
-        assert!(cache.peek_in(BASE_KV_NAMESPACE, &first, 4, 4).is_empty(), "the peeked chain stayed the coldest and was the one evicted");
+        assert!(cache.peek_in(KvScope::BASE, &first, 4, 4).is_empty(), "the peeked chain stayed the coldest and was the one evicted");
     }
 
     /// The same prompt prefilled under the base, adapter A and adapter B is
@@ -1085,7 +1158,7 @@ mod tests {
         assert_eq!(cache.len(), 6, "each namespace indexes its own two blocks");
 
         for (ns, t) in [(BASE_KV_NAMESPACE, &tb), (adapter_a, &ta), (adapter_b, &tc)] {
-            assert_eq!(cache.lookup_in(ns, &prompt, 4, 8), t.blocks().to_vec(), "ns {ns} hits itself");
+            assert_eq!(cache.lookup_in(shared(ns), &prompt, 4, 8), t.blocks().to_vec(), "ns {ns} hits itself");
         }
         let all = [tb.blocks(), ta.blocks(), tc.blocks()];
         for (i, x) in all.iter().enumerate() {
@@ -1095,7 +1168,49 @@ mod tests {
         }
 
         // A namespace that cached nothing sees nothing, whatever the others hold.
-        assert!(cache.lookup_in(ids.fresh(), &prompt, 4, 8).is_empty());
+        assert!(cache.lookup_in(shared(ids.fresh()), &prompt, 4, 8).is_empty());
+    }
+
+    /// The same prompt from two domains is two caches: neither adopts the other's blocks (so no block is shared and
+    /// neither reuse counter moves for the other), each hits its own, and an unload of the adapter purges both.
+    #[test]
+    fn prefix_cache_isolates_domains() {
+        let mut a = BlockAllocator::new(32, 4);
+        let mut cache = PrefixCache::new();
+        let mut domains = DomainIds::default();
+        let (alice, bob) = (domains.of("alice"), domains.of("bob"));
+        let prompt: Vec<u32> = (1..=8).collect();
+
+        let ta = prefill_in(&mut cache, &mut a, KvScope::new(alice, BASE_KV_NAMESPACE), &prompt);
+        assert!(cache.lookup_in(KvScope::new(bob, BASE_KV_NAMESPACE), &prompt, 4, 8).is_empty(), "bob never hits alice's prompt");
+        assert!(cache.peek_in(KvScope::new(bob, BASE_KV_NAMESPACE), &prompt, 4, 8).is_empty());
+        assert!(cache.lookup(&prompt, 4, 8).is_empty(), "nor does the shared domain");
+        assert_eq!(cache.lookup_in(KvScope::new(alice, BASE_KV_NAMESPACE), &prompt, 4, 8), ta.blocks().to_vec(), "alice hits herself");
+
+        let tb = prefill_in(&mut cache, &mut a, KvScope::new(bob, BASE_KV_NAMESPACE), &prompt);
+        assert!(ta.blocks().iter().all(|b| !tb.blocks().contains(b)), "no physical block is shared across domains");
+        assert_eq!(cache.len(), 4, "each domain indexes its own two blocks");
+
+        let adapter = NamespaceIds::default().fresh();
+        let mut live = prefill_in(&mut cache, &mut a, KvScope::new(alice, adapter), &prompt);
+        let mut other = prefill_in(&mut cache, &mut a, KvScope::new(bob, adapter), &prompt);
+        live.release(&mut a);
+        other.release(&mut a);
+        assert_eq!(cache.evict_namespace(adapter, &mut a), 4, "an adapter unload purges its blocks in every domain");
+        assert_eq!(cache.len(), 4);
+    }
+
+    /// An unnamed caller (empty scope) is the shared domain, the one every default and command-line request uses;
+    /// every named scope has a domain of its own that is stable across asks.
+    #[test]
+    fn domains_follow_the_callers_scope() {
+        let mut domains = DomainIds::default();
+        assert_eq!(domains.of(""), KvDomain::SHARED);
+        let alice = domains.of("alice");
+        assert_ne!(alice, KvDomain::SHARED);
+        assert_ne!(alice, domains.of("bob"));
+        assert_eq!(alice, domains.of("alice"));
+        assert_eq!(KvScope::BASE, KvScope::new(KvDomain::SHARED, BASE_KV_NAMESPACE));
     }
 
     /// Everything in namespace 0 behaves as before namespaces existed: the
@@ -1109,10 +1224,10 @@ mod tests {
         t.reserve(8, &mut a).unwrap();
         assert_eq!(t.kv_namespace(), BASE_KV_NAMESPACE);
         cache.insert_chain(&prompt, t.blocks(), 0, &mut a);
-        assert_eq!(cache.lookup_in(BASE_KV_NAMESPACE, &prompt, 4, 8), t.blocks().to_vec());
+        assert_eq!(cache.lookup_in(KvScope::BASE, &prompt, 4, 8), t.blocks().to_vec());
         let mut u = BlockTable::new();
         u.reserve(8, &mut a).unwrap();
-        cache.insert_chain_in(BASE_KV_NAMESPACE, &(9..=16).collect::<Vec<u32>>(), u.blocks(), 0, &mut a);
+        cache.insert_chain_in(KvScope::BASE, &(9..=16).collect::<Vec<u32>>(), u.blocks(), 0, &mut a);
         assert_eq!(cache.lookup(&(9..=16).collect::<Vec<u32>>(), 4, 8), u.blocks().to_vec());
     }
 
@@ -1137,8 +1252,8 @@ mod tests {
         assert_eq!(cache.evict_namespace(adapter, &mut a), 2);
         assert_eq!(a.free_blocks(), free_before + 2);
         assert_eq!(cache.len(), 2, "only the base entries remain");
-        assert!(cache.lookup_in(adapter, &prompt, 4, 8).is_empty());
-        assert_eq!(cache.lookup_in(BASE_KV_NAMESPACE, &prompt, 4, 8), base.blocks().to_vec());
+        assert!(cache.lookup_in(shared(adapter), &prompt, 4, 8).is_empty());
+        assert_eq!(cache.lookup_in(KvScope::BASE, &prompt, 4, 8), base.blocks().to_vec());
 
         // The live sequence keeps its blocks; releasing it returns them.
         live.release(&mut a);
@@ -1165,7 +1280,7 @@ mod tests {
         assert!(new > old);
         // Even without the eviction the new id would not see the old chain.
         let mut t = prefill_into(&mut cache, &mut a, old, &prompt);
-        assert!(cache.lookup_in(new, &prompt, 4, 8).is_empty());
+        assert!(cache.lookup_in(shared(new), &prompt, 4, 8).is_empty());
         t.release(&mut a);
     }
 
@@ -1183,7 +1298,15 @@ mod tests {
         t.release(&mut a);
         assert_eq!(t.kv_namespace(), 7);
         let blocks = child.blocks().to_vec();
-        assert_eq!(BlockTable::restore(7, blocks, 6).kv_namespace(), 7);
+        assert_eq!(BlockTable::restore(shared(7), blocks, 6).kv_namespace(), 7);
+        let scope = KvScope::new(DomainIds::default().of("alice"), 7);
+        let mut t = BlockTable::with_scope(scope);
+        t.reserve(6, &mut a).unwrap();
+        assert_eq!(t.fork(&mut a).kv_scope(), scope, "a fork stays in its parent's domain");
+        let blocks = t.blocks().to_vec();
+        t.release(&mut a);
+        assert_eq!(t.kv_scope(), scope);
+        assert_eq!(BlockTable::restore(scope, blocks, 6).kv_scope(), scope, "a swap-in comes back in its domain");
     }
 
     #[test]

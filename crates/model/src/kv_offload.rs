@@ -62,7 +62,7 @@
 
 use std::collections::HashMap;
 
-use crate::paged::{BlockAllocator, BlockTable, KvNamespace};
+use crate::paged::{BlockAllocator, BlockTable, KvScope};
 
 /// Why a demote/promote could not be done. Every variant leaves the caller's
 /// state exactly as it was - a refused swap is never a half-swapped sequence.
@@ -123,9 +123,9 @@ struct HostRecord {
     /// Tokens the sequence had cached - restored onto the new block table so
     /// a partially-filled tail block resumes exactly where it left off.
     len: u32,
-    /// The namespace the sequence's K/V were computed in; the restored table
-    /// must carry it or the bytes would be read under the wrong adapter.
-    kv_namespace: KvNamespace,
+    /// The scope (domain and adapter) the sequence's K/V were computed in; the restored table must carry it or the
+    /// bytes would be read under the wrong adapter, or shared into another domain's cache.
+    kv_scope: KvScope,
     /// The device words of every block, in block order, `block_words` each.
     /// Raw `u32`, never `f32`: the pool's dtype is the engine's business
     /// (fp32, packed int8 plus its dequant scales, bf16 …) and a swap must
@@ -258,7 +258,7 @@ pub trait KvOffload {
     fn demote_kv(&mut self, key: u64, table: &mut BlockTable) -> Result<u32, KvOffloadError> {
         let blocks = table.blocks().to_vec();
         let len = table.len();
-        let kv_namespace = table.kv_namespace();
+        let kv_scope = table.kv_scope();
         if blocks.is_empty() {
             return Ok(0);
         }
@@ -280,7 +280,7 @@ pub trait KvOffload {
 
         let bytes = (words.len() * 4) as u64;
         let pool = self.host_kv_mut();
-        pool.records.insert(key, HostRecord { len, kv_namespace, words });
+        pool.records.insert(key, HostRecord { len, kv_scope, words });
         pool.bytes += bytes;
         pool.stats.peak_bytes = pool.stats.peak_bytes.max(pool.bytes);
         pool.stats.demotions += 1;
@@ -325,7 +325,7 @@ pub trait KvOffload {
         pool.bytes -= (rec.words.len() * 4) as u64;
         pool.stats.promotions += 1;
         pool.stats.blocks_in += n as u64;
-        Ok(BlockTable::restore(rec.kv_namespace, blocks, rec.len))
+        Ok(BlockTable::restore(rec.kv_scope, blocks, rec.len))
     }
 
     /// Drop a demoted sequence's KV without restoring it (cancellation).

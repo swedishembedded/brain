@@ -21,7 +21,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::paged::{BlockAllocator, BlockTable, KvNamespace, BASE_KV_NAMESPACE};
+use crate::paged::{BlockAllocator, BlockTable, DomainIds, KvDomain, KvNamespace, KvScope, BASE_KV_NAMESPACE};
 
 mod budget;
 mod draw;
@@ -141,8 +141,8 @@ pub trait PagedDecoder {
         0
     }
 
-    // Prefix reuse comes in two shapes, both keyed by adapter namespace plus exact
-    // token prefix and both counted in `prefix_stats`:
+    // Prefix reuse comes in two shapes, both keyed by KV scope (security domain and
+    // adapter) plus exact token prefix and both counted in `prefix_stats`:
     //  * shareable KV blocks (every attention layer): `crate::paged::PrefixCache`,
     //    which the decoder consults inside `prefill` and which `reclaim_prefix`
     //    shrinks;
@@ -153,15 +153,15 @@ pub trait PagedDecoder {
     // A hybrid decoder uses both kinds' bookkeeping from the shared crate and
     // implements only the device operations (copy rows, capture and restore state).
 
-    /// Device blocks a fresh prefill of `prompt` under `adapter` would adopt
+    /// Device blocks a fresh prefill of `prompt` in `scope` would adopt
     /// from the prefix cache instead of allocating, as the cache stands now
     /// (a peek: it neither refreshes recency nor counts as a lookup). Admission
     /// charges a request only for the rest, so the next turn of a long
     /// conversation is not refused for want of room its own cached history
     /// already occupies. A block the prefill copies before writing into it is
     /// not adopted. The default, for a decoder without a prefix cache, is 0.
-    fn cached_prefix_blocks(&self, prompt: &[u32], adapter: Option<AdapterId>) -> u32 {
-        let _ = (prompt, adapter);
+    fn cached_prefix_blocks(&self, prompt: &[u32], scope: KvScope) -> u32 {
+        let _ = (prompt, scope);
         0
     }
 
@@ -170,29 +170,29 @@ pub trait PagedDecoder {
     fn reclaim_prefix(&mut self, want: u32) -> u32;
 
     /// [`Self::reclaim_prefix`] for the admission of a request with `prompt`
-    /// under `adapter`: the cached blocks that very prompt is about to adopt
+    /// in `scope`: the cached blocks that very prompt is about to adopt
     /// are spared. A conversation's next turn finds its own earlier turn at
     /// the cold end of the cache (the other conversations ran since), so
     /// reclaiming in plain recency order would free exactly the blocks the
     /// request is admitted to reuse. The default spares nothing.
-    fn reclaim_prefix_keeping(&mut self, want: u32, prompt: &[u32], adapter: Option<AdapterId>) -> u32 {
-        let _ = (prompt, adapter);
+    fn reclaim_prefix_keeping(&mut self, want: u32, prompt: &[u32], scope: KvScope) -> u32 {
+        let _ = (prompt, scope);
         self.reclaim_prefix(want)
     }
 
     /// [`Self::cached_prefix_blocks`] for a prompt carrying embedding rows. The placeholder tokens are not the
     /// content a cache is keyed on, so the default (a decoder whose prefix cache ignores rows) adopts none and the
     /// prompt is charged in full; a decoder that keys reuse by [`PromptEmbeds::content_key`] answers like for text.
-    fn cached_prefix_blocks_embedded(&self, prompt: &[u32], adapter: Option<AdapterId>, embeds: &PromptEmbeds) -> u32 {
-        let _ = (prompt, adapter, embeds);
+    fn cached_prefix_blocks_embedded(&self, prompt: &[u32], scope: KvScope, embeds: &PromptEmbeds) -> u32 {
+        let _ = (prompt, scope, embeds);
         0
     }
 
     /// [`Self::reclaim_prefix_keeping`] for a prompt carrying embedding rows; the default spares what the same
     /// tokens without rows would.
-    fn reclaim_prefix_keeping_embedded(&mut self, want: u32, prompt: &[u32], adapter: Option<AdapterId>, embeds: &PromptEmbeds) -> u32 {
+    fn reclaim_prefix_keeping_embedded(&mut self, want: u32, prompt: &[u32], scope: KvScope, embeds: &PromptEmbeds) -> u32 {
         let _ = embeds;
-        self.reclaim_prefix_keeping(want, prompt, adapter)
+        self.reclaim_prefix_keeping(want, prompt, scope)
     }
 
     /// Release a finished/cancelled sequence's blocks back to the pool.
@@ -1283,6 +1283,31 @@ pub fn apply_no_repeat_ngram(logits: &mut [f32], history: &[u32], ngram_size: us
     }
 }
 
+/// A request with everything the scheduler needs beyond its tokens: [`Scheduler::submit_with`] takes one, and every
+/// other `submit_*` form builds one with the parts it names and the defaults of [`Submission::new`] for the rest.
+pub struct Submission {
+    pub req: Request,
+    /// The security domain the request's K/V may be shared in: its prefix-cache hits, in-flight prefix sharing and
+    /// reuse counts are confined to it ([`KvDomain`]). The shared domain by default.
+    pub domain: KvDomain,
+    /// The adapter the request runs under; `None` is the base model.
+    pub adapter: Option<AdapterId>,
+    /// Embedding rows some positions of the prompt are made of.
+    pub embeds: Option<std::sync::Arc<PromptEmbeds>>,
+    pub sample: SampleParams,
+    /// This sequence's own RNG seed.
+    pub seed: u64,
+    /// What the request's tokens are held to ([`SampleParams::constrained`]).
+    pub constraint: Option<Box<dyn TokenConstraint>>,
+}
+
+impl Submission {
+    /// `req` on the base model in the shared domain, decoded greedily.
+    pub fn new(req: Request) -> Submission {
+        Submission { req, domain: KvDomain::SHARED, adapter: None, embeds: None, sample: SampleParams::greedy(), seed: 0, constraint: None }
+    }
+}
+
 /// A submitted generation request.
 pub struct Request {
     pub prompt: Vec<u32>,
@@ -1682,6 +1707,8 @@ struct Waiting {
     req: Request,
     /// The adapter the request runs under; `None` is the base model.
     adapter: Option<AdapterId>,
+    /// The security domain the request's K/V may be shared in ([`Submission::domain`]).
+    domain: KvDomain,
     sample: SampleParams,
     seed: u64,
     /// `Some` when this is a running sequence that was preempted by
@@ -1696,6 +1723,13 @@ struct Waiting {
     /// admission, which looks at every waiting request each iteration, does not scan the prompt again. `None`
     /// for a prompt that passed, which is every one a preempted sequence requeues.
     bad_token: Option<u32>,
+}
+
+impl Waiting {
+    /// Where this request's K/V may be shared: its domain and adapter.
+    fn scope(&self) -> KvScope {
+        KvScope::new(self.domain, self.adapter.map_or(BASE_KV_NAMESPACE, |a| a.kv_namespace()))
+    }
 }
 
 /// What a sequence preempted by recompute carries through the waiting queue so
@@ -2035,6 +2069,8 @@ pub struct Scheduler<D: PagedDecoder> {
     prefilling: VecDeque<Prefilling>,
     running: Vec<Running>,
     next_id: u64,
+    /// The security domain of every caller scope this scheduler has seen ([`Self::domain_of`]).
+    domains: DomainIds,
     max_running: usize,
     /// Admission policy — what to do with work arriving beyond capacity.
     admission: Box<dyn AdmissionPolicy>,
@@ -2113,6 +2149,7 @@ impl<D: PagedDecoder> Scheduler<D> {
             prefilling: VecDeque::new(),
             running: Vec::new(),
             next_id: 0,
+            domains: DomainIds::default(),
             max_running,
             admission: Box::new(UnboundedQueue),
             mean_service_ms: None,
@@ -2197,18 +2234,14 @@ impl<D: PagedDecoder> Scheduler<D> {
     }
 
     fn enqueue(&mut self, req: Request, adapter: Option<AdapterId>, sample: SampleParams, seed: u64) -> u64 {
-        self.enqueue_embedded(req, None, adapter, sample, seed, None)
+        self.enqueue_submission(Submission { adapter, sample, seed, ..Submission::new(req) })
     }
 
     /// [`Self::submit_embedded_for`] with the request's tokens held to `constraint` ([`SampleParams::constrained`]):
     /// each drawn on the host from its whole row among the tokens the constraint allows. A decoder that cannot read
     /// its rows back refuses it in the next report ([`RejectReason::InexactSampling`]).
     pub fn submit_constrained(&mut self, req: Request, embeds: Option<PromptEmbeds>, adapter: Option<AdapterId>, sample: SampleParams, seed: u64, constraint: Box<dyn TokenConstraint>) -> u64 {
-        if let Some(refused) = embeds.as_ref().and_then(|e| self.refuse_embeds(&req, e)) {
-            return refused;
-        }
-        let sample = SampleParams { constrained: true, ..sample };
-        self.enqueue_embedded(req, embeds.map(std::sync::Arc::new), adapter, sample, seed, Some(constraint))
+        self.submit_with(Submission { embeds: embeds.map(std::sync::Arc::new), adapter, sample, seed, constraint: Some(constraint), ..Submission::new(req) })
     }
 
     /// [`Self::submit_sampled`] for a prompt some of whose positions are
@@ -2225,10 +2258,26 @@ impl<D: PagedDecoder> Scheduler<D> {
     /// adapter's deltas apply to the decoder's linear layers whatever the input rows are, and the prompt's cached
     /// K/V lives in the adapter's namespace, never the base's.
     pub fn submit_embedded_for(&mut self, req: Request, embeds: PromptEmbeds, adapter: Option<AdapterId>, sample: SampleParams, seed: u64) -> u64 {
-        if let Some(refused) = self.refuse_embeds(&req, &embeds) {
+        self.submit_with(Submission { embeds: Some(std::sync::Arc::new(embeds)), adapter, sample, seed, ..Submission::new(req) })
+    }
+
+    /// The [`KvDomain`] of the caller scope `scope` (`capability::Invocation::scope`: who the serving surface
+    /// authenticated, the notion fair-share already tells callers apart by): what [`Submission::domain`] is set from.
+    /// An empty scope is the shared domain; every other scope is a domain of its own, and the same one each time.
+    pub fn domain_of(&mut self, scope: &str) -> KvDomain {
+        self.domains.of(scope)
+    }
+
+    /// Enqueue `submission`, the one entry every `submit_*` form reduces to: the only one that names a security
+    /// [`KvDomain`].
+    pub fn submit_with(&mut self, mut submission: Submission) -> u64 {
+        if let Some(refused) = submission.embeds.as_ref().and_then(|e| self.refuse_embeds(&submission.req, e)) {
             return refused;
         }
-        self.enqueue_embedded(req, Some(std::sync::Arc::new(embeds)), adapter, sample, seed, None)
+        if submission.constraint.is_some() {
+            submission.sample = SampleParams { constrained: true, ..submission.sample };
+        }
+        self.enqueue_submission(submission)
     }
 
     /// The id of `req` refused for embedding rows that do not fit it or the decoder, reported in the next report.
@@ -2240,7 +2289,8 @@ impl<D: PagedDecoder> Scheduler<D> {
         Some(id)
     }
 
-    fn enqueue_embedded(&mut self, req: Request, embeds: Option<std::sync::Arc<PromptEmbeds>>, adapter: Option<AdapterId>, sample: SampleParams, seed: u64, constraint: Option<Box<dyn TokenConstraint>>) -> u64 {
+    fn enqueue_submission(&mut self, submission: Submission) -> u64 {
+        let Submission { req, domain, adapter, embeds, sample, seed, constraint } = submission;
         let id = self.next_id;
         self.next_id += 1;
         let state = QueueState {
@@ -2258,7 +2308,7 @@ impl<D: PagedDecoder> Scheduler<D> {
             return id;
         }
         let bad_token = self.invalid_token(&req.prompt);
-        self.waiting.push_back(Waiting { id, constraint, req, adapter, sample, seed, resume: None, embeds, bad_token });
+        self.waiting.push_back(Waiting { id, constraint, req, adapter, domain, sample, seed, resume: None, embeds, bad_token });
         self.clocks.insert(id, SeqClock { submitted: (self.clock)(), started: None, first_token: None, compute_s: 0.0 });
         id
     }
@@ -2810,10 +2860,10 @@ impl<D: PagedDecoder> Scheduler<D> {
     /// Blocks a fresh prefill of `prompt` will adopt from the prefix cache
     /// ([`PagedDecoder::cached_prefix_blocks`], or its embedded form for a prompt carrying embedding rows: the
     /// placeholder ids are not the content a cache is keyed on, so only a decoder that keys by the rows answers).
-    fn adopted_blocks(&self, prompt: &[u32], adapter: Option<AdapterId>, embeds: Option<&PromptEmbeds>) -> u32 {
+    fn adopted_blocks(&self, prompt: &[u32], scope: KvScope, embeds: Option<&PromptEmbeds>) -> u32 {
         match embeds {
-            Some(e) => self.dec.cached_prefix_blocks_embedded(prompt, adapter, e),
-            None => self.dec.cached_prefix_blocks(prompt, adapter),
+            Some(e) => self.dec.cached_prefix_blocks_embedded(prompt, scope, e),
+            None => self.dec.cached_prefix_blocks(prompt, scope),
         }
     }
 
@@ -2835,7 +2885,7 @@ impl<D: PagedDecoder> Scheduler<D> {
         let stale: Vec<usize> = (0..self.prefilling.len()).filter(|&i| self.prefilling[i].adopted > 0 && self.prefilling[i].table.blocks().is_empty()).collect();
         for i in stale {
             let p = &self.prefilling[i];
-            let adopted = self.adopted_blocks(&p.prompt, p.adapter, p.embeds.as_deref());
+            let adopted = self.adopted_blocks(&p.prompt, p.table.kv_scope(), p.embeds.as_deref());
             self.prefilling[i].adopted = adopted;
         }
         true
@@ -2942,7 +2992,7 @@ impl<D: PagedDecoder> Scheduler<D> {
             self.unpin(p.adapter);
         }
         let req = Request { prompt: p.prompt, max_new: p.max_new, stop: p.stop };
-        self.waiting.push_front(Waiting { id: p.id, constraint: p.constraint, req, adapter: p.adapter, sample: p.sample, seed: p.seed, resume: p.resume, embeds: p.embeds, bad_token: None });
+        self.waiting.push_front(Waiting { id: p.id, constraint: p.constraint, req, adapter: p.adapter, domain: p.table.kv_scope().domain, sample: p.sample, seed: p.seed, resume: p.resume, embeds: p.embeds, bad_token: None });
     }
 
     /// Preempt a decoding sequence by recompute (see [`Self::ensure_decode_room`]):
@@ -2953,11 +3003,12 @@ impl<D: PagedDecoder> Scheduler<D> {
     fn requeue_for_recompute(&mut self, mut r: Running) {
         self.dec.release_table(&mut r.table);
         let routing = r.table.take_routing_log();
+        let domain = r.table.kv_scope().domain;
         let Running { id, constraint, adapter, generated, logprobs, whole, tops, supports, max_new, stop, next_input, mut context, spec, sample, seed, rng, think, embeds, cached_tokens, .. } = r;
         let uncached = context.pop();
         debug_assert_eq!(uncached, Some(next_input), "the newest token is the one with no cache entry yet");
         let req = Request { prompt: context, max_new, stop };
-        self.waiting.push_front(Waiting { id, constraint, req, adapter, sample, seed, resume: Some(Resume { generated, logprobs, whole, tops, supports, next_input, spec, rng, think, cached_tokens, routing }), embeds, bad_token: None });
+        self.waiting.push_front(Waiting { id, constraint, req, adapter, domain, sample, seed, resume: Some(Resume { generated, logprobs, whole, tops, supports, next_input, spec, rng, think, cached_tokens, routing }), embeds, bad_token: None });
     }
 
     /// Index of the first waiting request that can be admitted this
@@ -3034,7 +3085,7 @@ impl<D: PagedDecoder> Scheduler<D> {
             .prefilling
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.adapter == w.adapter && p.embeds.is_none() && p.shared_hint != Some(None))
+            .filter(|(_, p)| p.table.kv_scope() == w.scope() && p.embeds.is_none() && p.shared_hint != Some(None))
             .map(|(i, p)| (i, shared(p)))
             .filter(|&(i, at)| at >= 2 * slice && self.prefilling[i].done < at)
             .max_by_key(|&(_, at)| at);
@@ -3064,7 +3115,7 @@ impl<D: PagedDecoder> Scheduler<D> {
         let at = self
             .waiting
             .iter()
-            .filter(|w| w.adapter == p.adapter && w.embeds.is_none())
+            .filter(|w| w.scope() == p.table.kv_scope() && w.embeds.is_none())
             .map(|w| w.req.prompt.iter().zip(&p.prompt).take_while(|(a, b)| a == b).count())
             .max()
             .filter(|&at| at >= 2 * slice);
@@ -3232,7 +3283,7 @@ impl<D: PagedDecoder> Scheduler<D> {
         // its own history occupies, forever when nothing else is running.
         let cached = {
             let w = &self.waiting[pos];
-            self.adopted_blocks(&w.req.prompt, w.adapter, w.embeds.as_deref())
+            self.adopted_blocks(&w.req.prompt, w.scope(), w.embeds.as_deref())
         };
         let want = self.dec.blocks_for(need as u32 + 1).saturating_sub(cached) + self.dec.sequence_state_blocks() + self.committed_blocks();
         let free = self.dec.free_blocks();
@@ -3247,14 +3298,14 @@ impl<D: PagedDecoder> Scheduler<D> {
             // outrank the cache, but not the cache this very request reuses.
             let waiting = &self.waiting[pos];
             match waiting.embeds.as_deref() {
-                Some(e) => self.dec.reclaim_prefix_keeping_embedded(want - free, &waiting.req.prompt, waiting.adapter, e),
-                None => self.dec.reclaim_prefix_keeping(want - free, &waiting.req.prompt, waiting.adapter),
+                Some(e) => self.dec.reclaim_prefix_keeping_embedded(want - free, &waiting.req.prompt, waiting.scope(), e),
+                None => self.dec.reclaim_prefix_keeping(want - free, &waiting.req.prompt, waiting.scope()),
             };
         }
         if self.dec.free_blocks() < want {
             return false;
         }
-        let Waiting { id, constraint, req, adapter, sample, seed, mut resume, embeds, .. } = self.waiting.remove(pos).expect("admissible position");
+        let Waiting { id, constraint, req, adapter, domain, sample, seed, mut resume, embeds, .. } = self.waiting.remove(pos).expect("admissible position");
         // Service starts here; a preempted request that comes back keeps its first start.
         let now = (self.clock)();
         self.started.entry(id).or_insert(now);
@@ -3267,9 +3318,9 @@ impl<D: PagedDecoder> Scheduler<D> {
                 if resume.is_none() {
                     self.dec.pin_adapter(adapter);
                 }
-                BlockTable::with_namespace(adapter.kv_namespace())
+                BlockTable::with_scope(KvScope::new(domain, adapter.kv_namespace()))
             }
-            None => BlockTable::new(),
+            None => BlockTable::with_scope(KvScope::new(domain, BASE_KV_NAMESPACE)),
         };
         let mut table = table;
         if let Some(calls) = &self.routing_calls {

@@ -334,8 +334,8 @@ release's weights, beside the base under the base's id. A vision-language
 release serves image prompts under the adapter exactly as under the base - the
 vision tower's rows enter the decoder and the adapter's deltas apply to its
 linear layers, as in `brain qwen35 finetune` training on such prompts. The
-prefix cache keeps a namespace per adapter: the base and each adapter never
-adopt one another's cached prompts, even for identical images and text, so the
+prefix cache keeps a namespace per adapter (and per caller, see **Callers**):
+the base and each adapter never adopt one another's cached prompts, even for identical images and text, so the
 first request to an adapter after the base served the same prompt reports no
 cached tokens, and later turns of that adapter's conversation do.
 
@@ -580,6 +580,22 @@ streams open therefore cannot make another caller's one request wait behind all
 of them: it waits for the next slot to free, whichever caller held it. A caller
 alone on the server gets every slot, and within one caller requests start in
 arrival order.
+
+Callers also never share cached prompts. The prefix cache, and every other
+reuse of computed K/V between requests, is kept per caller: a request is
+served from a cached block only when the same caller's earlier prompt filled
+it. Otherwise one caller could learn that another sent a prompt with the same
+beginning from its own time to the first token, or from the cached-token count
+of its reply. The same prompt sent by two callers is computed twice and held
+twice, in each caller's share of the cache; an agent that resends its own
+growing conversation is served from the cache exactly as before. A server with
+one key (no `--caller`), the command line and D-Bus have one caller, so they
+share as before. `--caller` is therefore also the switch that isolates
+cached prompts: callers that should share them (one team's agents) share a
+caller name and key. Under memory pressure the cache evicts its least recently
+used prompts whoever sent them, so a caller that floods the server with long
+prompts can push another caller's cached prompts out (the other caller then
+recomputes them: slower, never wrong or visible to the flooder).
 
 Training actions (every `lora_train`, splat `fit`, `brain/train`) are
 refused (403) on a server started without `--training`, over HTTP and

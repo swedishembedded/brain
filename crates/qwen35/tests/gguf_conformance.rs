@@ -286,7 +286,7 @@ fn reclaim_spares_the_prefix_the_waiting_prompt_resumes_from() {
     let free = e.free_blocks();
     let mut a_next = a.clone();
     a_next.extend(prompt_of(2, 8));
-    assert_eq!(e.reclaim_prefix_keeping(8, &a_next, None), 8, "the other conversation's eight blocks");
+    assert_eq!(e.reclaim_prefix_keeping(8, &a_next, model::paged::KvScope::BASE), 8, "the other conversation's eight blocks");
     assert_eq!(e.free_blocks(), free + 8);
     let mut table = BlockTable::new();
     e.prefill(&mut table, &a_next);

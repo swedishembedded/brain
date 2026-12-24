@@ -31,11 +31,13 @@ pub struct Toy {
     sampling: bool,
     /// Scoring passes run so far ([`PagedDecoder::score_continuation`]): each is a prefill of a whole prompt and reply.
     pub scores_run: usize,
+    /// The security domain of every prefilled table, in prefill order.
+    pub prefilled_domains: Vec<model::paged::KvDomain>,
 }
 
 impl Toy {
     pub fn new(alloc: BlockAllocator, cached: u32) -> Toy {
-        Toy { alloc, cached, scoring: false, top_scoring: false, busy_polls: std::cell::Cell::new(0), sampling: false, scores_run: 0 }
+        Toy { alloc, cached, scoring: false, top_scoring: false, busy_polls: std::cell::Cell::new(0), sampling: false, scores_run: 0, prefilled_domains: Vec::new() }
     }
 
     /// The same decoder, able to sample: after token `p` its row ranks every token, `p + 1` first, then `p + 2`, ...,
@@ -117,6 +119,7 @@ impl PagedDecoder for Toy {
         t.release(&mut self.alloc);
     }
     fn prefill(&mut self, table: &mut BlockTable, prompt: &[u32]) -> Vec<f32> {
+        self.prefilled_domains.push(table.kv_scope().domain);
         table.reserve(prompt.len() as u32, &mut self.alloc).unwrap();
         table.mark_cached(self.cached.min(prompt.len() as u32));
         vec![*prompt.last().unwrap() as f32]

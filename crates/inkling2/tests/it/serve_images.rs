@@ -87,8 +87,8 @@ fn rows_at_placeholder_positions_are_served_as_the_uncached_forward_reads_them()
     }
     // The same tokens with other rows are another prompt: the cached entry of the first is not reused for it.
     let other = PromptEmbeds::new(width, positions, Lcg::new(18).vec_scaled(embeds.rows().len(), 1.0)).unwrap();
-    assert_eq!(e.cached_prefix_blocks_embedded(&seq[..prompt_len], None, &other), 0, "rows are part of the prefix key");
-    assert!(e.cached_prefix_blocks_embedded(&seq[..prompt_len], None, &embeds) > 0, "the same rows reuse the cached prompt");
+    assert_eq!(e.cached_prefix_blocks_embedded(&seq[..prompt_len], model::paged::KvScope::BASE, &other), 0, "rows are part of the prefix key");
+    assert!(e.cached_prefix_blocks_embedded(&seq[..prompt_len], model::paged::KvScope::BASE, &embeds) > 0, "the same rows reuse the cached prompt");
     let mut table = BlockTable::new();
     let got = served(&mut e, &mut table, &seq[..prompt_len], &other, prompt_len, &[]);
     let want = e.model().forward_embedded(&seq[..prompt_len], &other).unwrap();

@@ -26,7 +26,7 @@ use model::ops::{Ops, TierPolicy, Weight};
 use model::kv_offload::{HostKvPool, KvOffload, KvOffloadError, OffloadStats};
 use model::hostmath::argmax_row;
 use model::kv_tier::{FlashDecode, FlashDecodeShape, KvTier};
-use model::paged::{BlockAllocator, BlockTable, KvNamespace, PrefixCache, BASE_KV_NAMESPACE};
+use model::paged::{BlockAllocator, BlockTable, KvScope, PrefixCache};
 use model::serve::{Drawn, RowDraw};
 use paramstore::ParamStore;
 
@@ -4155,13 +4155,13 @@ impl Engine {
         // compute - the caller needs the LAST token's hidden state, which only
         // a real forward produces.
         let max_reuse = lead.len().min(inputs.len() - 1);
-        // Cached K/V is valid only under the adapter that computed it, so the
-        // lookup and the insert below stay inside the sequence's own KV
-        // namespace: a base request never adopts an adapter's blocks.
-        let ns = table.kv_namespace();
+        // Cached K/V is valid only under the adapter that computed it, and may be seen only inside the security domain
+        // that computed it, so the lookup and the insert below stay inside the sequence's own KV scope: a base request
+        // never adopts an adapter's blocks, and no request adopts another domain's.
+        let scope = table.kv_scope();
         // Refuse an adapter that is not resident before touching the cache.
-        self.row_slots(std::iter::once(ns));
-        let mut hits = self.prefix.lookup_in(ns, &lead, bs, max_reuse);
+        self.row_slots(std::iter::once(scope.adapter));
+        let mut hits = self.prefix.lookup_in(scope, &lead, bs, max_reuse);
         if self.exact.is_some() {
             // Only whole chunks at the cold prompt's chunk boundaries: those blocks hold what a cold prefill computes,
             // and the rest of the prompt then runs as the cold prompt's remaining chunks.
@@ -4206,7 +4206,7 @@ impl Engine {
         // Under the exact-decode regime only the blocks of whole chunks are offered: a partial chunk's rows were computed
         // at another row count than a longer prompt computes them.
         let published = if self.exact.is_some() { &lead[..exact::ExactDecode::publishable_tokens(lead.len(), chunk)] } else { &lead[..] };
-        self.prefix.insert_chain_in(ns, published, table.blocks(), matched, &mut self.alloc);
+        self.prefix.insert_chain_in(scope, published, table.blocks(), matched, &mut self.alloc);
         last
     }
 
@@ -4290,10 +4290,10 @@ impl Engine {
         self.prefix.evict(want, &mut self.alloc)
     }
 
-    /// [`Engine::reclaim_prefix`] sparing the blocks `prompt` would adopt under
-    /// `ns` (see [`model::serve::PagedDecoder::reclaim_prefix_keeping`]).
-    pub(crate) fn reclaim_prefix_keeping(&mut self, want: u32, ns: KvNamespace, prompt: &[u32]) -> u32 {
-        let keep = self.prefix.peek_in(ns, prompt, self.block_size, prompt.len().saturating_sub(1));
+    /// [`Engine::reclaim_prefix`] sparing the blocks `prompt` would adopt in
+    /// `scope` (see [`model::serve::PagedDecoder::reclaim_prefix_keeping`]).
+    pub(crate) fn reclaim_prefix_keeping(&mut self, want: u32, scope: KvScope, prompt: &[u32]) -> u32 {
+        let keep = self.prefix.peek_in(scope, prompt, self.block_size, prompt.len().saturating_sub(1));
         self.prefix.evict_keeping(want, &keep, &mut self.alloc)
     }
 
@@ -4836,25 +4836,23 @@ impl model::serve::PagedDecoder for Engine {
     fn reclaim_prefix(&mut self, want: u32) -> u32 {
         Engine::reclaim_prefix(self, want)
     }
-    fn reclaim_prefix_keeping(&mut self, want: u32, prompt: &[u32], adapter: Option<model::serve::AdapterId>) -> u32 {
-        let ns = adapter.map_or(BASE_KV_NAMESPACE, |a| a.kv_namespace());
-        Engine::reclaim_prefix_keeping(self, want, ns, prompt)
+    fn reclaim_prefix_keeping(&mut self, want: u32, prompt: &[u32], scope: KvScope) -> u32 {
+        Engine::reclaim_prefix_keeping(self, want, scope, prompt)
     }
     /// The chain [`Engine::prefill`] adopts: whole cached blocks, always leaving the last token to compute.
-    fn cached_prefix_blocks(&self, prompt: &[u32], adapter: Option<model::serve::AdapterId>) -> u32 {
-        let ns = adapter.map_or(BASE_KV_NAMESPACE, |a| a.kv_namespace());
-        self.prefix.peek_in(ns, prompt, self.block_size, prompt.len().saturating_sub(1)).len() as u32
+    fn cached_prefix_blocks(&self, prompt: &[u32], scope: KvScope) -> u32 {
+        self.prefix.peek_in(scope, prompt, self.block_size, prompt.len().saturating_sub(1)).len() as u32
     }
     fn release_table(&mut self, t: &mut BlockTable) {
         self.release_table(t)
     }
-    /// Index the full blocks of `tokens` before the sequence lets them go, in its own KV namespace. The blocks a
+    /// Index the full blocks of `tokens` before the sequence lets them go, in its own KV scope. The blocks a
     /// decode step wrote hold rows a cold prefill would compute at another row count, so under the exact-decode regime
     /// only the prompt's blocks (indexed by the prefill) are kept.
     fn release_finished(&mut self, t: &mut BlockTable, tokens: &[u32]) {
         if self.exact.is_none() {
             let full = tokens.len().min(t.len() as usize) / self.block_size as usize * self.block_size as usize;
-            self.prefix.insert_chain_in(t.kv_namespace(), &tokens[..full], t.blocks(), 0, &mut self.alloc);
+            self.prefix.insert_chain_in(t.kv_scope(), &tokens[..full], t.blocks(), 0, &mut self.alloc);
         }
         self.release_table(t)
     }
@@ -5608,7 +5606,7 @@ mod tests {
         }
         // Turn 2 needs 10 blocks; 4 are free, so 6 must be reclaimed.
         let need = eng.blocks_for(turn2.len() as u32 + 1);
-        assert_eq!(eng.reclaim_prefix_keeping(need - eng.free_blocks(), BASE_KV_NAMESPACE, &turn2), need - 4);
+        assert_eq!(eng.reclaim_prefix_keeping(need - eng.free_blocks(), KvScope::BASE, &turn2), need - 4);
         let (hit_before, _, _) = eng.prefix_stats();
         let mut t = BlockTable::new();
         let warm = eng.prefill(&mut t, &turn2);

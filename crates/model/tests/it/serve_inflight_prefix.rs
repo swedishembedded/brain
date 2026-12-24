@@ -21,8 +21,8 @@
 
 use std::collections::HashMap;
 
-use model::paged::{BlockAllocator, BlockTable, PrefixCache};
-use model::serve::{AdapterId, PagedDecoder, PrefillProgress, Request, Scheduler};
+use model::paged::{BlockAllocator, BlockTable, KvScope, PrefixCache};
+use model::serve::{PagedDecoder, PrefillProgress, Request, Scheduler, Submission};
 
 const VOCAB: usize = 64;
 const BLOCK: u32 = 4;
@@ -37,8 +37,8 @@ struct Mock {
     /// Whether several sequences prefill per iteration (so requests arriving together are admitted together, as on
     /// a decoder that prefills in the background) or one prompt at a time.
     batched: bool,
-    /// Prefixes (namespace, tokens) to cache as soon as a prefill has written them.
-    wanted: Vec<(u32, Vec<u32>)>,
+    /// Prefixes (scope, tokens) to cache as soon as a prefill has written them.
+    wanted: Vec<(KvScope, Vec<u32>)>,
 }
 
 impl Mock {
@@ -58,7 +58,7 @@ impl Mock {
 
     /// Index the whole blocks of a wanted prefix this table has now written.
     fn file_wanted(&mut self, table: &BlockTable, prompt: &[u32]) {
-        let ns = table.kv_namespace();
+        let ns = table.kv_scope();
         let written = table.len() as usize;
         let done: Vec<usize> = (0..self.wanted.len()).filter(|&i| self.wanted[i].0 == ns && self.wanted[i].1.len() <= written && prompt.starts_with(&self.wanted[i].1)).collect();
         for &i in done.iter().rev() {
@@ -75,10 +75,6 @@ impl Mock {
 fn digest(history: &[u32]) -> u32 {
     let h = history.iter().fold(7u64, |h, &t| h.wrapping_mul(1_000_003) ^ (t as u64 + 1));
     (h >> 5) as u32 % VOCAB as u32
-}
-
-fn namespace(adapter: Option<AdapterId>) -> u32 {
-    adapter.map_or(model::paged::BASE_KV_NAMESPACE, |a| a.kv_namespace())
 }
 
 impl PagedDecoder for Mock {
@@ -100,8 +96,8 @@ impl PagedDecoder for Mock {
     fn blocks_for(&self, tokens: u32) -> u32 {
         tokens.div_ceil(BLOCK)
     }
-    fn cached_prefix_blocks(&self, prompt: &[u32], adapter: Option<AdapterId>) -> u32 {
-        self.prefix.peek_in(namespace(adapter), prompt, BLOCK, prompt.len().saturating_sub(1)).len() as u32
+    fn cached_prefix_blocks(&self, prompt: &[u32], scope: KvScope) -> u32 {
+        self.prefix.peek_in(scope, prompt, BLOCK, prompt.len().saturating_sub(1)).len() as u32
     }
     fn reclaim_prefix(&mut self, want: u32) -> u32 {
         self.prefix.evict(want, &mut self.alloc)
@@ -119,12 +115,12 @@ impl PagedDecoder for Mock {
         if !self.hints || table.len() as usize >= at {
             return false;
         }
-        self.wanted.push((table.kv_namespace(), prompt[..at].to_vec()));
+        self.wanted.push((table.kv_scope(), prompt[..at].to_vec()));
         true
     }
     fn prefill_chunk(&mut self, table: &mut BlockTable, prompt: &[u32], budget: usize) -> PrefillProgress {
         if table.is_empty() {
-            let hits = self.prefix.lookup_in(table.kv_namespace(), prompt, BLOCK, prompt.len() - 1);
+            let hits = self.prefix.lookup_in(table.kv_scope(), prompt, BLOCK, prompt.len() - 1);
             self.prefix.adopt_into(table, &hits, prompt.len(), &mut self.alloc);
         }
         let from = table.len() as usize;
@@ -232,5 +228,34 @@ fn a_decoder_that_declines_the_hint_holds_nobody_back() {
     assert_eq!(hits, 0, "admitted together, nothing is cached yet for any of them");
     for (toks, prompt) in got.iter().zip(questions()) {
         assert_eq!(toks, &alone(prompt));
+    }
+}
+
+/// The same four questions from four security domains share nothing, in flight or after: no request is held back for
+/// another's prefill (the wait would show the others' prompts in its time to first token), and nobody resumes from a
+/// prefix another domain filed.
+#[brain_testutil::test]
+fn requests_of_other_domains_are_neither_held_back_for_nor_resumed_from_each_other() {
+    let mut sched = Scheduler::new(Mock::new(true, true), 4);
+    let ids: Vec<u64> = questions()
+        .into_iter()
+        .enumerate()
+        .map(|(i, prompt)| {
+            let domain = sched.domain_of(&format!("caller-{i}"));
+            sched.submit_with(Submission { domain, ..Submission::new(Request { prompt, max_new: 6, stop: Vec::new() }) })
+        })
+        .collect();
+    sched.step_report();
+    assert_eq!(sched.waiting_len(), 0, "all four were admitted at once: none waited for a prefill of another domain");
+    let mut done = HashMap::new();
+    let mut steps = 0;
+    while sched.pending() {
+        done.extend(sched.step());
+        steps += 1;
+        assert!(steps < 1_000, "the scheduler stopped making progress");
+    }
+    assert_eq!(sched.prefix_stats().0, 0, "no domain resumed from another's document");
+    for (id, prompt) in ids.iter().zip(questions()) {
+        assert_eq!(done[id], alone(prompt));
     }
 }

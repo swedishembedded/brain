@@ -47,7 +47,7 @@
 //! before writing into it), and its snapshot row holds every ring and every convolution state as they stood after the
 //! cached prompt. A prompt that extends a cached one adopts the blocks, copies the snapshot over its own state row and
 //! prefills only the rest; a repeat of the cached prompt computes nothing ([`Resumed::exact`]). Entries are keyed by
-//! KV namespace (adapter) and the exact token prefix, as every entry of that cache is, and for a prompt carrying
+//! KV scope (security domain and adapter) and the exact token prefix, as every entry of that cache is, and for a prompt carrying
 //! embedding rows by their content ([`Prompt`] with a [`ContentKey`]; [`VisitPool::file_prefix_content`]), so two
 //! prompts with the same placeholders and other images never share state.
 
@@ -57,7 +57,7 @@ use crate::flash_ext::{flash_ext_paged_fwd, paged_index, AttnInputs, AttnOptions
 use crate::gqa_mixer::{ring_chunk_attend, ring_copy_pipelines, RingChunk, RingCopyIds};
 use crate::kv_tier::{copy_words_within, KvLayer, KvTier};
 use crate::looped::{Attention, VisitPlan};
-use crate::paged::{BlockAllocator, BlockTable, KvNamespace};
+use crate::paged::{BlockAllocator, BlockTable, KvNamespace, KvScope};
 use crate::serve::ContentKey;
 use crate::snapshot_prefix::{Entry, Prompt, SnapshotPrefixCache};
 
@@ -491,7 +491,7 @@ impl<P: Clone> VisitPool<P> {
         if prompt.tokens.len() < self.min_cached || !self.cache.enabled() {
             return fresh;
         }
-        let Some(hit) = self.cache.lookup(table.kv_namespace(), prompt) else { return fresh };
+        let Some(hit) = self.cache.lookup(table.kv_scope(), prompt) else { return fresh };
         let entry = self.cache.entry(hit);
         if entry.is_beside() && entry.tokens.len() == prompt.tokens.len() {
             // A finished answer's state holds no result for a repeat of exactly its tokens: prefilled.
@@ -550,9 +550,9 @@ impl<P: Clone> VisitPool<P> {
         }
         assert_eq!(table.len() as usize, prompt.len(), "visit state: a prefix entry is the state after exactly its prompt");
         let row = table.state_row().expect("visit state: a sequence files a prefix while it holds its state row");
-        let ns = table.kv_namespace();
+        let scope = table.kv_scope();
         let key = content.clone().unwrap_or_else(|| std::sync::Arc::new(ContentKey::none()));
-        let (snap, evicted) = self.cache.take_row(ns, Prompt::new(prompt, &key));
+        let (snap, evicted) = self.cache.take_row(scope, Prompt::new(prompt, &key));
         if let Some(mut gone) = evicted {
             gone.release(&mut self.alloc);
         }
@@ -578,7 +578,7 @@ impl<P: Clone> VisitPool<P> {
             return;
         }
         let Some(row) = table.state_row() else { return };
-        let (snap, evicted) = self.cache.take_row_beside(table.kv_namespace(), tokens);
+        let (snap, evicted) = self.cache.take_row_beside(table.kv_scope(), tokens);
         if let Some(mut gone) = evicted {
             gone.release(&mut self.alloc);
         }
@@ -590,15 +590,15 @@ impl<P: Clone> VisitPool<P> {
         }
     }
 
-    /// Blocks a fresh prefill of `prompt` in `namespace` adopts from the cache as it stands: the whole blocks of the
+    /// Blocks a fresh prefill of `prompt` in `scope` adopts from the cache as it stands: the whole blocks of the
     /// longest cached prefix (a partly filled tail is copied, not adopted).
     #[must_use]
-    pub fn cached_prefix_blocks<'p>(&self, namespace: KvNamespace, prompt: impl Into<Prompt<'p>>) -> u32 {
+    pub fn cached_prefix_blocks<'p>(&self, scope: KvScope, prompt: impl Into<Prompt<'p>>) -> u32 {
         let prompt: Prompt<'p> = prompt.into();
         if prompt.tokens.len() < self.min_cached {
             return 0;
         }
-        self.cache.peek(namespace, prompt).map_or(0, |i| self.cache.entry(i).tokens.len() as u32 / self.sizing.block_size)
+        self.cache.peek(scope, prompt).map_or(0, |i| self.cache.entry(i).tokens.len() as u32 / self.sizing.block_size)
     }
 
     /// Drop least recently used entries until `want` blocks came back to the pool or nothing is cached; returns the
@@ -607,10 +607,10 @@ impl<P: Clone> VisitPool<P> {
         self.reclaim_with(want, |c| c.evict_lru())
     }
 
-    /// [`Self::reclaim`] sparing the entry `prompt` (in `namespace`) is about to resume from.
-    pub fn reclaim_keeping<'p>(&mut self, want: u32, namespace: KvNamespace, prompt: impl Into<Prompt<'p>>) -> u32 {
+    /// [`Self::reclaim`] sparing the entry `prompt` (in `scope`) is about to resume from.
+    pub fn reclaim_keeping<'p>(&mut self, want: u32, scope: KvScope, prompt: impl Into<Prompt<'p>>) -> u32 {
         let prompt: Prompt<'p> = prompt.into();
-        self.reclaim_with(want, |c| c.evict_lru_keeping(namespace, prompt))
+        self.reclaim_with(want, |c| c.evict_lru_keeping(scope, prompt))
     }
 
     fn reclaim_with(&mut self, want: u32, mut evict: impl FnMut(&mut SnapshotPrefixCache<P>) -> Option<BlockTable>) -> u32 {

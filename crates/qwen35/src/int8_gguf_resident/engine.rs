@@ -32,7 +32,7 @@ use std::sync::Arc;
 use gpu_core::DeviceStats;
 use model::adapter::bank::{AdapterBankConfig, AdapterError, AdapterInfo, BankedEngine, UnloadStatus, VerifiedAdapter};
 use model::dispatch::LORA_SLOT_NONE;
-use model::paged::{BlockAllocator, BlockTable, KvNamespace, BASE_KV_NAMESPACE};
+use model::paged::{BlockAllocator, BlockTable, KvNamespace, KvScope, BASE_KV_NAMESPACE};
 use model::serve::{AdapterAvailability, AdapterId, DraftQuery, MixedLimits, MixedOutcome, MixedVerifyOutcome, ContentKey, PagedDecoder, PrefillJob, PrefillProgress, PromptEmbeds};
 use qwen3vl::mrope::PromptRope;
 
@@ -156,7 +156,7 @@ pub struct Qwen35GgufEngine {
     /// valid when its prompt is in.
     filed: HashMap<u32, Vec<usize>>,
     /// Prefixes a prompt not yet started is to file as branch points ([`Self::hint_branch`]).
-    hints: Vec<(KvNamespace, Vec<u32>)>,
+    hints: Vec<(KvScope, Vec<u32>)>,
     /// Prompts being prefilled over several scheduler iterations, by slot.
     partial: HashMap<u32, PartialPrefill>,
     /// The sequences and row counts of the verify step awaiting its commit.
@@ -194,7 +194,7 @@ pub struct Qwen35GgufEngine {
 /// prompt is in ([`Qwen35GgufEngine::advance_feeds`]), and what finishing it settles.
 struct DeferredFeed {
     feed: PromptFeed,
-    namespace: KvNamespace,
+    scope: KvScope,
     /// The prompt: the cache entries filed from it are marked valid for the head by its tokens.
     prompt: Vec<u32>,
     /// Seconds the rounds run so far took.
@@ -783,7 +783,7 @@ impl Qwen35GgufEngine {
         }
         let cacheable = prompt.len() >= MIN_CACHED_TOKENS && self.cache.enabled();
         let content = embeds.map_or_else(|| Arc::new(ContentKey::none()), PromptEmbeds::content_key);
-        let hit = if cacheable { self.cache.lookup(table.kv_namespace(), Prompt::new(prompt, &content)) } else { None };
+        let hit = if cacheable { self.cache.lookup(table.kv_scope(), Prompt::new(prompt, &content)) } else { None };
         // The paged layout resumes by sharing the entry's blocks; the one-block layout copies the rows into
         // the sequence's own window below.
         if let (Some(i), KvLayout::Paged { block_rows, .. }) = (hit, self.inst.kv_layout) {
@@ -834,10 +834,10 @@ impl Qwen35GgufEngine {
         // A branch point needs the entry to share the sequence's blocks, which only the paged layout does.
         let paged = matches!(self.inst.kv_layout, KvLayout::Paged { .. });
         let branch = (cacheable && paged)
-            .then(|| self.cache.branch_point(table.kv_namespace(), Prompt::new(prompt, &content), CHECKPOINT_ALIGN, MIN_CACHED_TOKENS))
+            .then(|| self.cache.branch_point(table.kv_scope(), Prompt::new(prompt, &content), CHECKPOINT_ALIGN, MIN_CACHED_TOKENS))
             .flatten()
             .into_iter()
-            .chain(self.take_hints(table.kv_namespace(), prompt))
+            .chain(self.take_hints(table.kv_scope(), prompt))
             .filter(|&b| embeds.is_none() && b > start && b < checkpoint_len(prompt.len()))
             .min();
         let mtp_feed = embeds.is_none() && self.spec_prefill && seed_valid;
@@ -903,7 +903,7 @@ impl Qwen35GgufEngine {
             let started = std::time::Instant::now();
             match self.inst.mtp_begin_feed(slot, prompt, p.start, p.prefix_hidden.as_deref(), std::mem::take(&mut p.rows_hidden)) {
                 FeedStart::Pending(feed) if defer_feed => {
-                    self.feeds.push(DeferredFeed { feed, namespace: table.kv_namespace(), prompt: prompt.to_vec(), secs: started.elapsed().as_secs_f64() });
+                    self.feeds.push(DeferredFeed { feed, scope: table.kv_scope(), prompt: prompt.to_vec(), secs: started.elapsed().as_secs_f64() });
                     // The cache entries are marked once the feed has run.
                     return PrefillProgress::Done(hidden);
                 }
@@ -927,7 +927,7 @@ impl Qwen35GgufEngine {
             self.inst.mtp_skip_prefill(slot);
             false
         };
-        self.mark_head_rows(slot, table.kv_namespace(), Prompt::new(prompt, &p.content), head_rows_filled);
+        self.mark_head_rows(slot, table.kv_scope(), Prompt::new(prompt, &p.content), head_rows_filled);
         PrefillProgress::Done(hidden)
     }
 
@@ -942,12 +942,12 @@ impl Qwen35GgufEngine {
     /// `slice_end`): a prompt that resumed from a checkpoint of its own length or later leaves that entry as it
     /// is. The feed filled the head's rows of every position before the prompt's end, theirs among them, so a
     /// prompt resuming from either drafts with the head (`valid`).
-    fn mark_head_rows(&mut self, slot: u32, namespace: KvNamespace, prompt: Prompt<'_>, valid: bool) {
+    fn mark_head_rows(&mut self, slot: u32, scope: KvScope, prompt: Prompt<'_>, valid: bool) {
         for pending in self.pending.get_mut(&slot).into_iter().flatten() {
             pending.mtp_valid = valid;
         }
         for len in self.filed.remove(&slot).unwrap_or_default() {
-            if let Some(resume) = self.cache.payload_mut(namespace, Prompt::new(&prompt.tokens[..len], prompt.content)) {
+            if let Some(resume) = self.cache.payload_mut(scope, Prompt::new(&prompt.tokens[..len], prompt.content)) {
                 resume.mtp_valid = valid;
             }
         }
@@ -963,11 +963,11 @@ impl Qwen35GgufEngine {
         if step == FeedStep::More {
             return;
         }
-        let DeferredFeed { feed, namespace, prompt, secs } = self.feeds.remove(0);
+        let DeferredFeed { feed, scope, prompt, secs } = self.feeds.remove(0);
         if step == FeedStep::Done {
             self.observe_feed_secs(secs);
         }
-        self.mark_head_rows(feed.slot(), namespace, Prompt::from(&prompt), step == FeedStep::Done);
+        self.mark_head_rows(feed.slot(), scope, Prompt::from(&prompt), step == FeedStep::Done);
     }
 
     /// Where a slice of at most `budget` tokens ends: a slice that would run past the prompt's branch point or its
@@ -990,7 +990,7 @@ impl Qwen35GgufEngine {
         // few rows are still free so it is there before they run out.
         let ahead = self.cache.free_row_count() <= SNAPSHOT_ROWS_AHEAD;
         self.cache.grow_to(self.inst.snapshot_rows_backed(ahead));
-        let (row, evicted) = self.cache.take_row(table.kv_namespace(), Prompt::new(tokens, content));
+        let (row, evicted) = self.cache.take_row(table.kv_scope(), Prompt::new(tokens, content));
         self.release_retired(evicted);
         let Some(row) = row else { return };
         if state_in_pool {
@@ -1020,7 +1020,7 @@ impl Qwen35GgufEngine {
             if self.hints.len() >= MAX_PREFIX_HINTS {
                 self.hints.remove(0);
             }
-            self.hints.push((table.kv_namespace(), prompt[..at].to_vec()));
+            self.hints.push((table.kv_scope(), prompt[..at].to_vec()));
             return true;
         };
         match self.partial.get_mut(&slot) {
@@ -1035,8 +1035,8 @@ impl Qwen35GgufEngine {
     }
 
     /// The lengths of the hinted prefixes ([`Self::hint_branch`]) `prompt` begins with, removing them.
-    fn take_hints(&mut self, namespace: KvNamespace, prompt: &[u32]) -> Vec<usize> {
-        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.hints).into_iter().partition(|(ns, tokens)| *ns == namespace && prompt.starts_with(tokens));
+    fn take_hints(&mut self, scope: KvScope, prompt: &[u32]) -> Vec<usize> {
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.hints).into_iter().partition(|(s, tokens)| *s == scope && prompt.starts_with(tokens));
         self.hints = rest;
         mine.into_iter().map(|(_, tokens)| tokens.len()).collect()
     }
@@ -1280,25 +1280,23 @@ impl Qwen35GgufEngine {
     /// The blocks [`Self::adopt_cached_blocks`] shares from the entry `prompt` would resume from, less the one it
     /// copies before the sequence writes into it. The one-block layout copies rows into the sequence's own block,
     /// so it adopts none.
-    fn adoptable_blocks(&self, prompt: Prompt<'_>, adapter: Option<AdapterId>) -> u32 {
+    fn adoptable_blocks(&self, prompt: Prompt<'_>, scope: KvScope) -> u32 {
         let KvLayout::Paged { block_rows, .. } = self.inst.kv_layout else { return 0 };
         if prompt.tokens.len() < MIN_CACHED_TOKENS || !self.cache.enabled() {
             return 0;
         }
-        let namespace = adapter.map_or(BASE_KV_NAMESPACE, |a| a.kv_namespace());
-        let Some(i) = self.cache.peek(namespace, prompt) else { return 0 };
+        let Some(i) = self.cache.peek(scope, prompt) else { return 0 };
         let rows = self.cache.entry(i).tokens.len() as u32;
         let copied = !rows.is_multiple_of(block_rows) || self.inst.has_mtp();
         rows.div_ceil(block_rows) - u32::from(copied)
     }
 
     /// Evict least recently used cached prompts until `want` blocks are freed, sparing the entry `prompt` resumes from.
-    fn reclaim_keeping(&mut self, want: u32, prompt: Prompt<'_>, adapter: Option<AdapterId>) -> u32 {
-        let namespace = adapter.map_or(BASE_KV_NAMESPACE, |a| a.kv_namespace());
+    fn reclaim_keeping(&mut self, want: u32, prompt: Prompt<'_>, scope: KvScope) -> u32 {
         let before = self.alloc.free_blocks();
         self.reclaim_state_rows(want);
         while self.alloc.free_blocks() - before < want {
-            let Some(table) = self.cache.evict_lru_keeping(namespace, prompt) else { break };
+            let Some(table) = self.cache.evict_lru_keeping(scope, prompt) else { break };
             self.release_retired([table]);
         }
         self.alloc.free_blocks() - before
@@ -1378,11 +1376,11 @@ impl PagedDecoder for Qwen35GgufEngine {
         self.unified.as_ref().map_or(0, super::unipool::StateLedger::sequence_blocks)
     }
     /// See [`Self::adoptable_blocks`].
-    fn cached_prefix_blocks(&self, prompt: &[u32], adapter: Option<AdapterId>) -> u32 {
-        self.adoptable_blocks(Prompt::from(prompt), adapter)
+    fn cached_prefix_blocks(&self, prompt: &[u32], scope: KvScope) -> u32 {
+        self.adoptable_blocks(Prompt::from(prompt), scope)
     }
-    fn cached_prefix_blocks_embedded(&self, prompt: &[u32], adapter: Option<AdapterId>, embeds: &PromptEmbeds) -> u32 {
-        self.adoptable_blocks(Prompt::new(prompt, &embeds.content_key()), adapter)
+    fn cached_prefix_blocks_embedded(&self, prompt: &[u32], scope: KvScope, embeds: &PromptEmbeds) -> u32 {
+        self.adoptable_blocks(Prompt::new(prompt, &embeds.content_key()), scope)
     }
     /// Evict least recently used cached prompts until `want` blocks are freed.
     fn reclaim_prefix(&mut self, want: u32) -> u32 {
@@ -1394,11 +1392,11 @@ impl PagedDecoder for Qwen35GgufEngine {
         }
         self.alloc.free_blocks() - before
     }
-    fn reclaim_prefix_keeping(&mut self, want: u32, prompt: &[u32], adapter: Option<AdapterId>) -> u32 {
-        self.reclaim_keeping(want, Prompt::from(prompt), adapter)
+    fn reclaim_prefix_keeping(&mut self, want: u32, prompt: &[u32], scope: KvScope) -> u32 {
+        self.reclaim_keeping(want, Prompt::from(prompt), scope)
     }
-    fn reclaim_prefix_keeping_embedded(&mut self, want: u32, prompt: &[u32], adapter: Option<AdapterId>, embeds: &PromptEmbeds) -> u32 {
-        self.reclaim_keeping(want, Prompt::new(prompt, &embeds.content_key()), adapter)
+    fn reclaim_prefix_keeping_embedded(&mut self, want: u32, prompt: &[u32], scope: KvScope, embeds: &PromptEmbeds) -> u32 {
+        self.reclaim_keeping(want, Prompt::new(prompt, &embeds.content_key()), scope)
     }
     fn hint_shared_prefix(&mut self, table: &mut BlockTable, prompt: &[u32], at: usize) -> bool {
         self.hint_branch(table, prompt, at)

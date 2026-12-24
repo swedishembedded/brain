@@ -3074,6 +3074,61 @@ mod tests {
         assert!(rate > 0.0, "second request must hit the first's cached system-prompt prefix; metrics={m:?}");
     }
 
+    /// Spec: callers never share cached prompts, through the real HTTP router with named callers. The same long prompt
+    /// from a second caller is computed afresh and its reply reports no cached tokens, while the first caller's own repeat is
+    /// served from its cache. Needs the Qwen3 tokenizer from the model
+    /// store; self-skips loudly when it is not there.
+    #[test]
+    fn named_callers_never_share_cached_prompts_through_the_real_http_router() {
+        let Some(tok_path) = brain_testutil::model_dir("Qwen/Qwen3-8B").map(|d| format!("{d}/tokenizer.json")).filter(|p| std::path::Path::new(p).is_file()) else {
+            brain_testutil::skip("pull Qwen/Qwen3-8B into the model store to run this test");
+            return;
+        };
+        let path = write_tiny_checkpoint(5, "callers");
+        let card = checkpoint::st::ModelCard::new("brain/qwen3", "qwen");
+        let resident = QwenResident::from_card(path.to_str().unwrap(), &card, Some(&tok_path));
+        let models: Vec<std::sync::Arc<dyn ResidentModel>> = vec![std::sync::Arc::new(resident)];
+        let mut budgets = residency::budget::Budgets::new();
+        budgets.set(Device::Cpu, 8 << 30, 0);
+        let exec = residency::Executor::start(models, budgets, residency::scheduler::Policy::default());
+        let spec = |name: &str, key: &str| apiserve::CallerSpec { name: name.into(), role: apiserve::Role::Inference, key: key.into(), max_in_flight: 4 };
+        let callers = apiserve::Callers::new(vec![spec("alice", "sk-alice"), spec("bob", "sk-bob")]).expect("two callers");
+        let app = apiserve::router(apiserve::AppState::new(exec.clone(), "unused", apiserve::Provider::OpenAI).with_authenticator(std::sync::Arc::new(callers)));
+
+        let system: String = (0..200).map(|i| format!("rule {i}: always answer politely. ")).collect();
+        let post = |key: &str| {
+            let body = serde_json::json!({
+                "model": "brain/qwen3",
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": "the same question"}],
+                "max_tokens": 4,
+                "temperature": 0,
+            });
+            axum::http::Request::builder()
+                .method(axum::http::Method::POST)
+                .uri("/v1/chat/completions")
+                .header(axum::http::header::AUTHORIZATION, format!("Bearer {key}"))
+                .header(axum::http::header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let cached_tokens = |key: &str| {
+            rt.block_on(async {
+                use tower::ServiceExt;
+                let response = app.clone().oneshot(post(key)).await.unwrap();
+                assert_eq!(response.status(), axum::http::StatusCode::OK);
+                let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                body["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0)
+            })
+        };
+
+        assert_eq!(cached_tokens("sk-alice"), 0, "the first request is cold");
+        assert_eq!(cached_tokens("sk-bob"), 0, "bob's reply reports nothing cached for alice's identical prompt");
+        assert!(cached_tokens("sk-alice") > 0, "alice's own repeat is served from her cache");
+        assert_eq!(cached_tokens("sk-bob"), cached_tokens("sk-alice"), "each caller is served from the blocks its own earlier prompt filled");
+    }
+
     /// REGRESSION: `run_batch_scheduled` must resolve EVERY batch index,
     /// including one the scheduler REJECTS at admission (`model::serve::
     /// RejectReason`) rather than completes. Before this test's fix, a

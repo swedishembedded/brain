@@ -30,10 +30,10 @@ use model::flash_ext::{flash_ext_fwd, AttnInputs, AttnOptions, Contiguous, HeadS
 use model::hostmath::{argmax_row, linear_rows};
 use model::kv_tier::KvTier;
 use model::looped::{Attention, LoopShape, VisitPlan};
-use model::paged::{BlockAllocator, BlockTable, KvNamespace, BASE_KV_NAMESPACE};
+use model::paged::{BlockAllocator, BlockTable, KvScope};
 use model::serve::conformance::{self, Conformance};
 use model::serve::visit_state::{ConvState, VisitLayout, VisitPool, VisitPoolSizing, VisitStateShape};
-use model::serve::{AdapterId, PagedDecoder, PrefillProgress};
+use model::serve::{PagedDecoder, PrefillProgress};
 use model::short_conv::{conv_state_tail_step, short_conv_fwd, short_conv_step, BaseLayout, ShortConvIds, ShortConvShape};
 
 const VOCAB: usize = 48;
@@ -276,10 +276,6 @@ impl Looped {
     }
 }
 
-fn namespace(adapter: Option<AdapterId>) -> KvNamespace {
-    adapter.map_or(BASE_KV_NAMESPACE, AdapterId::kv_namespace)
-}
-
 fn top_k(row: &[f32], k: usize) -> Vec<(u32, f32)> {
     let mut c: Vec<(u32, f32)> = row.iter().enumerate().map(|(i, &l)| (i as u32, l)).collect();
     c.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -309,14 +305,14 @@ impl PagedDecoder for Looped {
     fn blocks_for(&self, tokens: u32) -> u32 {
         self.pool.blocks_for(tokens)
     }
-    fn cached_prefix_blocks(&self, prompt: &[u32], adapter: Option<AdapterId>) -> u32 {
-        self.pool.cached_prefix_blocks(namespace(adapter), prompt)
+    fn cached_prefix_blocks(&self, prompt: &[u32], scope: KvScope) -> u32 {
+        self.pool.cached_prefix_blocks(scope, prompt)
     }
     fn reclaim_prefix(&mut self, want: u32) -> u32 {
         self.pool.reclaim(want)
     }
-    fn reclaim_prefix_keeping(&mut self, want: u32, prompt: &[u32], adapter: Option<AdapterId>) -> u32 {
-        self.pool.reclaim_keeping(want, namespace(adapter), prompt)
+    fn reclaim_prefix_keeping(&mut self, want: u32, prompt: &[u32], scope: KvScope) -> u32 {
+        self.pool.reclaim_keeping(want, scope, prompt)
     }
     fn release_table(&mut self, t: &mut BlockTable) {
         self.pool.release(t);

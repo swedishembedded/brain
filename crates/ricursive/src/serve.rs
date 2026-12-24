@@ -106,7 +106,7 @@ use model::lsa::capture::{AttentionCapture, LayerCapture};
 use model::lsa::engine::{KeyPools, KvGeometry, LsaStats};
 use model::lsa::indexer::{IndexGeometry, Indexer};
 use model::ops::{Ops, TierPolicy};
-use model::paged::{BlockAllocator, BlockTable, KvNamespace, BASE_KV_NAMESPACE};
+use model::paged::{BlockAllocator, BlockTable, KvNamespace, KvScope, BASE_KV_NAMESPACE};
 use model::paged_sparse::PackedKv;
 use model::serve::rows::RowsForward;
 use model::serve::{AdapterAvailability, AdapterId, DraftQuery, PagedDecoder, PrefillProgress, TapPool};
@@ -384,8 +384,8 @@ pub struct RicursiveEngine {
     drafter: Option<Dflash2Drafter>,
     /// Where each prefilling sequence (by ring slot) files a branch point: the length of a prefix other prompts continue.
     branches: HashMap<u32, usize>,
-    /// Prefixes a prompt not yet started is to file as branch points ([`PagedDecoder::hint_shared_prefix`]), by namespace.
-    hints: Vec<(KvNamespace, Vec<u32>)>,
+    /// Prefixes a prompt not yet started is to file as branch points ([`PagedDecoder::hint_shared_prefix`]), by KV scope.
+    hints: Vec<(KvScope, Vec<u32>)>,
     /// The `--device` the stages were opened on, for the draft model's own device.
     device: Option<String>,
 }
@@ -829,7 +829,7 @@ impl RicursiveEngine {
         if prompt.len() < MIN_CACHED_TOKENS {
             return None;
         }
-        let Some(hit) = self.cache.lookup(table.kv_namespace(), prompt) else {
+        let Some(hit) = self.cache.lookup(table.kv_scope(), prompt) else {
             self.plan_branch(table, prompt, 0);
             return None;
         };
@@ -861,7 +861,7 @@ impl RicursiveEngine {
     /// whole KV block (the global blocks are then shared whole), when that is past what it resumed from.
     fn plan_branch(&mut self, table: &BlockTable, prompt: &[u32], resumed: usize) {
         let bs = self.serve.block_size as usize;
-        let ns = table.kv_namespace();
+        let ns = table.kv_scope();
         let hinted = {
             let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.hints).into_iter().partition(|(n, t)| *n == ns && prompt.starts_with(t));
             self.hints = rest;
@@ -879,8 +879,8 @@ impl RicursiveEngine {
             return;
         }
         let (row, evicted) = match kind {
-            Filed::Answer => self.cache.take_row_beside(table.kv_namespace(), prompt),
-            Filed::Prompt | Filed::Branch => self.cache.take_row(table.kv_namespace(), prompt),
+            Filed::Answer => self.cache.take_row_beside(table.kv_scope(), prompt),
+            Filed::Prompt | Filed::Branch => self.cache.take_row(table.kv_scope(), prompt),
         };
         if let Some(mut gone) = evicted {
             self.drop_table(&mut gone);
@@ -1152,12 +1152,11 @@ impl PagedDecoder for RicursiveEngine {
         tokens.div_ceil(self.serve.block_size)
     }
     /// Whole blocks a prompt adopts from the cache; the partly filled tail is copied, not adopted.
-    fn cached_prefix_blocks(&self, prompt: &[u32], adapter: Option<AdapterId>) -> u32 {
-        let namespace: KvNamespace = adapter.map_or(BASE_KV_NAMESPACE, AdapterId::kv_namespace);
+    fn cached_prefix_blocks(&self, prompt: &[u32], scope: KvScope) -> u32 {
         if prompt.len() < MIN_CACHED_TOKENS {
             return 0;
         }
-        self.cache.peek(namespace, prompt).map_or(0, |i| self.cache.entry(i).tokens.len() as u32 / self.serve.block_size)
+        self.cache.peek(scope, prompt).map_or(0, |i| self.cache.entry(i).tokens.len() as u32 / self.serve.block_size)
     }
     fn adapter_availability(&mut self, adapter: AdapterId) -> AdapterAvailability {
         let mut answer = AdapterAvailability::Resident;
@@ -1239,7 +1238,7 @@ impl PagedDecoder for RicursiveEngine {
             if self.hints.len() >= MAX_PREFIX_HINTS {
                 self.hints.remove(0);
             }
-            self.hints.push((table.kv_namespace(), prompt[..at].to_vec()));
+            self.hints.push((table.kv_scope(), prompt[..at].to_vec()));
             return true;
         };
         if (table.len() as usize) < at && at < prompt.len() {

@@ -20,8 +20,8 @@
 
 use std::collections::HashMap;
 
-use model::paged::{BlockAllocator, BlockTable, PrefixCache};
-use model::serve::{AdapterId, PagedDecoder, Request, Scheduler};
+use model::paged::{BlockAllocator, BlockTable, KvScope, PrefixCache};
+use model::serve::{PagedDecoder, Request, Scheduler};
 
 const VOCAB: usize = 64;
 const BLOCK: u32 = 4;
@@ -55,10 +55,6 @@ fn digest(history: &[u32]) -> u32 {
     (h >> 5) as u32 % VOCAB as u32
 }
 
-fn namespace(adapter: Option<AdapterId>) -> u32 {
-    adapter.map_or(model::paged::BASE_KV_NAMESPACE, |a| a.kv_namespace())
-}
-
 impl PagedDecoder for Mock {
     fn alloc_mut(&mut self) -> &mut BlockAllocator {
         &mut self.alloc
@@ -78,25 +74,25 @@ impl PagedDecoder for Mock {
     fn blocks_for(&self, tokens: u32) -> u32 {
         tokens.div_ceil(BLOCK)
     }
-    fn cached_prefix_blocks(&self, prompt: &[u32], adapter: Option<AdapterId>) -> u32 {
-        self.prefix.peek_in(namespace(adapter), prompt, BLOCK, prompt.len().saturating_sub(1)).len() as u32
+    fn cached_prefix_blocks(&self, prompt: &[u32], scope: KvScope) -> u32 {
+        self.prefix.peek_in(scope, prompt, BLOCK, prompt.len().saturating_sub(1)).len() as u32
     }
     fn reclaim_prefix(&mut self, want: u32) -> u32 {
         self.prefix.evict(want, &mut self.alloc)
     }
-    fn reclaim_prefix_keeping(&mut self, want: u32, prompt: &[u32], adapter: Option<AdapterId>) -> u32 {
-        let keep = self.prefix.peek_in(namespace(adapter), prompt, BLOCK, prompt.len().saturating_sub(1));
+    fn reclaim_prefix_keeping(&mut self, want: u32, prompt: &[u32], scope: KvScope) -> u32 {
+        let keep = self.prefix.peek_in(scope, prompt, BLOCK, prompt.len().saturating_sub(1));
         self.prefix.evict_keeping(want, &keep, &mut self.alloc)
     }
     fn release_table(&mut self, t: &mut BlockTable) {
         let history = self.history(t);
         let from = (t.cached_rows() / BLOCK) as usize;
-        self.prefix.insert_chain_in(t.kv_namespace(), &history, t.blocks(), from, &mut self.alloc);
+        self.prefix.insert_chain_in(t.kv_scope(), &history, t.blocks(), from, &mut self.alloc);
         t.release(&mut self.alloc);
     }
     fn prefill(&mut self, table: &mut BlockTable, prompt: &[u32]) -> Vec<f32> {
         // Always compute the last token: its hidden state is what the caller samples from.
-        let hits = self.prefix.lookup_in(table.kv_namespace(), prompt, BLOCK, prompt.len() - 1);
+        let hits = self.prefix.lookup_in(table.kv_scope(), prompt, BLOCK, prompt.len() - 1);
         self.prefix.adopt_into(table, &hits, prompt.len(), &mut self.alloc);
         let cached = table.len() as usize;
         let start = table.reserve((prompt.len() - cached) as u32, &mut self.alloc).expect("the scheduler admitted a prompt the pool cannot hold");

@@ -66,23 +66,21 @@ impl PagedDecoder for Agentic {
     fn blocks_for(&self, tokens: u32) -> u32 {
         tokens.div_ceil(BLOCK)
     }
-    fn cached_prefix_blocks(&self, prompt: &[u32], adapter: Option<model::serve::AdapterId>) -> u32 {
-        let ns = adapter.map_or(model::paged::BASE_KV_NAMESPACE, |a| a.kv_namespace());
-        self.prefix.peek_in(ns, prompt, BLOCK, prompt.len().saturating_sub(1)).len() as u32
+    fn cached_prefix_blocks(&self, prompt: &[u32], scope: model::paged::KvScope) -> u32 {
+        self.prefix.peek_in(scope, prompt, BLOCK, prompt.len().saturating_sub(1)).len() as u32
     }
     fn reclaim_prefix(&mut self, want: u32) -> u32 {
         self.prefix.evict(want, &mut self.alloc)
     }
-    fn reclaim_prefix_keeping(&mut self, want: u32, prompt: &[u32], adapter: Option<model::serve::AdapterId>) -> u32 {
-        let ns = adapter.map_or(model::paged::BASE_KV_NAMESPACE, |a| a.kv_namespace());
-        let keep = self.prefix.peek_in(ns, prompt, BLOCK, prompt.len().saturating_sub(1));
+    fn reclaim_prefix_keeping(&mut self, want: u32, prompt: &[u32], scope: model::paged::KvScope) -> u32 {
+        let keep = self.prefix.peek_in(scope, prompt, BLOCK, prompt.len().saturating_sub(1));
         self.prefix.evict_keeping(want, &keep, &mut self.alloc)
     }
     fn release_table(&mut self, t: &mut BlockTable) {
         t.release(&mut self.alloc);
     }
     fn prefill(&mut self, table: &mut BlockTable, prompt: &[u32]) -> Vec<f32> {
-        let ns = table.kv_namespace();
+        let ns = table.kv_scope();
         let hits = self.prefix.lookup_in(ns, prompt, BLOCK, prompt.len() - 1);
         if !hits.is_empty() {
             table.adopt_prefix(&hits, &mut self.alloc);

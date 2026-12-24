@@ -367,7 +367,9 @@ launches a local qwen3 Anthropic surface and points Claude Code at it.
 - **Prompt cache.** `usage.prompt_tokens_details.cached_tokens` (Anthropic:
   `usage.cache_read_input_tokens`) is how many of the prompt tokens the model's
   prefix cache served instead of computing (0 for a cold prompt); a model that
-  does not report it omits the field.
+  does not report it omits the field. It counts only what this caller's own
+  earlier prompts cached: with `--caller`, another caller's identical prompt
+  never raises it (see [Callers](../../guides/serving/serving.md#callers)).
 - **Sampled tokens (chat).** `logprobs: true` makes the reply carry
   `choices[0].logprobs.content[]` (`{token, logprob, bytes, top_logprobs}`; the
   server relays ids, so `token` is `token_id:<id>`, `top_logprobs` is empty) and

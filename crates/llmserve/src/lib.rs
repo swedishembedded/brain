@@ -40,7 +40,7 @@ pub use score::{score_batch_scheduled, score_spec, MAX_ANSWERS_PER_CALL, MAX_ANS
 use capability::{ActionResult, ActionSpec, Invocation, ParamSpec, ParamType, Progress};
 use data::qwen_tokenizer::QwenBpe;
 use data::tokenizer::Tokenizer;
-use model::serve::{PagedDecoder, PromptEmbeds, RejectReason, Request, Scheduler};
+use model::serve::{PagedDecoder, PromptEmbeds, RejectReason, Request, Scheduler, Submission};
 pub use qwen3::chat::ParsedRequest;
 use qwen3::chat::SeqState;
 use residency::{AdapterIdentity, Instance, JobFeed};
@@ -630,14 +630,19 @@ impl<'a, D: PagedDecoder> Group<'a, D> {
                 job.sample = Some(sample);
                 let seq = SeqState::new(&req, inv.cancel.clone());
                 let request = Request { prompt: req.ids, max_new, stop };
-                let id = match (constraint, embeds) {
-                    (Some(constraint), embeds) => self.sched.submit_constrained(request, embeds, adapter, sample, seed, Box::new(constraint)),
-                    (None, Some(embeds)) => self.sched.submit_embedded_for(request, embeds, adapter, sample, seed),
-                    (None, None) => match adapter {
-                        Some(adapter) => self.sched.submit_for_adapter(request, adapter, sample, seed),
-                        None => self.sched.submit_sampled(request, sample, seed),
-                    },
+                // The caller's scope is the request's security domain: its prefix reuse is confined to what the same
+                // scope prefilled.
+                let domain = self.sched.domain_of(&inv.scope);
+                let submission = Submission {
+                    domain,
+                    adapter,
+                    embeds: embeds.map(std::sync::Arc::new),
+                    sample,
+                    seed,
+                    constraint: constraint.map(|c| Box::new(c) as Box<dyn model::serve::TokenConstraint>),
+                    ..Submission::new(request)
                 };
+                let id = self.sched.submit_with(submission);
                 progress(bi, Progress::step(0, max_new as u32, "generating"));
                 job.seq = Some(seq);
                 job.id = Some(id);

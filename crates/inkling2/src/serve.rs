@@ -48,7 +48,7 @@ use model::adapter::sites::{ExpertSite, LoraSites};
 use model::adapter::LinearSite;
 use model::kv_tier::KvTier;
 use model::ops::Ops;
-use model::paged::{BlockAllocator, BlockTable, KvNamespace, BASE_KV_NAMESPACE};
+use model::paged::{BlockAllocator, BlockTable, KvScope, BASE_KV_NAMESPACE};
 use model::readout::{argmax_rows, topk_rows, ReadoutKernels};
 use model::routing::RouterCallShape;
 use dflash2::{DraftHost, DraftRequest, Dflash2Drafter, TapRows};
@@ -180,10 +180,6 @@ impl AdapterServing for ServedSites<'_> {
     fn attention_leaves(&self) -> Vec<&'static str> {
         vec!["wq_du", "wk_dv", "wv_dv", "wo_ud"]
     }
-}
-
-fn namespace(adapter: Option<AdapterId>) -> KvNamespace {
-    adapter.map_or(BASE_KV_NAMESPACE, AdapterId::kv_namespace)
 }
 
 impl Engine {
@@ -598,20 +594,20 @@ impl PagedDecoder for Engine {
     fn blocks_for(&self, tokens: u32) -> u32 {
         self.pool.blocks_for(tokens)
     }
-    fn cached_prefix_blocks(&self, prompt: &[u32], adapter: Option<AdapterId>) -> u32 {
-        self.pool.cached_prefix_blocks(namespace(adapter), prompt)
+    fn cached_prefix_blocks(&self, prompt: &[u32], scope: KvScope) -> u32 {
+        self.pool.cached_prefix_blocks(scope, prompt)
     }
-    fn cached_prefix_blocks_embedded(&self, prompt: &[u32], adapter: Option<AdapterId>, embeds: &PromptEmbeds) -> u32 {
-        self.pool.cached_prefix_blocks(namespace(adapter), Prompt::new(prompt, &embeds.content_key()))
+    fn cached_prefix_blocks_embedded(&self, prompt: &[u32], scope: KvScope, embeds: &PromptEmbeds) -> u32 {
+        self.pool.cached_prefix_blocks(scope, Prompt::new(prompt, &embeds.content_key()))
     }
     fn reclaim_prefix(&mut self, want: u32) -> u32 {
         self.pool.reclaim(want)
     }
-    fn reclaim_prefix_keeping(&mut self, want: u32, prompt: &[u32], adapter: Option<AdapterId>) -> u32 {
-        self.pool.reclaim_keeping(want, namespace(adapter), prompt)
+    fn reclaim_prefix_keeping(&mut self, want: u32, prompt: &[u32], scope: KvScope) -> u32 {
+        self.pool.reclaim_keeping(want, scope, prompt)
     }
-    fn reclaim_prefix_keeping_embedded(&mut self, want: u32, prompt: &[u32], adapter: Option<AdapterId>, embeds: &PromptEmbeds) -> u32 {
-        self.pool.reclaim_keeping(want, namespace(adapter), Prompt::new(prompt, &embeds.content_key()))
+    fn reclaim_prefix_keeping_embedded(&mut self, want: u32, prompt: &[u32], scope: KvScope, embeds: &PromptEmbeds) -> u32 {
+        self.pool.reclaim_keeping(want, scope, Prompt::new(prompt, &embeds.content_key()))
     }
     /// File the finished sequence's state after its prompt and fed answer beside the prompt's entry, then release it.
     fn release_finished(&mut self, t: &mut BlockTable, tokens: &[u32]) {

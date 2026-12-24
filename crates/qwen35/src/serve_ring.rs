@@ -56,7 +56,7 @@
 //! what they cost.
 
 use gpu_core::{DeviceBuffer, Gpu};
-use model::paged::{BlockAllocator, BlockTable, KvNamespace};
+use model::paged::{BlockAllocator, BlockTable, KvScope};
 use model::serve::{PagedDecoder, PrefillProgress};
 use model::snapshot_prefix::{Entry, SnapshotPrefixCache};
 
@@ -213,7 +213,7 @@ impl RingEngine {
         if prompt.len() < MIN_CACHED_TOKENS {
             return None;
         }
-        let hit = self.cache.lookup(table.kv_namespace(), prompt)?;
+        let hit = self.cache.lookup(table.kv_scope(), prompt)?;
         let entry = self.cache.entry(hit);
         let rows = entry.tokens.len();
         // An entry a finished sequence filed holds no hidden row (no step read its last id): it resumes prompts that
@@ -226,28 +226,28 @@ impl RingEngine {
         (rows == prompt.len()).then(|| entry.payload.last_hidden.clone())
     }
 
-    /// File the state `slot` holds, which is exactly `prompt`'s, as a prefix entry in `namespace`.
-    fn file_prefix(&mut self, slot: u32, namespace: KvNamespace, prompt: &[u32], hidden: &[f32]) {
+    /// File the state `slot` holds, which is exactly `prompt`'s, as a prefix entry in `scope`.
+    fn file_prefix(&mut self, slot: u32, scope: KvScope, prompt: &[u32], hidden: &[f32]) {
         if prompt.len() < MIN_CACHED_TOKENS || !self.cache.enabled() {
             return;
         }
         // The entries this displaces hold no blocks (see the module doc), so there is nothing to release.
-        let (row, _evicted) = self.cache.take_row(namespace, prompt);
+        let (row, _evicted) = self.cache.take_row(scope, prompt);
         let Some(row) = row else { return };
         self.model.slot_copy(&self.pool, slot, self.snapshot_slot(row));
-        let _retired = self.cache.insert(Entry::new(prompt.to_vec(), BlockTable::with_namespace(namespace), row, Resume { last_hidden: hidden.to_vec() }));
+        let _retired = self.cache.insert(Entry::new(prompt.to_vec(), BlockTable::with_scope(scope), row, Resume { last_hidden: hidden.to_vec() }));
     }
 
     /// File the state `slot` holds after a finished sequence's prompt and fed answer, `tokens`, beside the prompt's
     /// own entry (other samples of the prompt still resume from it), with no hidden row.
-    fn file_answer(&mut self, slot: u32, namespace: KvNamespace, tokens: &[u32]) {
+    fn file_answer(&mut self, slot: u32, scope: KvScope, tokens: &[u32]) {
         if tokens.len() < MIN_CACHED_TOKENS || !self.cache.enabled() {
             return;
         }
-        let (row, _evicted) = self.cache.take_row_beside(namespace, tokens);
+        let (row, _evicted) = self.cache.take_row_beside(scope, tokens);
         let Some(row) = row else { return };
         self.model.slot_copy(&self.pool, slot, self.snapshot_slot(row));
-        let _retired = self.cache.insert(Entry::new(tokens.to_vec(), BlockTable::with_namespace(namespace), row, Resume { last_hidden: Vec::new() }).beside());
+        let _retired = self.cache.insert(Entry::new(tokens.to_vec(), BlockTable::with_scope(scope), row, Resume { last_hidden: Vec::new() }).beside());
     }
 
     /// One decode step for `(table, input)` pairs, hidden block left on the device.
@@ -329,7 +329,7 @@ impl PagedDecoder for RingEngine {
     fn release_finished(&mut self, t: &mut BlockTable, tokens: &[u32]) {
         if let Some(&slot) = t.blocks().first() {
             if self.pool.position(slot) as usize == tokens.len() {
-                self.file_answer(slot, t.kv_namespace(), tokens);
+                self.file_answer(slot, t.kv_scope(), tokens);
             }
         }
         t.release(&mut self.alloc);
@@ -359,7 +359,7 @@ impl PagedDecoder for RingEngine {
         if end < prompt.len() {
             return PrefillProgress::Partial { consumed: end - done };
         }
-        self.file_prefix(slot, table.kv_namespace(), prompt, &hidden);
+        self.file_prefix(slot, table.kv_scope(), prompt, &hidden);
         PrefillProgress::Done(hidden)
     }
     fn logits(&self, hidden: &[f32]) -> Vec<f32> {

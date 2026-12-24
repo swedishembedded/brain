@@ -20,7 +20,7 @@
 //! # Prefix reuse
 //!
 //! A recurrent layer resumes a prefix only from the state exactly after it, so the prefix cache keeps snapshots:
-//! when a prefill completes, a device copy of the state is filed under the prompt (and its namespace), with the last
+//! when a prefill completes, a device copy of the state is filed under the prompt (and its KV scope), with the last
 //! row's logits; a later prompt that starts with a cached prompt resumes from a copy of that snapshot and prefills only
 //! the rest (a prompt equal to a cached one needs no compute). Entries are exact token prefixes, at most
 //! [`EngineOptions::prefix_entries`] of them, evicted least recently used; each holds the blocks its tokens cover, so
@@ -50,7 +50,7 @@
 
 use std::collections::HashMap;
 
-use model::paged::{BlockAllocator, BlockTable, KvNamespace};
+use model::paged::{BlockAllocator, BlockTable, KvScope};
 use model::serve::{PagedDecoder, PrefillProgress};
 
 use crate::config::TextConfig;
@@ -128,7 +128,7 @@ struct PendingVerify {
 
 /// A cached prompt: its tokens, the state after them, the last row's logits and the blocks it is charged.
 struct PrefixEntry {
-    namespace: KvNamespace,
+    scope: KvScope,
     tokens: Vec<u32>,
     state: DeviceState,
     head: Option<HeadSeq>,
@@ -218,7 +218,7 @@ impl<W: Weights> Engine<W> {
         }
         let row = self.free_rows.pop().unwrap_or_else(|| panic!("qwen4exp serve: more than {} sequences at once", self.opts.max_batch));
         table.set_state_row(row);
-        let (state, head, consumed) = match self.longest_prefix(table.kv_namespace(), prompt) {
+        let (state, head, consumed) = match self.longest_prefix(table.kv_scope(), prompt) {
             Some(i) => {
                 self.clock += 1;
                 let entry = &mut self.prefix[i];
@@ -237,21 +237,21 @@ impl<W: Weights> Engine<W> {
         row
     }
 
-    /// The cached prompt that is the longest prefix of `prompt` under `namespace` (all of it, or less).
-    fn longest_prefix(&self, namespace: KvNamespace, prompt: &[u32]) -> Option<usize> {
-        self.prefix.iter().enumerate().filter(|(_, e)| e.namespace == namespace && prompt.starts_with(&e.tokens)).max_by_key(|(_, e)| e.tokens.len()).map(|(i, _)| i)
+    /// The cached prompt that is the longest prefix of `prompt` in `scope` (all of it, or less).
+    fn longest_prefix(&self, scope: KvScope, prompt: &[u32]) -> Option<usize> {
+        self.prefix.iter().enumerate().filter(|(_, e)| e.scope == scope && prompt.starts_with(&e.tokens)).max_by_key(|(_, e)| e.tokens.len()).map(|(i, _)| i)
     }
 
     /// File the state after `prompt` (copied, with the head's) with its last logits, evicting the least recently used
     /// entry when full.
-    fn remember(&mut self, namespace: KvNamespace, prompt: &[u32], state: &DeviceState, head: Option<&HeadSeq>, logits: &[f32]) {
-        if self.opts.prefix_entries == 0 || self.prefix.iter().any(|e| e.namespace == namespace && e.tokens == prompt) {
+    fn remember(&mut self, scope: KvScope, prompt: &[u32], state: &DeviceState, head: Option<&HeadSeq>, logits: &[f32]) {
+        if self.opts.prefix_entries == 0 || self.prefix.iter().any(|e| e.scope == scope && e.tokens == prompt) {
             return;
         }
         if self.prefix.len() as u32 >= self.opts.prefix_entries {
             self.evict_lru();
         }
-        let mut table = BlockTable::with_namespace(namespace);
+        let mut table = BlockTable::with_scope(scope);
         if table.reserve(prompt.len() as u32, &mut self.alloc).is_err() {
             // The pool is held by live sequences: the prompt is not cached.
             table.release(&mut self.alloc);
@@ -259,7 +259,7 @@ impl<W: Weights> Engine<W> {
         }
         self.clock += 1;
         let head = head.map(|h| self.model.mtp_fork_seq(h));
-        self.prefix.push(PrefixEntry { namespace, tokens: prompt.to_vec(), state: self.model.fork_state(state), head, logits: logits.to_vec(), table, used: self.clock });
+        self.prefix.push(PrefixEntry { scope, tokens: prompt.to_vec(), state: self.model.fork_state(state), head, logits: logits.to_vec(), table, used: self.clock });
     }
 
     /// Drop the least recently used cached prompt; the blocks it frees.
@@ -373,9 +373,9 @@ impl<W: Weights> PagedDecoder for Engine<W> {
         tokens.div_ceil(BLOCK_TOKENS)
     }
 
-    fn cached_prefix_blocks(&self, prompt: &[u32], adapter: Option<model::serve::AdapterId>) -> u32 {
+    fn cached_prefix_blocks(&self, prompt: &[u32], scope: model::paged::KvScope) -> u32 {
         // A resumed prompt copies the snapshot's state, it adopts none of the entry's blocks.
-        let _ = (prompt, adapter);
+        let _ = (prompt, scope);
         0
     }
 
@@ -411,7 +411,7 @@ impl<W: Weights> PagedDecoder for Engine<W> {
         let row = self.sequence(table, prompt);
         let (consumed, cached_logits) = {
             let seq = &self.seqs[&row];
-            let cached = (seq.consumed == prompt.len()).then(|| self.longest_prefix(table.kv_namespace(), prompt).map(|i| self.prefix[i].logits.clone())).flatten();
+            let cached = (seq.consumed == prompt.len()).then(|| self.longest_prefix(table.kv_scope(), prompt).map(|i| self.prefix[i].logits.clone())).flatten();
             (seq.consumed, cached)
         };
         if consumed == prompt.len() {
@@ -438,10 +438,10 @@ impl<W: Weights> PagedDecoder for Engine<W> {
         if seq.consumed < prompt.len() {
             return PrefillProgress::Partial { consumed: seq.consumed - before };
         }
-        let namespace = table.kv_namespace();
+        let scope = table.kv_scope();
         let state = std::mem::replace(&mut self.seqs.get_mut(&row).expect("live").state, self.model.fresh_state());
         let head = self.seqs.get_mut(&row).expect("live").head.take();
-        self.remember(namespace, prompt, &state, head.as_ref(), &logits);
+        self.remember(scope, prompt, &state, head.as_ref(), &logits);
         let seq = self.seqs.get_mut(&row).expect("live");
         (seq.state, seq.head) = (state, head);
         PrefillProgress::Done(logits)

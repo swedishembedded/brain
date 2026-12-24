@@ -195,6 +195,7 @@ mod serve_kv_pressure;
 mod serve_mixed_step;
 mod serve_prefill_order;
 mod serve_prefix_admission;
+mod serve_prefix_domains;
 mod serve_row_paths;
 mod serve_row_sampling;
 mod serve_keyed_draw;
