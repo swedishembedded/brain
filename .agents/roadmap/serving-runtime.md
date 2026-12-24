@@ -79,6 +79,12 @@ host and gpu0 leases); a comparison it marks invalid for host load says so here.
   inter-event p50 3.20 s to 0.418 s, p99 7.59 to 1.65 s; streamed text events
   0.46 to 7.80 a second; end-to-end p50 and requests a second unchanged (16.32
   against 16.33 s, 0.39 against 0.40).
+- One slow or abandoned stream reader held every request on its lane (#659):
+  the stream queue's producer waited for room, and a batching lane calls every
+  request's progress from its one decode loop. The producer no longer waits;
+  memory is bounded by unread output and the stall deadline cancels a reader
+  that took nothing. `backpressure.rs` pins it with a lockstep lane (the
+  reading stream was still held at 15 s before, done well inside it after).
 - The served path (`--target http:qwen:<dir>:<tokenizer>`) measures what an
   in-process engine target cannot: chat-template rendering, the stream scanner,
   the bridge and the SSE stream. `--readers` keeps slow or abandoned readers

@@ -9,27 +9,33 @@
 //! The bounded hand-off from a streamed generation to its response body.
 //!
 //! The producer is the job's progress callback on a lane thread; the consumer
-//! is the response body, polled only as fast as the client reads. The queue
-//! holds at most [`STREAM_QUEUE_MESSAGES`] messages, so a client that reads
-//! slowly holds the generation back instead of growing memory:
+//! is the response body, polled only as fast as the client reads. **The
+//! producer never waits for the reader.** A lane that batches many requests
+//! calls every request's callback from its one decode loop, so a callback that
+//! waited for one slow client would hold every other request on the lane at
+//! that client's reading speed (and an abandoned connection would hold them
+//! for the whole stall deadline). Instead:
 //!
-//! - [`StreamSender::send`] waits for room. While it waits it watches the
-//!   request's cancel token and the receiver, so a disconnect or a shutdown
-//!   frees it within [`CANCEL_POLL`].
-//! - When the queue is full and both the waiting message and the newest
-//!   queued one are text deltas, the text is appended to the queued delta, up
-//!   to [`STREAM_COALESCE_BYTES`]. The concatenated text and the order of
-//!   events are unchanged; only the chunking is coarser.
-//! - **Stall policy.** A sender that has waited for room for the stall
-//!   deadline with nothing taken from the queue cancels the generation and
-//!   ends the stream with a terminal timeout error, which the reader gets
-//!   after what is already queued if it ever reads again.
-//! - The terminal message ([`StreamSender::finish`]) never waits: it has its
-//!   own slot beside the queue, so the reply callback cannot block and a
-//!   stream always ends with one terminal message, never two.
+//! - Up to [`STREAM_QUEUE_MESSAGES`] messages queue as they are. Past that, a
+//!   message is merged into the newest queued one where the two say the same
+//!   kind of thing: text deltas are appended (up to [`STREAM_COALESCE_BYTES`]
+//!   a merged delta), reasoning and tool-argument text likewise, and a
+//!   `(step, total)` tick replaces the previous tick. The concatenated text
+//!   and the order of events are unchanged; only the chunking is coarser. A
+//!   message that merges with nothing is queued after the others.
+//! - **Memory stays bounded by what the client has not read:** a stream holds
+//!   at most [`STREAM_UNREAD_BYTES`] of unread output. A reader that falls
+//!   further behind has its generation cancelled and its stream ended with a
+//!   terminal timeout error, after what is already queued.
+//! - **Stall policy.** A reader that has had output waiting for the stall
+//!   deadline and taken none of it has its generation cancelled the same way,
+//!   at the producer's next message.
+//! - The terminal message ([`StreamSender::finish`]) has its own slot beside
+//!   the queue, so the reply callback never waits either and a stream always
+//!   ends with one terminal message, never two.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -40,24 +46,33 @@ use crate::bridge::StreamMsg;
 use crate::error::ApiError;
 use crate::surface::Provider;
 
-/// The most messages one stream holds before its generation waits.
+/// The messages one stream queues as they are; past this, new messages merge
+/// into the newest queued one where they can.
 pub const STREAM_QUEUE_MESSAGES: usize = 64;
 
-/// The size up to which a waiting text delta is appended to the newest queued
-/// one instead of waiting. A queued delta is at most this plus one piece.
+/// The size up to which a text delta (or reasoning or tool-argument text) is
+/// appended to the newest queued one once the queue holds
+/// [`STREAM_QUEUE_MESSAGES`]. A merged piece is at most this plus one piece.
 pub const STREAM_COALESCE_BYTES: usize = 1024;
+
+/// The most unread output one stream holds. A client further behind than this
+/// has its generation cancelled: a reader that slow is not keeping up with any
+/// generation, and the server's memory per stream stays bounded however many
+/// streams are open. Generous because the producer no longer waits: a reader
+/// that pauses must not lose a long answer it is still reading.
+pub const STREAM_UNREAD_BYTES: usize = 4 << 20;
 
 /// The default stall deadline ([`crate::AppState::stream_stall`]): long enough
 /// for any client that is reading, short enough that an abandoned connection
-/// does not hold a lane.
+/// does not keep a generation running for nobody.
 pub const DEFAULT_STREAM_STALL: Duration = Duration::from_secs(30);
-
-/// How often a waiting sender looks at the cancel token, which has no way to
-/// wake it.
-const CANCEL_POLL: Duration = Duration::from_millis(50);
 
 struct State {
     items: VecDeque<StreamMsg>,
+    /// Bytes of output queued and not yet taken, by [`queued_bytes`].
+    unread: usize,
+    /// Since when the reader has had output waiting and taken none of it.
+    waiting_since: Option<Instant>,
     /// The terminal message, handed out after every queued one.
     terminal: Option<StreamMsg>,
     /// A terminal message has been accepted; nothing more is queued.
@@ -70,10 +85,9 @@ struct State {
 
 struct Shared {
     state: Mutex<State>,
-    /// Signalled when room appears or the receiver goes.
-    space: Condvar,
     receiver: AtomicWaker,
     capacity: usize,
+    unread_limit: usize,
     stall: Duration,
     cancel: CancelToken,
     provider: Provider,
@@ -83,21 +97,31 @@ impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// End the stream with `error` after what is queued and cancel its generation.
+    fn end_with(&self, mut state: MutexGuard<'_, State>, error: ApiError, why: String) {
+        state.ended = true;
+        state.terminal = Some(StreamMsg::Err(error));
+        drop(state);
+        self.cancel.cancel();
+        self.receiver.wake();
+        residency::log::info(&format!("{:?} stream: {why}; generation cancelled", self.provider));
+    }
 }
 
 /// Opens a stream queue for one request. `cancel` is the request's token:
-/// the sender stops when it fires, and fires it when the stall policy ends the
-/// stream.
+/// the sender stops when it fires, and fires it when the stall policy or the
+/// unread bound ends the stream.
 pub(crate) fn channel(provider: Provider, cancel: CancelToken, stall: Duration) -> (StreamSender, StreamReceiver) {
-    with_capacity(provider, cancel, stall, STREAM_QUEUE_MESSAGES)
+    with_bounds(provider, cancel, stall, STREAM_QUEUE_MESSAGES, STREAM_UNREAD_BYTES)
 }
 
-fn with_capacity(provider: Provider, cancel: CancelToken, stall: Duration, capacity: usize) -> (StreamSender, StreamReceiver) {
+fn with_bounds(provider: Provider, cancel: CancelToken, stall: Duration, capacity: usize, unread_limit: usize) -> (StreamSender, StreamReceiver) {
     let shared = Arc::new(Shared {
-        state: Mutex::new(State { items: VecDeque::with_capacity(capacity), terminal: None, ended: false, receiver_gone: false, senders: 1 }),
-        space: Condvar::new(),
+        state: Mutex::new(State { items: VecDeque::with_capacity(capacity), unread: 0, waiting_since: None, terminal: None, ended: false, receiver_gone: false, senders: 1 }),
         receiver: AtomicWaker::new(),
         capacity,
+        unread_limit,
         stall,
         cancel,
         provider,
@@ -105,8 +129,60 @@ fn with_capacity(provider: Provider, cancel: CancelToken, stall: Duration, capac
     (StreamSender { shared: Arc::clone(&shared) }, StreamReceiver { shared })
 }
 
-/// The producing end, held by the job's callbacks. Blocking: use it from a
-/// worker thread, never from an async task.
+/// The output bytes `msg` stands for, for the unread bound: its text where it
+/// carries text, a small constant otherwise. An estimate of memory, never sent.
+fn queued_bytes(msg: &StreamMsg) -> usize {
+    ENVELOPE_BYTES
+        + match msg {
+            StreamMsg::Delta(text) => text.len(),
+            StreamMsg::Event(ev) => ev.get("text").and_then(serde_json::Value::as_str).map_or(ENVELOPE_BYTES, str::len),
+            _ => 0,
+        }
+}
+
+/// What [`queued_bytes`] charges every message beyond its text.
+const ENVELOPE_BYTES: usize = 32;
+
+/// The text of an event that may be appended to `newest`: reasoning onto
+/// reasoning, a tool call's argument text onto the same call's.
+fn mergeable_text<'a>(newest: &serde_json::Value, ev: &'a serde_json::Value) -> Option<&'a str> {
+    let kind = ev.get("kind")?.as_str()?;
+    let same = newest.get("kind")?.as_str()? == kind
+        && match kind {
+            "reasoning" => true,
+            "tool_call_args" => newest.get("index").is_some() && newest.get("index") == ev.get("index"),
+            _ => false,
+        };
+    same.then(|| ev.get("text")?.as_str()).flatten()
+}
+
+/// Merge `msg` into `newest` where they say the same kind of thing; `msg` back when they do not.
+fn merge(newest: &mut StreamMsg, msg: StreamMsg) -> Result<(), StreamMsg> {
+    match (newest, msg) {
+        (StreamMsg::Delta(queued), StreamMsg::Delta(piece)) if queued.len() < STREAM_COALESCE_BYTES => {
+            queued.push_str(&piece);
+            Ok(())
+        }
+        (StreamMsg::Event(queued), StreamMsg::Event(ev)) => {
+            let fits = queued.get("text").and_then(serde_json::Value::as_str).is_some_and(|t| t.len() < STREAM_COALESCE_BYTES);
+            match mergeable_text(queued, &ev).filter(|_| fits).map(str::to_owned) {
+                Some(piece) => {
+                    let text = queued.get("text").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned() + &piece;
+                    queued["text"] = serde_json::Value::String(text);
+                    Ok(())
+                }
+                None => Err(StreamMsg::Event(ev)),
+            }
+        }
+        (StreamMsg::Progress(step, total), StreamMsg::Progress(s, t)) => {
+            (*step, *total) = (s, t);
+            Ok(())
+        }
+        (_, msg) => Err(msg),
+    }
+}
+
+/// The producing end, held by the job's callbacks. Never blocks.
 pub(crate) struct StreamSender {
     shared: Arc<Shared>,
 }
@@ -132,50 +208,57 @@ impl Drop for StreamSender {
 }
 
 impl StreamSender {
-    /// Queues `msg`, waiting for room. `false` when the stream takes nothing
-    /// more (the reader went, the request was cancelled, the stream ended or
-    /// stalled), and `msg` is dropped; the generation should stop.
+    /// Queues `msg` without waiting. `false` when the stream takes nothing
+    /// more (the reader went, the request was cancelled, the stream ended, or
+    /// this message found the reader stalled or too far behind), and `msg` is
+    /// dropped; the generation should stop.
     pub(crate) fn send(&self, msg: StreamMsg) -> bool {
         let shared = &*self.shared;
         let mut state = shared.lock();
-        let mut waiting_since: Option<Instant> = None;
-        loop {
-            if state.ended || state.receiver_gone || shared.cancel.is_cancelled() {
-                return false;
-            }
-            if state.items.len() < shared.capacity {
-                state.items.push_back(msg);
-                drop(state);
-                shared.receiver.wake();
-                return true;
-            }
-            if let (StreamMsg::Delta(piece), Some(StreamMsg::Delta(newest))) = (&msg, state.items.back_mut()) {
-                if newest.len() < STREAM_COALESCE_BYTES {
-                    newest.push_str(piece);
-                    return true;
-                }
-            }
-            let waited = waiting_since.get_or_insert_with(Instant::now).elapsed();
-            if waited >= shared.stall {
-                state.ended = true;
-                state.terminal = Some(StreamMsg::Err(stalled(shared.provider, shared.stall)));
-                drop(state);
-                shared.cancel.cancel();
-                shared.receiver.wake();
-                residency::log::info(&format!("{:?} stream: the client read nothing for {:?}; generation cancelled", shared.provider, shared.stall));
-                return false;
-            }
-            state = shared.space.wait_timeout(state, CANCEL_POLL.min(shared.stall - waited)).unwrap_or_else(PoisonError::into_inner).0;
+        if state.ended || state.receiver_gone || shared.cancel.is_cancelled() {
+            return false;
         }
+        if state.waiting_since.is_some_and(|t| t.elapsed() >= shared.stall) {
+            let error = ApiError::failure(shared.provider, FailureClass::Timeout, format!("the client read none of the stream for {:?}; the generation was cancelled", shared.stall));
+            let why = format!("the client read nothing for {:?}", shared.stall);
+            shared.end_with(state, error, why);
+            return false;
+        }
+        let bytes = queued_bytes(&msg);
+        if state.unread + bytes > shared.unread_limit {
+            let error = ApiError::failure(shared.provider, FailureClass::Timeout, format!("the client fell more than {} bytes behind the stream; the generation was cancelled", shared.unread_limit));
+            let why = format!("the client fell more than {} bytes behind", shared.unread_limit);
+            shared.end_with(state, error, why);
+            return false;
+        }
+        state.waiting_since.get_or_insert_with(Instant::now);
+        let full = state.items.len() >= shared.capacity;
+        let unmerged = match state.items.back_mut() {
+            Some(newest) if full => merge(newest, msg).err(),
+            _ => Some(msg),
+        };
+        match unmerged {
+            Some(msg) => {
+                state.unread += bytes;
+                state.items.push_back(msg);
+            }
+            // A merged message adds its text, not a second envelope: what [`queued_bytes`] counts for the merged one.
+            None => state.unread += bytes - ENVELOPE_BYTES,
+        }
+        drop(state);
+        shared.receiver.wake();
+        true
     }
 
-    /// Queues `msg` only if there is room right now, for a message the next one
+    /// Queues `msg` only if the queue has room right now, for a message the next one
     /// supersedes (a fetch progress tick). `false` when it was dropped.
     pub(crate) fn offer(&self, msg: StreamMsg) -> bool {
         let mut state = self.shared.lock();
         if state.ended || state.receiver_gone || state.items.len() >= self.shared.capacity {
             return false;
         }
+        state.unread += queued_bytes(&msg);
+        state.waiting_since.get_or_insert_with(Instant::now);
         state.items.push_back(msg);
         drop(state);
         self.shared.receiver.wake();
@@ -183,8 +266,8 @@ impl StreamSender {
     }
 
     /// Ends the stream with `msg`, after everything queued. Never waits. A
-    /// stream that already ended (the stall policy wrote its own terminal
-    /// error) keeps its first terminal message and drops this one.
+    /// stream that already ended (the stall policy or the unread bound wrote its
+    /// own terminal error) keeps its first terminal message and drops this one.
     pub(crate) fn finish(&self, msg: StreamMsg) {
         let mut state = self.shared.lock();
         if state.ended {
@@ -195,11 +278,6 @@ impl StreamSender {
         drop(state);
         self.shared.receiver.wake();
     }
-}
-
-/// The terminal error of a stream whose reader stalled.
-fn stalled(provider: Provider, stall: Duration) -> ApiError {
-    ApiError::failure(provider, FailureClass::Timeout, format!("the client read none of the stream for {stall:?}; the generation was cancelled"))
 }
 
 /// The consuming end, inside the response body.
@@ -214,8 +292,8 @@ impl StreamReceiver {
         self.shared.receiver.register(cx.waker());
         let mut state = self.shared.lock();
         if let Some(msg) = state.items.pop_front() {
-            drop(state);
-            self.shared.space.notify_all();
+            state.unread = state.unread.saturating_sub(queued_bytes(&msg));
+            state.waiting_since = (!state.items.is_empty()).then(Instant::now);
             return Poll::Ready(Some(msg));
         }
         if let Some(msg) = state.terminal.take() {
@@ -240,98 +318,158 @@ impl StreamReceiver {
 impl Drop for StreamReceiver {
     fn drop(&mut self) {
         self.shared.lock().receiver_gone = true;
-        self.shared.space.notify_all();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use serde_json::json;
 
-    /// A producer that outruns its reader fills the queue to its capacity,
-    /// coalesces at most up to the limit, then waits; the reader still gets the
-    /// whole text in order, then the terminal message.
-    #[tokio::test]
-    async fn a_full_queue_holds_the_producer_and_loses_nothing() {
-        let (tx, mut rx) = with_capacity(Provider::OpenAI, CancelToken::armed(), Duration::from_secs(30), 4);
-        let sent = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&sent);
-        let producer = std::thread::spawn(move || {
-            for i in 0..2000 {
-                assert!(tx.send(StreamMsg::Delta(format!("{i:04} "))));
-                counter.fetch_add(1, Ordering::SeqCst);
-            }
-            tx.finish(StreamMsg::Progress(1, 1));
-        });
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let held = sent.load(Ordering::SeqCst);
-        assert!(held < 2000, "the producer waits for the reader");
-        assert_eq!(rx.queued(), 4, "the queue is full and no fuller");
-        // Four single deltas, the newest then coalesced up to the limit.
-        assert!(held <= 4 + STREAM_COALESCE_BYTES / 5 + 1, "{held} deltas taken by a 4-message queue");
+    fn drain(rx: &mut StreamReceiver) -> Vec<StreamMsg> {
+        let waker = futures::task::noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        let mut out = Vec::new();
+        while let Poll::Ready(Some(msg)) = rx.poll_recv(&mut cx) {
+            out.push(msg);
+        }
+        out
+    }
+
+    /// A producer far ahead of its reader is never held: every send returns at
+    /// once, the queue merges deltas past its capacity, and the reader still
+    /// gets the whole text in order, then the terminal message.
+    #[test]
+    fn a_reader_that_takes_nothing_never_holds_the_producer_and_loses_nothing() {
+        let (tx, mut rx) = with_bounds(Provider::OpenAI, CancelToken::armed(), Duration::from_secs(30), 4, STREAM_UNREAD_BYTES);
+        let started = Instant::now();
+        for i in 0..2000 {
+            assert!(tx.send(StreamMsg::Delta(format!("{i:04} "))), "send {i} is refused");
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "the producer never waits for the reader");
+        tx.finish(StreamMsg::Progress(1, 1));
+        // Four single deltas, then merged ones of about the coalescing size.
+        assert!(rx.queued() <= 4 + 2000 * 5 / STREAM_COALESCE_BYTES + 1, "{} messages queued", rx.queued());
 
         let mut got = String::new();
-        let terminal = loop {
-            match rx.recv().await.expect("the stream ends with its terminal message") {
-                StreamMsg::Delta(t) => {
-                    assert!(t.len() <= STREAM_COALESCE_BYTES + 5);
-                    got.push_str(&t);
-                }
-                other => break other,
-            }
-        };
+        let msgs = drain(&mut rx);
+        let (terminal, deltas) = msgs.split_last().expect("messages");
+        for m in deltas {
+            let StreamMsg::Delta(t) = m else { panic!("only deltas before the terminal message") };
+            assert!(t.len() <= STREAM_COALESCE_BYTES + 5);
+            got.push_str(t);
+        }
         assert!(matches!(terminal, StreamMsg::Progress(1, 1)));
-        assert!(rx.recv().await.is_none());
-        producer.join().unwrap();
         assert_eq!(got, (0..2000).map(|i| format!("{i:04} ")).collect::<String>());
     }
 
-    /// A producer whose reader takes nothing for the stall deadline cancels the
-    /// request and ends the stream with a timeout error; the reply that follows
-    /// is not a second terminal message.
-    #[tokio::test]
-    async fn a_stalled_reader_cancels_the_request_and_gets_one_timeout() {
-        let token = CancelToken::armed();
-        let (tx, mut rx) = with_capacity(Provider::OpenAI, token.clone(), Duration::from_millis(100), 2);
-        let producer = std::thread::spawn(move || {
-            let mut sent = 0;
-            while tx.send(StreamMsg::Event(serde_json::json!({"n": sent}))) {
-                sent += 1;
-            }
-            tx.finish(StreamMsg::Progress(9, 9));
-            sent
-        });
-        let sent = producer.join().unwrap();
-        assert_eq!(sent, 2, "events do not coalesce: the queue took two");
-        assert!(token.is_cancelled(), "the stall cancels the generation");
-        assert!(matches!(rx.recv().await, Some(StreamMsg::Event(_))));
-        assert!(matches!(rx.recv().await, Some(StreamMsg::Event(_))));
-        match rx.recv().await {
-            Some(StreamMsg::Err(e)) => assert_eq!(e.body()["error"]["code"], "timeout"),
-            _ => panic!("expected the stall's timeout error"),
+    /// Past capacity, reasoning text merges into reasoning text and a tick
+    /// replaces a tick; an event that says something else keeps its place.
+    #[test]
+    fn events_merge_only_with_events_of_their_kind() {
+        let (tx, mut rx) = with_bounds(Provider::OpenAI, CancelToken::armed(), Duration::from_secs(30), 1, STREAM_UNREAD_BYTES);
+        assert!(tx.send(StreamMsg::Event(json!({"kind": "reasoning", "text": "a"}))));
+        assert!(tx.send(StreamMsg::Event(json!({"kind": "reasoning", "text": "b"}))));
+        assert!(tx.send(StreamMsg::Event(json!({"kind": "tool_call_start", "index": 0, "name": "f"}))));
+        assert!(tx.send(StreamMsg::Event(json!({"kind": "tool_call_args", "index": 0, "text": "{"}))));
+        assert!(tx.send(StreamMsg::Event(json!({"kind": "tool_call_args", "index": 0, "text": "}"}))));
+        assert!(tx.send(StreamMsg::Event(json!({"kind": "tool_call_args", "index": 1, "text": "x"}))));
+        let got: Vec<serde_json::Value> = drain(&mut rx)
+            .into_iter()
+            .map(|m| match m {
+                StreamMsg::Event(ev) => ev,
+                _ => panic!("only events were sent"),
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                json!({"kind": "reasoning", "text": "ab"}),
+                json!({"kind": "tool_call_start", "index": 0, "name": "f"}),
+                json!({"kind": "tool_call_args", "index": 0, "text": "{}"}),
+                json!({"kind": "tool_call_args", "index": 1, "text": "x"}),
+            ]
+        );
+
+        let (tx, mut rx) = with_bounds(Provider::OpenAI, CancelToken::armed(), Duration::from_secs(30), 1, STREAM_UNREAD_BYTES);
+        for step in 0..5 {
+            assert!(tx.send(StreamMsg::Progress(step, 5)));
         }
-        assert!(rx.recv().await.is_none(), "the late reply is dropped");
+        assert!(matches!(drain(&mut rx)[..], [StreamMsg::Progress(4, 5)]));
     }
 
-    /// A waiting producer is released at once when the reader goes or the
-    /// request is cancelled, long before the stall deadline.
+    /// A reader that has had output waiting for the stall deadline and taken
+    /// none of it gets its generation cancelled at the next message, then what
+    /// was queued and one timeout error; the reply that follows is not a
+    /// second terminal message.
     #[test]
-    fn a_waiting_producer_is_released_by_a_disconnect_or_a_cancel() {
+    fn a_stalled_reader_cancels_the_request_and_gets_one_timeout() {
+        let token = CancelToken::armed();
+        let (tx, mut rx) = with_bounds(Provider::OpenAI, token.clone(), Duration::from_millis(100), 2, STREAM_UNREAD_BYTES);
+        assert!(tx.send(StreamMsg::Event(json!({"n": 0}))));
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(!tx.send(StreamMsg::Event(json!({"n": 1}))), "the stalled stream takes nothing more");
+        assert!(token.is_cancelled(), "the stall cancels the generation");
+        tx.finish(StreamMsg::Progress(9, 9));
+        let msgs = drain(&mut rx);
+        assert!(matches!(msgs[0], StreamMsg::Event(_)));
+        match &msgs[1] {
+            StreamMsg::Err(e) => assert_eq!(e.body()["error"]["code"], "timeout"),
+            _ => panic!("expected the stall's timeout error"),
+        }
+        assert_eq!(msgs.len(), 2, "the late reply is dropped");
+    }
+
+    /// A reader that keeps taking, however slowly, is never stalled.
+    #[test]
+    fn a_reader_that_keeps_reading_is_never_stalled() {
+        let token = CancelToken::armed();
+        let (tx, mut rx) = with_bounds(Provider::OpenAI, token.clone(), Duration::from_millis(100), 2, STREAM_UNREAD_BYTES);
+        for i in 0..8 {
+            assert!(tx.send(StreamMsg::Delta(format!("{i}"))));
+            assert!(tx.send(StreamMsg::Delta(format!("{i}"))));
+            std::thread::sleep(Duration::from_millis(60));
+            assert_eq!(drain(&mut rx).len(), 2, "both deltas are taken");
+        }
+        assert!(!token.is_cancelled());
+    }
+
+    /// A reader further behind than the unread bound has its generation
+    /// cancelled and gets a timeout error after what is queued: a stream's
+    /// memory is bounded whatever its producer does.
+    #[test]
+    fn a_reader_past_the_unread_bound_is_cancelled() {
+        let token = CancelToken::armed();
+        let limit = 4096;
+        let (tx, mut rx) = with_bounds(Provider::OpenAI, token.clone(), Duration::from_secs(30), 4, limit);
+        let mut sent = 0;
+        while tx.send(StreamMsg::Delta("0123456789".into())) {
+            sent += 10;
+            assert!(sent <= limit, "the stream took more than its bound");
+        }
+        assert!(token.is_cancelled());
+        let msgs = drain(&mut rx);
+        let text: usize = msgs.iter().map(|m| if let StreamMsg::Delta(t) = m { t.len() } else { 0 }).sum();
+        assert_eq!(text, sent, "everything accepted is delivered");
+        match msgs.last() {
+            Some(StreamMsg::Err(e)) => assert_eq!(e.body()["error"]["code"], "timeout"),
+            _ => panic!("expected the unread bound's timeout error"),
+        }
+    }
+
+    /// The stream refuses more once the reader went or the request was cancelled.
+    #[test]
+    fn a_disconnect_or_a_cancel_refuses_further_messages() {
         for disconnect in [true, false] {
             let token = CancelToken::armed();
-            let (tx, rx) = with_capacity(Provider::OpenAI, token.clone(), Duration::from_secs(60), 1);
+            let (tx, rx) = with_bounds(Provider::OpenAI, token.clone(), Duration::from_secs(60), 1, STREAM_UNREAD_BYTES);
             assert!(tx.send(StreamMsg::Progress(0, 1)));
-            let started = Instant::now();
-            let producer = std::thread::spawn(move || tx.send(StreamMsg::Progress(1, 1)));
-            std::thread::sleep(Duration::from_millis(100));
             if disconnect {
                 drop(rx);
             } else {
                 token.cancel();
             }
-            assert!(!producer.join().unwrap(), "the waiting message is refused");
-            assert!(started.elapsed() < Duration::from_secs(5));
+            assert!(!tx.send(StreamMsg::Progress(1, 1)), "the message is refused");
         }
     }
 
@@ -339,7 +477,7 @@ mod tests {
     /// ran) end the stream instead of leaving the reader waiting.
     #[tokio::test]
     async fn the_stream_ends_when_every_sender_is_gone() {
-        let (tx, mut rx) = with_capacity(Provider::OpenAI, CancelToken::armed(), Duration::from_secs(30), 4);
+        let (tx, mut rx) = with_bounds(Provider::OpenAI, CancelToken::armed(), Duration::from_secs(30), 4, STREAM_UNREAD_BYTES);
         let second = tx.clone();
         assert!(second.send(StreamMsg::Progress(0, 1)));
         drop(tx);
@@ -348,10 +486,10 @@ mod tests {
         assert!(rx.recv().await.is_none());
     }
 
-    /// A tick offered to a full queue is dropped rather than waited for.
+    /// A tick offered to a full queue is dropped rather than queued.
     #[test]
     fn an_offered_tick_never_waits() {
-        let (tx, _rx) = with_capacity(Provider::OpenAI, CancelToken::armed(), Duration::from_secs(30), 1);
+        let (tx, _rx) = with_bounds(Provider::OpenAI, CancelToken::armed(), Duration::from_secs(30), 1, STREAM_UNREAD_BYTES);
         assert!(tx.offer(StreamMsg::Progress(0, 2)));
         assert!(!tx.offer(StreamMsg::Progress(1, 2)));
     }

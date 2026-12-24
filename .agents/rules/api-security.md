@@ -111,11 +111,13 @@ them, so treat all request input as hostile.
 - [ ] Cancel-on-disconnect actually frees compute: a dropped SSE/response cancels the
       job (the `CancelGuard`/`CancelToken` reaches the running action, which polls it).
       Verify a disconnected client's generation stops within ~one step.
-- [ ] No stream buffers without bound for a slow reader: every SSE route reads its
-      job through `crate::stream_queue` (bounded, delta coalescing, the stall policy
-      cancelling a generation whose client reads nothing for
-      `ConnectionLimits::stream_stall`), never an unbounded channel, and a fetch
-      progress tick is dropped rather than queued past it.
+- [ ] No stream buffers without bound for a slow reader, and no reader holds a lane:
+      every SSE route reads its job through `crate::stream_queue` (a producer that
+      never waits, merging past the queue size, `STREAM_UNREAD_BYTES` of unread output
+      at most, the stall policy cancelling a generation whose client reads nothing for
+      `ConnectionLimits::stream_stall`), never an unbounded channel or a blocking
+      send from a progress callback (a batching lane calls every request's callback
+      from one loop), and a fetch progress tick is dropped rather than queued past it.
       `crates/apiserve/tests/it/backpressure.rs` pins each.
 - [ ] An auto-fetch waits under the request's cancel token
       (`Executor::ensure_model`): requests for one model share one fetch, a

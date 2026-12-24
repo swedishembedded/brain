@@ -31,7 +31,7 @@ use crate::error::ApiError;
 use crate::hooks::{Call, CallResult, Ticket};
 use crate::state::{AppState, JobRegistry};
 use crate::stream_queue::{self, StreamReceiver, StreamSender};
-pub use crate::stream_queue::{DEFAULT_STREAM_STALL, STREAM_COALESCE_BYTES, STREAM_QUEUE_MESSAGES};
+pub use crate::stream_queue::{DEFAULT_STREAM_STALL, STREAM_COALESCE_BYTES, STREAM_QUEUE_MESSAGES, STREAM_UNREAD_BYTES};
 use crate::surface::Provider;
 
 /// Refuse a training action on a surface that does not train. Every dispatch
@@ -772,9 +772,10 @@ impl StreamedJob<'_> {
     /// The job, its progress and reply feeding `tx`, plus the signal that it was
     /// admitted onto a lane.
     ///
-    /// The progress callback waits while the queue is full ([`StreamSender::send`]); the
-    /// reply never waits and settles `pending` itself, on the job's own thread, so the
-    /// call is settled exactly once whether or not the client is still reading.
+    /// Neither callback waits for the reader ([`StreamSender::send`]): a batching lane
+    /// calls every request's progress from one loop. The reply settles `pending` itself,
+    /// on the job's own thread, so the call is settled exactly once whether or not the
+    /// client is still reading.
     fn build(&self, inv: Invocation, pending: Pending, tx: StreamSender) -> (Job, oneshot::Receiver<()>) {
         let (admit_tx, admit_rx) = oneshot::channel::<()>();
         let tx_progress = tx.clone();
@@ -782,8 +783,8 @@ impl StreamedJob<'_> {
         let (provider, forward_steps, model) = (self.provider, self.forward_steps, self.model.to_string());
         let job = Job::new(self.model.to_string(), self.action.to_string(), inv)
             .on_progress(move |p| {
-                // A refused message means the stream is over (the reader went or stalled, or the request was
-                // cancelled); the cancel token the model polls says the same, so nothing more is done here.
+                // A refused message means the stream is over (the reader went, stalled or fell too far behind, or
+                // the request was cancelled); the cancel token the model polls says the same, so nothing more is done here.
                 if let Some(piece) = p.delta {
                     tx_progress.send(StreamMsg::Delta(piece));
                 } else if let Some(ev) = p.event {

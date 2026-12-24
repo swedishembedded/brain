@@ -139,13 +139,14 @@ launches a local qwen3 Anthropic surface and points Claude Code at it.
   `content_block_start → content_block_delta* → content_block_stop`, then
   `message_delta → message_stop`; OpenAI/OpenRouter emit `chat.completion.chunk`s
   (`text_completion` objects on `/completions`) ending in `data: [DONE]`. Client disconnect
-  cancels the running job (frees the lane). A stream holds at most 64 queued events: a
-  client that reads more slowly than the model generates holds the generation back
-  rather than growing server memory, and text deltas waiting on a full queue are merged
-  into the newest queued one (up to 1 KiB), so chunks get larger but the concatenated
-  text and the order of events are unchanged. A client that reads nothing for 30 s <!-- perf-number: stall deadline default of the server -->
-  (`ConnectionLimits::stream_stall`) while the generation waits has it cancelled; its
-  stream ends with an `error` event whose code is `timeout`. Every SSE stream emits a comment keepalive
+  cancels the running job (frees the lane). A client that reads more slowly than the
+  model generates never holds the generation back, its own or any other request's: past
+  64 queued events, text deltas (and reasoning and tool-argument text) are merged into <!-- perf-number: queue size constant of the server -->
+  the newest queued one (up to 1 KiB each), so chunks get larger but the concatenated <!-- perf-number: merge size constant of the server -->
+  text and the order of events are unchanged. A stream holds at most 4 MiB of unread <!-- perf-number: unread bound constant of the server -->
+  output, and a client that has had output waiting for 30 s and read none of it <!-- perf-number: stall deadline default of the server -->
+  (`ConnectionLimits::stream_stall`): past either, its generation is cancelled and its
+  stream ends, after what was queued, with an `error` event whose code is `timeout`. Every SSE stream emits a comment keepalive
   (`: keepalive`) roughly every 15 s while the model is silent - a long local prefill can <!-- perf-number: keepalive interval constant of the server -->
   be minutes without a real event, and idle-watchdog clients need bytes to stay attached.
 - **Reasoning.** A reasoning model's thinking is kept apart from its answer:
