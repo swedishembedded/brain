@@ -338,6 +338,14 @@ pub struct StModel {
     pub shapes: HashMap<String, Vec<usize>>,
 }
 
+/// The value [`StModel::config`] reads back from a header written from `value`: its text parsed again. A reader that
+/// compares what a file holds with a value it built itself compares against this, not `value`: unless every build of
+/// the program parses floats exactly (serde_json's `float_roundtrip`, enabled only when a crate in the build asks for
+/// it), the parse of a printed f32-derived number can land one ulp away, and the comparison would refuse its own file.
+pub fn as_stored(value: &Value) -> Value {
+    serde_json::from_str(&value.to_string()).unwrap_or(Value::Null)
+}
+
 impl StModel {
     /// The model config, parsed from `brain.config` (or `Null` if absent).
     pub fn config(&self) -> Value {

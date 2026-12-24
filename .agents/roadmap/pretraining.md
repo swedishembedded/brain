@@ -679,6 +679,10 @@ Done (WP-02 token data, data part of WP-09):
   applying an unagreed step, the newest committed generation is the step before with equal, verifying files on both
   ranks, and the restarted job ends on the uninterrupted run's weights bit for bit (`qwen3`
   `it::pretrain_faults`, the shared `conformance_faults` harness).
+- Exact resume compares a saved header with the value it would read back (`checkpoint::st::as_stored`), not the value
+  built in memory (2026-12-24): serde_json parses floats exactly only when a crate in the build enables
+  `float_roundtrip`, so a binary without one (the `qwen3` test binary) refused its own state of a run with AdamW's
+  beta2 0.999 one ulp away. The B-035 fault test is its regression.
 - PT-B23 host-star all-to-all (B-030 part, 2026-12-24): `NetworkCollective::all_to_all_v` packs a rank's parts with
   their lengths into one payload, the coordinator regroups them by destination in sender order and returns each
   worker its own (two frames per worker per op; a payload whose lengths do not add up is refused); a job's

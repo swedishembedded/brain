@@ -2561,7 +2561,9 @@ fn load_train_state<M: Model>(model: &M, path: &Path, opts: &FitOpts, identity: 
     if header.get("format").and_then(|f| f.as_str()) != Some(TRAIN_STATE_FORMAT) {
         return Err(invalid(format!("not a {TRAIN_STATE_FORMAT} training state")));
     }
-    let fingerprint = schedule_fingerprint(opts);
+    // Compared as read back from text (`checkpoint::st::as_stored`): the header went through a print and a parse.
+    let fingerprint = checkpoint::st::as_stored(&schedule_fingerprint(opts));
+    let identity = &checkpoint::st::as_stored(identity);
     if header.get("opts") != Some(&fingerprint) {
         return Err(invalid(format!("saved by a run with different training options ({}); resuming it would not continue that run", differences(header.get("opts"), &fingerprint))));
     }
