@@ -144,6 +144,13 @@ the queue; `a_quiet_caller_starts_ahead_of_a_loud_callers_queue` is red under ar
   from the token stream), so a cancelled request was concluded only after its prompt was read and its first token
   decoded. It now asks every open request, so the same run is idle after 0.94, 1.04 and 0.94 s. A reset in the
   decode phase (25 s in) released in 1.27 s before the change. `cancel_waiting.rs` is red under the old pass.
+- A worker-hosted Qwen3 was never placed on a free 24 GB card: `brain serve --worker-hosted qwen3` sized the model to the
+  card less the reserve, then charged its worker's device context on top, so Qwen3-1.7B was `UNSERVABLE` at 22248 MiB
+  against 22057 MiB and every request waited out the admit deadline. The hosted model is now sized to the card less
+  that context (`beside_worker`). Kill test on gpu0 (one run, valid, gpu0 idle with 331 MiB foreign): 16 streams in
+  flight when the worker was killed with SIGKILL each ended with an explicit error event 0.4 s later naming the lost
+  worker, the card was quarantined until its probe passed, and the first fresh request was answered 7.4 s after the
+  kill (a cold rebuild of the model in a new worker, 6 s of it); the next 4 requests ran as before.
 - Open (security): the prefix cache is keyed by adapter namespace and tokens, so callers of one server share cache hits;
   a caller can learn by timing whether another sent a prompt. `--caller` isolates jobs and budgets, not the cache. A
   per-caller KV namespace needs the namespace to stop doubling as the adapter's identity in the bank.

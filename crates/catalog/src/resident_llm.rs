@@ -931,6 +931,13 @@ impl WeightHost for QwenResident {
     }
 }
 
+/// The card budget a Qwen3 instance sizes itself to. A hosted instance is charged its worker's own device context beside
+/// what it holds ([`residency::supervised::WORKER_DEVICE_CONTEXT_BYTES`]), so it is sized to the card less that context:
+/// sized to the whole card it would exceed it by exactly the context and never be placed.
+fn beside_worker(budget: Option<u64>, hosted: bool) -> Option<u64> {
+    budget.map(|bytes| if hosted { bytes.saturating_sub(residency::supervised::WORKER_DEVICE_CONTEXT_BYTES) } else { bytes })
+}
+
 impl QwenResident {
     /// The resident `--checkpoint` selects, `None` when no checkpoint was
     /// named. `cfg` carries every serving-policy flag `brain serve` parsed.
@@ -984,7 +991,10 @@ impl QwenResident {
         Self::build(path, card.id.clone(), Some(card.id.clone()), tokenizer.unwrap_or_default(), architecture, cfg)
     }
 
-    fn build(path: &str, id: String, base_id: Option<String>, tokenizer: &str, architecture: Option<String>, cfg: QwenServeConfig) -> QwenResident {
+    fn build(path: &str, id: String, base_id: Option<String>, tokenizer: &str, architecture: Option<String>, mut cfg: QwenServeConfig) -> QwenResident {
+        let hosted = cfg.worker_hosting.as_ref().is_some_and(|h| h.hosts(FAMILY));
+        cfg.card_budget_bytes = beside_worker(cfg.card_budget_bytes, hosted);
+        cfg.auto_budget_bytes = beside_worker(cfg.auto_budget_bytes, hosted);
         let serve = Arc::new(cfg.clone());
         let weights = qwen3_weight_policy(path, cfg.weight_format.as_ref(), cfg.auto_budget_bytes);
         let mut chosen = Vec::new();
@@ -1813,6 +1823,15 @@ impl Frontend for QwenFrontend<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_hosted_instance_is_sized_to_the_card_less_its_workers_context() {
+        let context = residency::supervised::WORKER_DEVICE_CONTEXT_BYTES;
+        assert_eq!(super::beside_worker(Some(22 << 30), true), Some((22 << 30) - context));
+        assert_eq!(super::beside_worker(Some(22 << 30), false), Some(22 << 30), "in process it keeps the whole card");
+        assert_eq!(super::beside_worker(Some(context / 2), true), Some(0), "never below zero");
+        assert_eq!(super::beside_worker(None, true), None);
+    }
+
     use super::*;
 
     #[test]
