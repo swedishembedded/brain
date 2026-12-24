@@ -9,6 +9,32 @@ Scope: Training as a job of the serving process (`crates/trainjob`): `brain/trai
 
 
 
+## A tiny LoRA job through the served API on one P40 (Qwen3-0.6B, 2026-12-24)
+
+`brain serve --training` on gpu0 (CUDA, release build; gpu0 held 331 MiB for another process, no other work on it), a
+`train` job over `POST /v1/jobs`: supervised, rank 8, 8 steps of 4 accumulated micro-batches, 128 records of about 36
+tokens, `max_block` 128, a 16-record held-out set scored every 4 steps. Three jobs on one server (a cold model read,
+the same with a checkpoint every 2 steps, a warm one); every frame's `work` and the job's `account.phases_secs` read, the
+card's utilisation sampled every 200 ms by the client.
+
+- A steady step is 0.53 s: forward 0.128 s, backward 0.255 s, and 0.145-0.16 s the step's remainder
+  (`work.optimizer_s`, which is what the objective did not time: zeroing, AdamW and the wait for the device, so it holds
+  the device's tail of the backward, not only the update). `prepare_s` is 3e-5 s: tokenization and staging take 0.0 s
+  beside the model load. 324 tokens are computed a step for 286 that count (12 % padding), 530 optimizer tokens a second.
+- The card is 93-94 % busy over the step window of the jobs without a checkpoint (idle 6-7 %). A step that evaluates
+  takes 1.07 s, an evaluation costing as much as a step.
+- Around the steps: loading the base 25.0 s the first time (the store is on a spinning disk) and 4.4-4.5 s from the page
+  cache; finishing the job 4.3, 5.6 and 4.4 s; so the steps are 12.5 to 30 % of the job (`outside_optimizer_steps_share`
+  0.875, 0.776, 0.696) and the card averages 27 %, 50 % and 66 % busy over a whole job.
+- A checkpoint every 2 steps costs 3.77 s over 4 saves (0.94 s each, 1.8 steps): the card is 56 % busy over that job's
+  step window.
+- Peak device memory of a step `device_peak_bytes` 2.96 GB (3365 MiB on the card with the other process's 331).
+- Not measured: gradient communication (one card; gpu1 was held by another process), the host-to-device copy apart from
+  the forward, a checkpoint read (no resume was run).
+- Ranked by what a short job pays: loading the base, finishing the job (the final held-out score and the adapter's
+  publication), a checkpoint's synchronous write, padding, and an evaluation; the steps are not idle. Nothing was changed:
+  none of these is a cause with a located line yet, and each touches what a run's result is made of.
+
 ## Needs a GPU run or hardware
 
 - At `--max-batch 64` the 27B on one 96 GB card needs `--reserve-gb 16`; at
