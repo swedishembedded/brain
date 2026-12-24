@@ -56,9 +56,11 @@ pub struct QwenConfig {
     /// Hierarchical residual streams ([`model::hires`]): `Some(outer)` carries the residual stream, the embedding,
     /// the final norm and the head `outer` wide while every sublayer computes at `d_model`, reading the stream through
     /// a norm and a `[d_model, outer]` projection and writing back through a norm on its output and an
-    /// `[outer, d_model]` projection. `None` is the one-width decoder. The training forward and backward implement
-    /// it; the cached decode, the paged engine, LoRA, quantized boundaries and tiers, pipeline stages and the exports
-    /// refuse it by name ([`Self::check_one_residual_width`]).
+    /// `[outer, d_model]` projection. `None` is the one-width decoder. The training forward and backward, the cached
+    /// decode (steps, chunked prefill, a decode-only build) and the `transformers` export (brain's
+    /// `hires_outer_width` beside the stream tensors, read back by [`crate::hf::decoder_config`]) implement it; the
+    /// paged engine, LoRA, quantized boundaries and tiers, pipeline stages and the GGUF and NPU exports refuse it by
+    /// name ([`Self::check_one_residual_width`]).
     pub hires: Option<u32>,
 }
 
@@ -332,12 +334,12 @@ impl QwenConfig {
     }
 
     /// Refuses a configuration whose `path` assumes one residual width: HiRes streams are implemented by the
-    /// training forward and backward only.
+    /// training forward and backward, the cached decode and the `transformers` export only.
     pub fn check_one_residual_width(&self, path: &str) -> Result<(), String> {
         match self.hires {
             None => Ok(()),
             Some(outer) => Err(format!(
-                "{path}: this checkpoint carries HiRes residual streams ({outer} wide around a {}-wide model, `hires_outer_width`), which {path} does not implement; they are implemented by the training forward and backward only",
+                "{path}: this checkpoint carries HiRes residual streams ({outer} wide around a {}-wide model, `hires_outer_width`), which {path} does not implement; they are implemented by the training forward and backward, the cached decode and the transformers export only",
                 self.d_model
             )),
         }

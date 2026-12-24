@@ -210,17 +210,19 @@ Two configuration fields change the trained model:
   `1/head_dim` logit scale instead of `1/sqrt(head_dim)`. The training
   forward and backward, the cached decode and the paged engine apply it; the
   GGUF and NPU exports refuse such a checkpoint by name.
-- `hires_outer_width: W` (brain-format checkpoints only; `init_model` writes
-  one when its `config` names it): HiRes residual
+- `hires_outer_width: W` (`init_model` writes one when its `config` names
+  it; a `transformers` export writes it into `config.json` beside the stream
+  tensors, which brain reads back and no `transformers` class implements): HiRes residual
   streams. The residual stream, the embedding, the final norm and the head
   are `W` wide; each attention and MLP sublayer keeps `d_model`, reading the
   stream through an RMSNorm and a `[d_model, W]` projection
   (`blocks.L.hires_attn.read*`, `blocks.L.hires_mlp.read*`) and writing back
   through an RMSNorm on its output and a `[W, d_model]` projection
-  (`...write*`). A plain fp32 full build of the whole model only: LoRA,
-  quantized weights or boundaries, pipeline stages, resident builds,
-  auxiliary objectives, the cached decode, the paged engine and the
-  `transformers`, GGUF and NPU exports refuse it.
+  (`...write*`). A plain fp32 full build of the whole model, which the
+  cached decode (token steps, chunked prefill, a decode-only build) also
+  runs: LoRA, quantized weights or boundaries, pipeline stages, resident
+  builds, auxiliary objectives, the paged engine and the GGUF and NPU
+  exports refuse it.
 
 ### LoRA adapters
 

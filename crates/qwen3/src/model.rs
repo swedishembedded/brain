@@ -1486,11 +1486,6 @@ impl Qwen {
             tiers.describe()
         );
         assert!(!(decode_only && train), "decode-only build is inference-only");
-        if decode_only {
-            if let Err(e) = cfg.check_one_residual_width("the cached decode") {
-                panic!("qwen3: {e}");
-            }
-        }
         // HiRes streams run in a plain fp32 batched build of the whole model: every other path assumes one width.
         if cfg.hires.is_some() {
             let refuse = |path: &str| cfg.check_one_residual_width(path).unwrap_or_else(|e| panic!("qwen3: {e}"));
@@ -4581,10 +4576,6 @@ impl Qwen {
 
     /// The decode KV cache, allocated on first use by a training build.
     fn kv_cache(&self) -> &KvCache {
-        // Every cached path (decode steps, chunked prefill) attends through this cache, over one residual width.
-        if let Err(e) = self.cfg.check_one_residual_width("the cached decode") {
-            panic!("qwen3: {e}");
-        }
         self.kv.get_or_init(|| KvCache::new(&self.gpu, self.cfg.n_layers, self.t as u64 * self.cfg.kv_dim() as u64))
     }
 
@@ -4630,7 +4621,7 @@ impl Qwen {
     /// `qwen`).
     pub fn step_mrope(&self, token_id: u32, cos: &[f32], sin: &[f32]) -> Vec<f32> {
         self.prefill_mrope(PrefillInput::Token(token_id), cos, sin, None);
-        self.gpu.read(&self.xn_final, self.cfg.d_model as usize)
+        self.gpu.read(&self.xn_final, self.cfg.residual_width() as usize)
     }
 
     /// One M-RoPE decode step that leaves its result ON THE DEVICE: the KV
@@ -4729,13 +4720,15 @@ impl Qwen {
                 // Only the last row's final norm is wanted: copy that row of
                 // the residual stream out (`proj` is free once the layers are
                 // done) and normalise it alone into `xn_final` row 0.
-                let last = &self.res[c.n_layers as usize];
-                s.push(g.step(COPY_COLS, &[last, &self.proj], &[1, d, d, (rows - 1) * d, d, 0], d));
-                s.push(self.rms_step(&self.proj, self.w("norm.weight"), &self.xn_final, d, 1));
+                // A HiRes stream's row is the outer width: it goes through the write scratch, free here too.
+                let (last, wd) = (&self.res[c.n_layers as usize], c.residual_width());
+                let row = self.hires.as_ref().map_or(&self.proj, |h| &h.wout);
+                s.push(g.step(COPY_COLS, &[last, row], &[1, wd, wd, (rows - 1) * wd, wd, 0], wd));
+                s.push(self.rms_step(row, self.w("norm.weight"), &self.xn_final, wd, 1));
             }
             g.submit(&[], &s);
         }
-        g.read(&self.xn_final, d as usize)
+        g.read(&self.xn_final, c.residual_width() as usize)
     }
 
     /// Rows the next prefill chunk at absolute position `start` may hold: the
@@ -4785,7 +4778,7 @@ impl Qwen {
     /// never `self.res[0]`/`self.tokens`' own decode-path role, so this has
     /// no effect on a subsequent [`Self::step`]/[`Self::step_embed`] call.
     pub fn embed_row(&self, token_id: u32) -> Vec<f32> {
-        let d = self.cfg.d_model;
+        let d = self.cfg.residual_width();
         self.gpu.write(&self.tokens, &[token_id]);
         let out = self.gpu.storage(d as u64);
         self.gpu.submit(&[], &self.embed_tiled(&self.gpu, &out, 1));
@@ -4799,7 +4792,7 @@ impl Qwen {
     /// before this parameter existed, unchanged).
     pub fn step_embed_mrope(&self, embed: &[f32], cos: &[f32], sin: &[f32], deepstack_row: Option<u32>) -> Vec<f32> {
         self.prefill_mrope(PrefillInput::Embed(embed), cos, sin, deepstack_row);
-        self.gpu.read(&self.xn_final, self.cfg.d_model as usize)
+        self.gpu.read(&self.xn_final, self.cfg.residual_width() as usize)
     }
 
     /// Record + run the incremental decode tape for one token at absolute `pos`.
@@ -4811,7 +4804,7 @@ impl Qwen {
     /// path every existing caller already uses.
     fn decode_at(&self, token_id: Option<u32>, pos: u32, mrope: Option<(&DeviceBuffer, &DeviceBuffer)>, deepstack_row: Option<u32>) -> Vec<f32> {
         self.decode_submit(token_id, pos, mrope, deepstack_row);
-        self.gpu.read(&self.xn_final, self.cfg.d_model as usize)
+        self.gpu.read(&self.xn_final, self.cfg.residual_width() as usize)
     }
 
     /// Record + submit one incremental decode step WITHOUT reading back.
@@ -4977,11 +4970,21 @@ impl Qwen {
             s.extend(self.embed_tiled(g, &self.res[0], 1));
         }
 
+        // HiRes streams: each sublayer reads its input out of, and writes its output back into, the wider stream
+        // (`hires_{read,write}_steps` at one row), as the batched forward does.
+        let wd = c.residual_width();
         for l in 0..c.n_layers as usize {
             let lb = &self.layers[l];
             let p = |name: &str| format!("blocks.{l}.{name}");
             // --- attention: project, QK-norm, RoPE-at-pos, append, decode-attend ---
-            rms(&mut s, &self.res[l], w(&p("ln1.weight")), &lb.xn1, d, 1);
+            let attn_in = match &self.hires {
+                Some(h) => {
+                    self.hires_read_steps(&mut s, l, 0, &self.res[l], 1);
+                    &h.u[0]
+                }
+                None => &self.res[l],
+            };
+            rms(&mut s, attn_in, w(&p("ln1.weight")), &lb.xn1, d, 1);
             // Int8 (m=1): quantize the input row once per distinct input
             // (`Ops::act`), then every linear reading it. Each linear then
             // takes its LoRA correction, if an adapter is attached or this
@@ -5044,9 +5047,20 @@ impl Qwen {
             let act_o = self.ops_act(&mut s, &lb.ctx, 1, hq);
             self.ops_linear(&mut s, &act_o, &p("attn.wo.weight"), &self.proj);
             self.lora_fwd(&mut s, "wo", &lb.ctx, &p("attn.wo.weight"), &self.proj, 1, hq, d, false);
-            s.push(g.step(ADD2, &[&self.res[l], &self.proj, &lb.xmid], &[d], d));
+            let mlp_in = match &self.hires {
+                Some(h) => {
+                    self.hires_write_steps(&mut s, l, 0, &self.proj, 1);
+                    s.push(g.step(ADD2, &[&self.res[l], &h.wout, &lb.xmid], &[wd], wd));
+                    self.hires_read_steps(&mut s, l, 1, &lb.xmid, 1);
+                    &h.u[1]
+                }
+                None => {
+                    s.push(g.step(ADD2, &[&self.res[l], &self.proj, &lb.xmid], &[d], d));
+                    &lb.xmid
+                }
+            };
             // --- SwiGLU MLP ---
-            rms(&mut s, &lb.xmid, w(&p("ln2.weight")), &lb.xn2, d, 1);
+            rms(&mut s, mlp_in, w(&p("ln2.weight")), &lb.xn2, d, 1);
             let act2 = self.ops_act(&mut s, &lb.xn2, 1, d);
             self.ops_linear(&mut s, &act2, &p("mlp.gate.weight"), &lb.gate_pre);
             self.lora_fwd(&mut s, "gate", &lb.xn2, &p("mlp.gate.weight"), &lb.gate_pre, 1, d, ff, false);
@@ -5056,7 +5070,13 @@ impl Qwen {
             let act_h = self.ops_act(&mut s, &lb.h, 1, ff);
             self.ops_linear(&mut s, &act_h, &p("mlp.down.weight"), &self.mlp_out);
             self.lora_fwd(&mut s, "down", &lb.h, &p("mlp.down.weight"), &self.mlp_out, 1, ff, d, false);
-            s.push(g.step(ADD2, &[&lb.xmid, &self.mlp_out, &self.res[l + 1]], &[d], d));
+            match &self.hires {
+                Some(h) => {
+                    self.hires_write_steps(&mut s, l, 1, &self.mlp_out, 1);
+                    s.push(g.step(ADD2, &[&lb.xmid, &h.wout, &self.res[l + 1]], &[wd], wd));
+                }
+                None => s.push(g.step(ADD2, &[&lb.xmid, &self.mlp_out, &self.res[l + 1]], &[d], d)),
+            }
             // DeepStack decode: this step's row IS one of the image rows
             // (`deepstack_row = Some(local_row)`, the row's 0-based offset
             // within the image) -- add level `l`'s merged vision feature for
@@ -5099,7 +5119,7 @@ impl Qwen {
             }
         }
         let last = c.n_layers as usize;
-        rms(&mut s, &self.res[last], w("norm.weight"), &self.xn_final, d, 1);
+        rms(&mut s, &self.res[last], w("norm.weight"), &self.xn_final, wd, 1);
         s
     }
 

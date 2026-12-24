@@ -10,6 +10,11 @@
 //! the tokenizer files beside it. What brain trains, any `transformers`
 //! stack loads.
 //!
+//! A HiRes model ([`QwenConfig::hires`]) exports the same way with brain's
+//! own `hires_outer_width` field and its stream tensors
+//! (`model.layers.N.hires_{attn,mlp}.*`): brain reads it back
+//! ([`crate::hf::decoder_config`]); no `transformers` class implements it.
+//!
 //! Tensors stream one at a time from any [`TensorSource`] - a brain file, an
 //! HF directory, a GGUF - so an export's peak memory is one tensor, not the
 //! model.
@@ -124,7 +129,6 @@ pub fn hf_config(cfg: &QwenConfig, dtype: HfDtype) -> Result<Value, String> {
     if cfg.lora.is_some() {
         return Err("export: a LoRA training configuration is not a checkpoint; export the base, and the adapter on its own".to_string());
     }
-    cfg.check_one_residual_width("the transformers export")?;
     let (class, model_type) = hf_class(cfg)?;
     let mut v = json!({
         "architectures": [class],
@@ -154,6 +158,11 @@ pub fn hf_config(cfg: &QwenConfig, dtype: HfDtype) -> Result<Value, String> {
     if cfg.query_factor().is_some() {
         v["attention_multiplier"] = json!(cfg.attention_scale.logit_scale(cfg.head_dim));
     }
+    // HiRes residual streams: brain's own field beside its stream tensors, which brain's reader builds the model from
+    // and no `transformers` class reads. Absent for a one-width model, so those exports are unchanged.
+    if let Some(outer) = cfg.hires {
+        v["hires_outer_width"] = json!(outer);
+    }
     Ok(v)
 }
 
@@ -162,10 +171,18 @@ pub fn hf_config(cfg: &QwenConfig, dtype: HfDtype) -> Result<Value, String> {
 fn hf_shape(name: &str, cfg: &QwenConfig) -> Result<Vec<u64>, String> {
     let (v, d, ff) = (cfg.vocab as u64, cfg.d_model as u64, cfg.d_ff as u64);
     let (hq, hkv, hd) = (cfg.q_dim() as u64, cfg.kv_dim() as u64, cfg.head_dim as u64);
+    // The residual stream's width: the embedding, the final norm, the head and a HiRes read norm are this wide.
+    let w = cfg.residual_width() as u64;
     let leaf = name.strip_prefix("blocks.").and_then(|r| r.split_once('.')).map_or(name, |(_, leaf)| leaf);
+    let hires = cfg.hires.is_some();
     Ok(match leaf {
-        "tok.weight" | "lm_head.weight" => vec![v, d],
-        "norm.weight" | "ln1.weight" | "ln2.weight" => vec![d],
+        "tok.weight" | "lm_head.weight" => vec![v, w],
+        "norm.weight" => vec![w],
+        "ln1.weight" | "ln2.weight" => vec![d],
+        "hires_attn.read_norm.weight" | "hires_mlp.read_norm.weight" if hires => vec![w],
+        "hires_attn.read.weight" | "hires_mlp.read.weight" if hires => vec![d, w],
+        "hires_attn.write_norm.weight" | "hires_mlp.write_norm.weight" if hires => vec![d],
+        "hires_attn.write.weight" | "hires_mlp.write.weight" if hires => vec![w, d],
         "attn.wq.weight" => vec![hq, d],
         "attn.wk.weight" | "attn.wv.weight" => vec![hkv, d],
         "attn.wo.weight" => vec![d, hq],

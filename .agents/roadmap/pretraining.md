@@ -428,8 +428,28 @@ gradient and objective terms, the `transformers`, GGUF and NPU exports. Tests: `
 `it::decoder_variants_fd::hires_streams_match_finite_differences` (every tensor directionally at a 1.25e-3 step: the
 write norm makes the loss sharply curved along `wo` as a whole, a 5e-3 step misses by 1.48 while each entry alone
 agrees to 1.1e-3; read/write norms and projections, `wo` and the final norm entry by entry), `qwen3` `it::hires`
-(header round trip, tensor shapes, init, roles, AdamW lowers the loss, refusals). Open: the serving paths, LoRA and the
-`transformers`/GGUF/NPU exports. `init_model`/`Pretrain` take it since 2026-12-23 (below).
+(header round trip, tensor shapes, init, roles, AdamW lowers the loss, refusals). `init_model`/`Pretrain` take it
+since 2026-12-23 (below).
+
+PT-B19 HiRes serving and export (done 2026-12-24): the cached decode carries the streams: `decode_steps_at` reads each
+sublayer's input through `hires_read_steps` and writes its output back through `hires_write_steps` at one row as the
+batched forward does, the residual adds and the final norm run at the outer width, `step`/`decode_logits` return the
+outer-width hidden state and its logits (the head was already sized by `residual_width`), the chunked prefill runs the
+batched layers (`Attend::Cache`, which already carried the streams) and copies its last row through the write scratch,
+and a decode-only build is no longer refused. The `transformers` export writes brain's `hires_outer_width` into
+`config.json` and the stream tensors as `model.layers.N.hires_{attn,mlp}.{read_norm,read,write_norm,write}.weight`
+(`hf::LEAVES`, the embedding, final norm and head at the outer width in `hf_shape`); `hf::decoder_config` builds the
+HiRes decoder from it (a non-positive width refused) and a stream tensor without the field is an unknown tensor. No
+`transformers` class implements it: the directory is brain's to read back. Tests: `qwen3` `it::hires::
+the_cached_decode_carries_hires_streams` (token steps, a chunked prefill then a step, and a decode-only build: every
+position's logits within 1e-4 of the full forward's, stream tensors moved off their drawn values),
+`it::hires::a_hires_checkpoint_round_trips_through_a_transformers_directory` (F32: the field, the configuration, every
+tensor bit for bit and the reloaded model's logits equal to the training forward's bit for bit). Still refused by name,
+with the reason: the paged engine (its batched decode kernels and page pools are built around one stream width through
+every layer; widening them is engine work, not a seam), LoRA (not attempted here: the LoRA build and its adapter
+files are written around one width, and whether the stream projections take adapters is undecided), the GGUF export (no llama.cpp architecture reads the streams)
+and the NPU export (its whole-graph decoder topology is one width). The SDK's `init_model`/`export_checkpoint` still
+write a HiRes model as the brain checkpoint (unchanged; the `transformers` directory is `qwen3::export::export_hf`'s).
 
 PT-B17/PT-B19 research options through a standard run (done 2026-12-23, `pt/switches`): `FitOpts::head_skipping`
 (the fit loop asks `Model::enable_head_skipping` only when on, so a default run dispatches what it did) and
@@ -880,7 +900,8 @@ WP-05 optimizers and schedules (B-007..B-011, B-010)
 WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
 
 WP-07 architecture (B-016..B-020)
-- PT-B19 (rest, see Status) HiRes and Ouro's memory in the serving engines (both are run options since 2026-12-23);
+- PT-B19 (rest, see Status) HiRes in the paged engine (the cached decode and the `transformers` export carry it since
+  2026-12-24) and Ouro's memory in the serving engines (both are run options since 2026-12-23);
   loop forcing as a `full_train` option; HelixLoop transition blocks in Ouro's paged engine (the cached decode runs
   them) and a measured run showing what they buy.
 

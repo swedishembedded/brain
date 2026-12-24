@@ -58,8 +58,9 @@ struct HfDecoderConfig {
     /// checkpoint trained with muP's `1/head_dim` scale; the standard `1/sqrt(head_dim)` is also accepted, any
     /// other value refused.
     attention_multiplier: Option<f64>,
-    /// brain's HiRes outer width: a brain-format checkpoint's field, which no `transformers` class reads; refused
-    /// rather than dropped.
+    /// brain's HiRes outer width ([`QwenConfig::hires`]): brain's own field, which no `transformers` class reads; an
+    /// export of a HiRes model writes it beside the stream tensors (`hires_{attn,mlp}.*` under each layer), and this
+    /// reader builds the HiRes decoder from it.
     hires_outer_width: Option<serde_json::Value>,
 }
 
@@ -141,9 +142,10 @@ fn from_hf(c: HfDecoderConfig, arch_id: &str) -> Result<QwenConfig, String> {
     if let Some(act) = c.hidden_act.as_deref().filter(|a| *a != "silu") {
         return Err(format!("config.json: hidden_act {act:?} is not implemented (SwiGLU uses silu)"));
     }
-    if c.hires_outer_width.is_some() {
-        return Err("config.json: `hires_outer_width` (HiRes residual streams) is implemented for brain-format checkpoints only; no transformers class reads it".into());
-    }
+    let hires = match &c.hires_outer_width {
+        None => None,
+        Some(v) => Some(v.as_u64().filter(|&w| w > 0 && w <= u64::from(u32::MAX)).ok_or_else(|| format!("config.json: hires_outer_width {v} is not a positive width"))? as u32),
+    };
     if c.use_sliding_window == Some(true) {
         return Err("config.json: `use_sliding_window: true` (windowed attention) is not implemented by this decoder".into());
     }
@@ -167,7 +169,7 @@ fn from_hf(c: HfDecoderConfig, arch_id: &str) -> Result<QwenConfig, String> {
         lora: None,
         rope_scaling,
         attention_scale: Default::default(),
-        hires: Default::default(),
+        hires,
     }
     .with_defaults();
     let attention_scale = match c.attention_multiplier {
@@ -217,6 +219,15 @@ const LEAVES: &[(&str, &str)] = &[
     ("mlp.gate_proj.weight", "mlp.gate.weight"),
     ("mlp.up_proj.weight", "mlp.up.weight"),
     ("mlp.down_proj.weight", "mlp.down.weight"),
+    // HiRes residual streams ([`QwenConfig::hires`]): brain's own tensors, under the same names in both spellings.
+    ("hires_attn.read_norm.weight", "hires_attn.read_norm.weight"),
+    ("hires_attn.read.weight", "hires_attn.read.weight"),
+    ("hires_attn.write_norm.weight", "hires_attn.write_norm.weight"),
+    ("hires_attn.write.weight", "hires_attn.write.weight"),
+    ("hires_mlp.read_norm.weight", "hires_mlp.read_norm.weight"),
+    ("hires_mlp.read.weight", "hires_mlp.read.weight"),
+    ("hires_mlp.write_norm.weight", "hires_mlp.write_norm.weight"),
+    ("hires_mlp.write.weight", "hires_mlp.write.weight"),
 ];
 
 /// The brain leaf (under `blocks.N.`) of one HF decoder-layer leaf (under
@@ -262,6 +273,7 @@ impl HfNames {
         match self.body_param(name) {
             Some(p) if (p.ends_with("attn.wq.bias") || p.ends_with("attn.wk.bias") || p.ends_with("attn.wv.bias")) && !cfg.attn_bias => HfTensor::Unknown,
             Some(p) if (p.ends_with("attn.q_norm.weight") || p.ends_with("attn.k_norm.weight")) && !cfg.qk_norm => HfTensor::Unknown,
+            Some(p) if p.contains(".hires_") && cfg.hires.is_none() => HfTensor::Unknown,
             Some(p) => HfTensor::Param(p),
             None => HfTensor::Unknown,
         }
