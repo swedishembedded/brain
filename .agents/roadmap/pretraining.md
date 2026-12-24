@@ -715,6 +715,22 @@ Done (WP-02 token data, data part of WP-09):
   `HostGroup` routes every all-to-all through the star, ring plans included. Test: `model` lib
   `netcollective::tests::net_all_to_all_delivers_each_part_to_its_rank_in_sender_order` (three loopback ranks, empty
   parts included, equal to the in-process transport). The expert-parallel backward exists (`moe::ep::moe_ep_bwd`).
+- PT-B23 expert-parallel training of qwen35moe (B-030 CPU part, 2026-12-24): `Model::set_expert_parallel` hands a
+  training build a `moe::ep::ExpertParallel` group (`FitOpts::expert_parallel`, set by the fit loop after
+  `check_expert_parallel`); qwen35moe's training forward then runs its routed experts through `moe_ep_fwd_train` and
+  its backward through `moe_ep_bwd` (`qwen35moe::model::expert_parallel`), rank `i` computing expert shard `i` for
+  every rank's rows. The weights stay one tensor per expert on every rank (each layer gathers its shard into banks
+  and puts the shard's gradients back), the other experts' gradients stay zero there, and the data-parallel sum holds
+  each expert's gradient once. Rows travel weighted by the sender's supervised positions and
+  `Model::prepare_grad_reduction` rescales the shard's gradients by micro-batches over this rank's weight, so the
+  weighted reduction gives the experts the dense tensors' weighting (exactly at one micro-batch a step); the
+  unweighted reduction is refused. A default build is unchanged (the compact path; the EP kernels are registered
+  only). Refused by name: no group, a group that does not divide it, any sharded state, utility or probe passes, an
+  inference, LoRA, layer-streamed or pipeline-stage build, experts that do not split evenly; MoE diagnostics offer no
+  probe on an expert-parallel build. Tests: `qwen35moe` `it::expert_parallel` (two in-process ranks with rows of
+  16 and 11 supervised positions reduce to the loss and every gradient of one model training both rows within
+  1e-4 of each tensor's scale, the ranks bit-identical; the refusals), `model` lib
+  `train::tests::an_expert_parallel_layout_the_fit_loop_does_not_run_is_refused_by_name`.
 - PT-B23 fault cases inside the optimizer step and the checkpoint write (B-035, 2026-12-24): the fault harness
   injects `kill-in-broadcast@N` (the owners' broadcast of a step's updated tensors) and `kill-in-state-write` (a new
   `StepPhase::StateWriting`: the optimizer state beside the resume file written, the resume file not). Test: `qwen3`
@@ -826,10 +842,12 @@ WP-07 architecture (B-016..B-020)
   `model::helix` component and a plan option, not yet run by a family).
 
 WP-09 distributed (B-025..B-035, CPU part)
-- PT-B23 (rest, see Status) qwen35moe's trainer running its routed experts expert-parallel over a `Grid`'s ep
-  sub-group (`moe_ep_fwd_train`/`moe_ep_bwd` exist and are exact on in-process ranks; the family's training graph
-  does not call them, and neither `Pretrain` nor `DataParallel` carries a `Grid`); a served end-to-end multi-server
-  resize run (the record and the ranks' reshard are tested, two real servers are not).
+- PT-B23 (rest, see Status) expert parallelism beyond the CPU part (B-030): `Pretrain` and `DataParallel` handing
+  the fit loop its expert group (`FitOpts::expert_parallel` is set by no SDK trainer yet), an expert group smaller
+  than the data-parallel group, expert weights and their optimizer state
+  sharded instead of replicated (each rank still holds every expert and gathers its shard into banks every layer
+  forward and backward), the expert-parallel exchange on the cards and across two nodes (not run here); a served
+  end-to-end multi-server resize run (the record and the ranks' reshard are tested, two real servers are not).
 
 WP-10 accounting (B-037..B-041)
 

@@ -778,6 +778,26 @@ pub trait Model {
         Err("this model does not shard its parameters".into())
     }
 
+    /// Train the routed experts expert-parallel over `group` ([`moe::ep`]): every training forward sends each routed
+    /// token row to the rank of the group holding its expert's shard and every backward sends its gradient the same
+    /// way, so rank `i` computes expert shard `i` for every rank's tokens and holds the weight gradients of that shard
+    /// alone (the others' stay zero on it). The dense tensors stay replicated and reduce over the data-parallel group
+    /// as before. Every rank of the group must then run every forward and backward together. Refused by name by a
+    /// model without routed experts (the default) and by a build that cannot split them.
+    fn set_expert_parallel(&mut self, _group: moe::ep::ExpertParallel) -> Result<(), String> {
+        Err("expert parallelism: this model has no routed experts to split over a group".to_string())
+    }
+
+    /// Called by the gradient reduction right before it sums this rank's gradients over the group: by
+    /// [`reduce_grads_weighted`] with `Some(local_weight)` (the gradients are then scaled by `local_weight / total`),
+    /// by [`reduce_grads`] with `None` (scaled by `1 / world`). An expert-parallel model's expert gradients already
+    /// hold every rank's rows, each weighted by that rank's own item count as it sent them, and are brought to this
+    /// rank's scale here; it refuses the unweighted reduction, which cannot weigh them. Nothing for every other model
+    /// (the default).
+    fn prepare_grad_reduction(&self, _local_weight: Option<f32>) -> Result<(), String> {
+        Ok(())
+    }
+
     /// `name`'s AdamW `(m, v)` moments, on the device or (an offloaded store's) in its host optimizer; `None` when it
     /// has none to give.
     fn read_moments(&self, name: &str) -> Option<(Vec<f32>, Vec<f32>)> {

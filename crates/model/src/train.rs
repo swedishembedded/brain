@@ -136,6 +136,12 @@ pub struct FitOpts {
     /// trainer that builds the model for such a run hands its resident state ([`Self::resident_config`]). Not part of
     /// a run's identity beyond [`Self::sharding`].
     pub parameter_group: Option<crate::zero::ShardGroup>,
+    /// The expert group a model with routed experts trains them over ([`Model::set_expert_parallel`]): rank `i` of it
+    /// computes expert shard `i` for every rank's tokens. `None` (the default) keeps every expert on every rank. The
+    /// group is the run's data-parallel group or a part of it ([`check_expert_parallel`]); the dense tensors reduce over
+    /// the data-parallel group as before. Its degree changes the order the expert GEMMs sum in, so a caller records it
+    /// in the run's identity.
+    pub expert_parallel: Option<crate::moe::ep::ExpertParallel>,
     /// Batches the loss estimate taken before the first step averages ([`FitReport::initial_loss`]); `0` takes the
     /// first step's own loss instead, measured before its update by the forward the step runs anyway, so a run
     /// pays no extra forward for it (what a long run on a slow device wants: five probe forwards of 1024-token rows
@@ -331,6 +337,7 @@ impl Default for FitOpts {
             strict_updates: false,
             sharding: crate::zero::Sharding::Replicated,
             parameter_group: None,
+            expert_parallel: None,
             initial_probe_batches: 5,
             exit_entropy: 0.0,
             objectives: crate::objectives::ObjectiveSpec::default(),
@@ -2413,6 +2420,29 @@ fn host_optimizer<M: Model>(model: &M, opts: &FitOpts, grad_sync: Option<&GradSy
     .map_err(refuse)
 }
 
+/// Refuse, naming it, an expert-parallel layout ([`FitOpts::expert_parallel`]) the fit loop does not run, given the
+/// run's data-parallel group as `(rank, world)`: expert parallelism without a group, an expert group of another size
+/// than one dividing the group, or one combined with a sharded state, a utility probe or a mechanistic probe pass (each
+/// reads or reduces gradients outside the step's weighted reduction, which brings the expert gradients the ranks
+/// computed for each other to scale). Nothing without an expert group.
+pub fn check_expert_parallel(opts: &FitOpts, group: Option<(usize, usize)>) -> Result<(), String> {
+    let Some(ep) = &opts.expert_parallel else { return Ok(()) };
+    let ranks = ep.ranks();
+    let Some((_, world)) = group else {
+        return Err(format!("expert parallelism over {ranks} ranks: it splits the experts over the ranks of a data-parallel group, and this run has none"));
+    };
+    if ranks < 2 || !world.is_multiple_of(ranks) || ep.rank >= ranks {
+        return Err(format!("expert parallelism: rank {} of an expert group of {ranks} does not fit a data-parallel group of {world} ranks (the expert group holds two or more ranks and divides the group)", ep.rank));
+    }
+    if !opts.sharding.is_replicated() {
+        return Err(format!("expert parallelism with {:?} sharding is not run: the sharded step reduces slices of the gradients, and an expert-parallel rank's expert gradients sum every rank's rows; train the experts expert-parallel with a replicated state", opts.sharding));
+    }
+    if opts.utility.is_some() || opts.probes.is_some() {
+        return Err("expert parallelism with a utility probe or a mechanistic probe pass is not run: a probe's forwards and gradients are one rank's, and an expert-parallel forward runs on every rank of the group at once".to_string());
+    }
+    Ok(())
+}
+
 /// The sharded optimizer a run with [`FitOpts::sharding`] trains through, built over `grad_sync`'s group: every
 /// rank's moments leave the device, since the sharded optimizer holds this rank's slice of them instead. `None` for
 /// a replicated run. Refused, with what is missing, without a group, for a model whose parameters a sharded optimizer
@@ -2625,6 +2655,12 @@ fn load_train_state<M: Model>(model: &M, path: &Path, opts: &FitOpts, identity: 
         if saved != now {
             return Err(invalid(format!("saved by a data-parallel group of {saved} rank(s), and this run's group has {now}: a state resumes only on the layout it was saved by")));
         }
+        // A caller records an expert-parallel degree above one ([`FitOpts::expert_parallel`]); absent, it is one.
+        let experts = |v: Option<&serde_json::Value>| v.and_then(|v| v.get("expert_parallel")).cloned().unwrap_or(serde_json::json!(1));
+        let (saved, now) = (experts(header.get("identity")), experts(Some(identity)));
+        if saved != now {
+            return Err(invalid(format!("saved with its routed experts split over {saved} rank(s), and this run splits them over {now}: a state resumes only on the expert layout it was saved by")));
+        }
         return Err(invalid("saved by a run over different data or a different starting point; resuming it would not continue that run".to_string()));
     }
     let step = header.get("step").and_then(|s| s.as_u64()).and_then(|s| u32::try_from(s).ok()).ok_or_else(|| invalid("no step count".to_string()))?;
@@ -2764,8 +2800,8 @@ fn agreed_eval<M: Model, O: Objective<M>>(obj: &mut O, model: &M, rng: &Rng, bat
     let Some(sync) = grad_sync else {
         return Ok(obj.eval(model, &mut rng.clone(), batches));
     };
-    // A parameter-sharded model's forward gathers its layers over the group: every rank runs it, rank 0's result
-    // is the agreed one.
+    // A parameter-sharded model's forward gathers its layers over the group, and an expert-parallel one exchanges its
+    // routed rows over its expert group: every rank runs it, rank 0's result is the agreed one.
     let local = if every_rank { obj.eval(model, &mut rng.clone(), batches) } else { None };
     own_collective(model, health, step, "evaluation of a parameter-sharded model")?;
     // Only the root computes; everyone else sends a placeholder the root's
@@ -2958,6 +2994,10 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
     obj.prepare(&mut model)?;
     obj.check_data(&model)?;
     model.set_pipeline_schedule(opts.pipeline_schedule).map_err(|why| std::io::Error::new(std::io::ErrorKind::Unsupported, format!("{}: {why}", std::any::type_name::<M>())))?;
+    check_expert_parallel(opts, grad_sync.as_ref().map(|sync| (sync.rank, sync.collective.world_size()))).map_err(|why| std::io::Error::new(std::io::ErrorKind::Unsupported, why))?;
+    if let Some(group) = &opts.expert_parallel {
+        model.set_expert_parallel(group.clone()).map_err(|why| std::io::Error::new(std::io::ErrorKind::Unsupported, format!("{}: {why}", std::any::type_name::<M>())))?;
+    }
     // A sharded run's optimizer takes the parameters over first: it refuses a parameter precision of its own accord.
     let mut zero = sharded_optimizer(&mut model, opts, grad_sync.as_ref())?;
     let mut host = host_optimizer(&model, opts, grad_sync.as_ref())?;
@@ -3433,7 +3473,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         let mut step_eval = None;
         let eval_clock = std::time::Instant::now();
         if due {
-            if let Some(eval_loss) = agreed_eval(&mut obj, &model, &rng, opts.eval_batches, grad_sync.as_ref(), parameter_sharded, &mut health, step + 1)? {
+            if let Some(eval_loss) = agreed_eval(&mut obj, &model, &rng, opts.eval_batches, grad_sync.as_ref(), parameter_sharded || opts.expert_parallel.is_some(), &mut health, step + 1)? {
                 step_eval = Some(eval_loss);
                 let train_loss = selection.take_interval();
                 selection.evaluations.push(Evaluation { step: step + 1, train_loss, eval_loss });
@@ -3854,6 +3894,26 @@ mod tests {
         let production = source.split("#[cfg(test)]").next().unwrap();
         let offenders: Vec<usize> = production.lines().enumerate().filter(|(_, l)| l.contains(" println!(") || l.trim_start().starts_with("println!(")).map(|(n, _)| n + 1).collect();
         assert!(offenders.is_empty(), "println! on lines {offenders:?}: use eprintln!");
+    }
+
+    /// Spec (B-030): an expert-parallel layout the fit loop does not run is refused by name before the first step:
+    /// no data-parallel group, an expert group that does not divide it, a sharded state, a probe; a replicated run
+    /// over a group the expert group divides is admitted, and a run without an expert group is never asked.
+    #[test]
+    fn an_expert_parallel_layout_the_fit_loop_does_not_run_is_refused_by_name() {
+        let ep = |ranks: usize| Some(crate::moe::ep::ExpertParallel { collective: crate::collective::HostCollective::new(ranks), rank: 0 });
+        let opts = |ranks: usize| FitOpts { expert_parallel: ep(ranks), ..FitOpts::default() };
+        assert_eq!(check_expert_parallel(&FitOpts::default(), None), Ok(()));
+        assert_eq!(check_expert_parallel(&opts(2), Some((0, 2))), Ok(()));
+        assert_eq!(check_expert_parallel(&opts(2), Some((1, 4))), Ok(()));
+        let refused = |o: &FitOpts, group: Option<(usize, usize)>| check_expert_parallel(o, group).expect_err("refused");
+        assert!(refused(&opts(2), None).contains("data-parallel group, and this run has none"));
+        assert!(refused(&opts(3), Some((0, 4))).contains("does not fit a data-parallel group of 4"));
+        assert!(refused(&opts(1), Some((0, 2))).contains("does not fit"));
+        let sharded = FitOpts { sharding: crate::zero::Sharding::Optimizer, ..opts(2) };
+        assert!(refused(&sharded, Some((0, 2))).contains("expert parallelism with Optimizer sharding is not run"));
+        let probed = FitOpts { probes: Some(Arc::new(crate::probes::ProbeSchedule { every: 1, set: crate::probes::ProbeSet { text: Vec::new(), induction: Vec::new() }, opts: Default::default() })), ..opts(2) };
+        assert!(refused(&probed, Some((0, 2))).contains("probe"));
     }
 
     /// The shape this exists to catch: training loss falling all the way

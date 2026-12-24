@@ -99,6 +99,7 @@ pub fn fed_avg_flat(coll: &dyn Collective, rank: usize, weights: &[f32], local_s
 /// makes the replicas bit-identical: they start equal, reduce to the same
 /// vector, and run the same optimiser.
 pub fn reduce_grads<M: Model>(model: &M, coll: &dyn Collective, rank: usize) -> CollectiveResult<()> {
+    model.prepare_grad_reduction(None).map_err(CollectiveError::Transport)?;
     let world = coll.world_size() as f32;
     if reduce_on_device(model, coll, rank, 1.0 / world)? {
         return Ok(());
@@ -138,6 +139,7 @@ pub fn reduce_grads_weighted<M: Model>(model: &M, coll: &dyn Collective, rank: u
         _ => return Err(CollectiveError::Transport(format!("the step's weight reduction returned {} values", totals.len()))),
     };
     let inv = 1.0 / total.max(1e-12);
+    model.prepare_grad_reduction(Some(local_weight)).map_err(CollectiveError::Transport)?;
     let clock = std::time::Instant::now();
     if reduce_on_device(model, coll, rank, local_weight * inv)? {
         gpu_core::profile::stage_time("reduce: gradients on the device", clock);

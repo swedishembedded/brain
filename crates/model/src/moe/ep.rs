@@ -116,6 +116,46 @@ impl ExpertGroup<'_> {
     }
 }
 
+/// The expert group a model trains its routed experts over ([`crate::Model::set_expert_parallel`]): shared, because
+/// the model holds it for its whole life (every training forward and backward exchanges rows over it), and this
+/// rank's position in it. Rank `i` of the group computes expert shard `i` ([`local_experts`]) for every rank's tokens.
+#[derive(Clone)]
+pub struct ExpertParallel {
+    pub collective: std::sync::Arc<dyn Collective>,
+    pub rank: usize,
+}
+
+impl ExpertParallel {
+    /// The group as one layer's call borrows it.
+    pub fn group(&self) -> ExpertGroup<'_> {
+        ExpertGroup { collective: &*self.collective, rank: self.rank }
+    }
+
+    /// How many ranks split the experts.
+    pub fn ranks(&self) -> usize {
+        self.collective.world_size()
+    }
+
+    /// `Err` naming what does not fit when `n_experts` routed experts cannot be split over this group: a rank outside
+    /// it, or a count the ranks do not divide.
+    pub fn check(&self, n_experts: u32) -> Result<(), String> {
+        let ranks = self.ranks();
+        if self.rank >= ranks {
+            return Err(format!("expert parallelism: rank {} of an expert group of {ranks}", self.rank));
+        }
+        if ranks == 0 || !(n_experts as usize).is_multiple_of(ranks) {
+            return Err(format!("expert parallelism: {n_experts} experts do not split evenly over {ranks} ranks"));
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for ExpertParallel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExpertParallel").field("rank", &self.rank).field("ranks", &self.ranks()).finish()
+    }
+}
+
 /// The experts shard `shard` of `ranks` holds, of `n_experts`: a contiguous range, `n_experts / ranks` long.
 pub fn local_experts(n_experts: u32, ranks: usize, shard: usize) -> std::ops::Range<u32> {
     let per = n_experts / ranks as u32;

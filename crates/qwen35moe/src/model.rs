@@ -145,6 +145,7 @@ use crate::config::{LayerType, Qwen35Config};
 use crate::nvfp4::Qwen35Nv;
 use crate::q8::{ExpertBank, Qwen35Q8};
 mod edit_seams;
+mod expert_parallel;
 #[path = "objectives.rs"]
 mod objectives;
 #[path = "aux_terms.rs"]
@@ -379,6 +380,9 @@ pub fn pipelines() -> &'static [(&'static str, &'static str)] {
         let kv = model::kv_tier::kernel_list(&v);
         v.extend(kv);
         model::adapter::exec::add_kernels(&mut v);
+        // Expert parallelism's exchange and the grouped backward it runs the local experts with, resolved by name.
+        model::ops::extend_kernel_list(&mut v, model::moe::GROUPED_BWD_KERNELS);
+        model::ops::extend_kernel_list(&mut v, model::moe::ep::EP_KERNELS);
         v
     })
 }
@@ -547,7 +551,7 @@ struct MoeLayerActs {
     router_logits: DeviceBuffer,
     gate: DeviceBuffer,
     fe: DeviceBuffer,
-    acts: MoeActs,
+    routed: RoutedActs,
     // Note: `moe_acc`'s own VALUE is never read by backward (only its
     // gradient, `d_moe_out` itself - no `model::moe` backward primitive reads
     // the pre-shared-expert-add accumulator back), so it is deliberately NOT
@@ -559,6 +563,13 @@ struct MoeLayerActs {
     sh_mlp_out: DeviceBuffer,
     sh_gate_logits: DeviceBuffer,
     sh_gate_scalar: DeviceBuffer,
+}
+
+/// The routed experts' side of [`MoeLayerActs`]: every expert's activations of the rows routed to it, or, on an
+/// expert-parallel build, what the exchange kept ([`expert_parallel`]).
+enum RoutedActs {
+    Compact(MoeActs),
+    ExpertParallel(Box<expert_parallel::EpLayerActs>),
 }
 
 /// Saved mixer activations for one layer's backward pass. `Gdn` is several
@@ -754,6 +765,9 @@ pub struct Qwen35 {
     train_acts: RefCell<Option<TrainActs>>,
     /// Every training forward's routing while [`model::moe_diagnostics::MoeProbe::record_routing`] is on.
     routing: RefCell<Option<Vec<model::moe_diagnostics::RoutedBatch>>>,
+    /// The expert group a training build runs its routed experts over ([`Self::set_expert_parallel`]); `None` keeps
+    /// every expert on this rank.
+    ep: Option<expert_parallel::ExpertParallelState>,
     /// CE-gradient uniform (`[n, vocab, IGNORE, count]`), written once per
     /// `backward()` call (`count` is only known after `set_batch`).
     /// Per-token objectives (weighted loss, logit scale) when opted into.
@@ -1596,6 +1610,7 @@ impl Qwen35 {
             head_ce,
             train_acts: RefCell::new(None),
             routing: RefCell::new(None),
+            ep: None,
             objectives: Default::default(),
             aux: RefCell::new(None),
             dec_pos: Cell::new(0),
@@ -2195,14 +2210,20 @@ impl Qwen35 {
         // `ExpertScratch` cannot serve backward), so `moe_acts` is `Some` only
         // for a training, non-int8 build (asserted mutually exclusive at
         // construction).
-        let moe_acts: Option<MoeActs> = if self.is_train {
-            // Each expert keeps the activations of the rows routed to it and no others (`MoeActs::compact`): the
-            // routing is read back once per layer, then every expert runs on its rows and adds its output into the
-            // zeroed `moe_acc`.
+        let moe_acts: Option<RoutedActs> = if self.is_train {
             g.submit(&[], &std::mem::take(&mut steps));
-            let acts = MoeActs::compact(g, &shape, &g.read(&gate, (n * e) as usize));
-            steps.extend(experts_fwd_train(g, &moe_ids(), &shape, &xn2, &gate, &self.expert_weights(l), &acts, &moe_acc));
-            Some(acts)
+            Some(match &self.ep {
+                // This rank's rows go to the ranks holding their experts and come back combined into `moe_acc`.
+                Some(ep) => RoutedActs::ExpertParallel(Box::new(self.experts_fwd_ep(ep, l, &shape, &xn2, &gate, &moe_acc))),
+                None => {
+                    // Each expert keeps the activations of the rows routed to it and no others (`MoeActs::compact`):
+                    // the routing is read back once per layer, then every expert runs on its rows and adds its output
+                    // into the zeroed `moe_acc`.
+                    let acts = MoeActs::compact(g, &shape, &g.read(&gate, (n * e) as usize));
+                    steps.extend(experts_fwd_train(g, &moe_ids(), &shape, &xn2, &gate, &self.expert_weights(l), &acts, &moe_acc));
+                    RoutedActs::Compact(acts)
+                }
+            })
         } else if n == 1 {
             // Decode's sparse dispatch -- see `Self::moe_sublayer_decode_sparse`'s
             // own doc (cheaper than the grouped path below at a single row:
@@ -2241,12 +2262,12 @@ impl Qwen35 {
 
         g.submit(&[], &steps);
 
-        let acts = moe_acts.map(|acts| MoeLayerActs {
+        let acts = moe_acts.map(|routed| MoeLayerActs {
             xn2,
             router_logits,
             gate,
             fe: g.storage(e as u64),
-            acts,
+            routed,
             sh_gate_pre: sh.gate_pre,
             sh_up: sh.up,
             sh_h: sh.h,
@@ -2890,7 +2911,6 @@ impl Qwen35 {
         let d = c.d_model;
         let e = c.n_experts;
         let moe_ff = c.moe_intermediate_size;
-        let shared_ff = c.shared_expert_intermediate_size;
         let p = |s: &str| format!("blocks.{l}.{s}");
         let shape = MoeShape { rows: n, d_model: d, moe_ff, n_experts: e, top_k: c.top_k };
 
@@ -2898,12 +2918,20 @@ impl Qwen35 {
 
         // ---- Phase A/B/C: routed experts + router (model::moe::moe_layer_bwd) ----
         let d_router_logits = g.storage((n * e) as u64);
-        let d_gate = g.storage((n * e) as u64);
         let router_weight_bwd_steps = {
             let mut s = Vec::new();
             self.proj_bwd(&mut s, "router", &p("mlp.router.weight"), &ProjBwd { d_out: &d_router_logits, x: &la.xn2, dx: &d_xn2, m: n, k: d, nout: e, accumulate: false });
             s
         };
+        let acts = match &la.routed {
+            RoutedActs::Compact(acts) => acts,
+            RoutedActs::ExpertParallel(acts) => {
+                let ep = self.ep.as_ref().expect("qwen35moe: an expert-parallel forward runs only on a build with an expert group");
+                self.experts_bwd_ep(ep, l, acts, &shape, (&la.router_logits, &la.gate, &la.fe), router_weight_bwd_steps, &d_router_logits, d_moe_out, &d_xn2);
+                return self.shared_expert_bwd(l, la, d_moe_out, d_xn2, n);
+            }
+        };
+        let d_gate = g.storage((n * e) as u64);
         let expert_weights = self.expert_weights(l);
         // Never a LoRA target (per the standing LoRA task's own scope note:
         // the 256-expert MoE linears are out of scope) -- Frozen under a LoRA
@@ -2938,13 +2966,23 @@ impl Qwen35 {
             &la.xn2,
             &expert_weights,
             &expert_grads,
-            &la.acts,
+            acts,
             &sb,
             d_moe_out,
             &d_xn2,
         );
         g.submit(&[], &moe_steps);
 
+        self.shared_expert_bwd(l, la, d_moe_out, d_xn2, n)
+    }
+
+    /// The shared expert's backward of [`Self::moe_sublayer_bwd`], once the routed experts and the router established
+    /// `d_xn2`: its three input-gradient touches add to it, and it is handed back.
+    fn shared_expert_bwd(&self, l: usize, la: &MoeLayerActs, d_moe_out: &DeviceBuffer, d_xn2: DeviceBuffer, n: u32) -> DeviceBuffer {
+        let g = &self.gpu;
+        let d = self.cfg.d_model;
+        let shared_ff = self.cfg.shared_expert_intermediate_size;
+        let p = |s: &str| format!("blocks.{l}.{s}");
         // ---- shared expert backward (hand-derived -- no `model::moe` helper
         // exists for a SIGMOID-GATED shared expert; accumulates onto d_xn2,
         // whose base value the routed-MoE backward above already established) ----
@@ -3205,6 +3243,7 @@ impl Qwen35 {
 
     pub fn zero_grads(&self) {
         self.ps.zero_grads(&self.gpu);
+        self.ep_zero_grads();
     }
 
     pub fn adamw_step(&self, t: u32, lr: f32, wd: f32, adam: model::Adam, clip: Option<f32>, extra_scale: f32) {
@@ -4354,6 +4393,15 @@ impl model::Model for Qwen35 {
     fn set_resident(&mut self, cfg: &model::resident_ft::ResidentFtConfig) -> Result<(), String> {
         Qwen35::set_resident(self, cfg)
     }
+    fn set_expert_parallel(&mut self, group: model::moe::ep::ExpertParallel) -> Result<(), String> {
+        Qwen35::set_expert_parallel(self, group)
+    }
+    fn prepare_grad_reduction(&self, local_weight: Option<f32>) -> Result<(), String> {
+        self.prepare_ep_reduction(local_weight)
+    }
+    fn collective_failure(&self) -> Option<String> {
+        self.ep_failure()
+    }
     fn off_device_state(&self) -> Option<&dyn model::OffDeviceState> {
         self.streamed.as_ref().map(|_| self as &dyn model::OffDeviceState)
     }
@@ -4412,7 +4460,8 @@ impl model::Model for Qwen35 {
     }
     /// A whole training build on the device: a layer-streamed one routes inside its window and is not observed.
     fn moe_probe(&self) -> Option<&dyn model::moe_diagnostics::MoeProbe> {
-        (self.is_train && self.streamed.is_none()).then_some(self as &dyn model::moe_diagnostics::MoeProbe)
+        // An expert-parallel rank holds its own shard's expert gradients only, which a probe would read as the layer's.
+        (self.is_train && self.streamed.is_none() && self.ep.is_none()).then_some(self as &dyn model::moe_diagnostics::MoeProbe)
     }
 
     fn edit_seams(&self) -> Option<&dyn model::editing::EditSeams> {

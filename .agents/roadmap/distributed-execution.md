@@ -259,8 +259,8 @@ measures the communication part of C9.
   exchange a worst-case bound), overlap of the exchanges with the shared
   expert and the next layer's attention, per-node dedup of a token sent to
   several experts on one rank (today one row per (token, expert) pair, top-k
-  rows per token), a model's forward calling it with the `Grid`'s ep
-  sub-group (qwen35moe's training graph does not call it), and the two-node run
+  rows per token), an expert group smaller than the data-parallel group (qwen35moe trains
+  expert-parallel over the whole group since 2026-12-24, `pretraining.md` PT-B23 B-030), and the two-node run
   (the host star's all-to-all is built 2026-12-24: `NetworkCollective::all_to_all_v`,
   every `HostGroup` all-to-all through the star) (cross-node all-to-all is adapter-bound,
   large-models.md).
