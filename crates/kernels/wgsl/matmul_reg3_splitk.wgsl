@@ -36,6 +36,10 @@
 // so the chunk loop is unchanged and every `k` is visited exactly once. A slice
 // past the end contributes zeros, which the sum absorbs.
 //
+// A bf16 or f16 weight takes this kernel too, through `kernels::template::dtype_variant`'s `#w=bf16` rewrite: every
+// `w[wi]` load below indexes through a bare `wi`, as `matmul_reg3.wgsl` does (the rewrite needs it), and the decode
+// happens in the load, so a half weight splits like an f32 one.
+//
 // NOT for `backend-cpu`: three barriers, and the JIT splits a body at only
 // one barrier. The selector keeps that device on `matmul_reg3`'s own
 // reference tier.
@@ -111,7 +115,7 @@ fn main(@builtin(workgroup_id) wgid: vec3<u32>,
         let gk = k0 + skk[e];
         if (arow_g[e] < p.m && gk < kend) { As[skk[e] * SP + sr[e]] = x[arow_g[e] * p.k + gk]; }
         else                              { As[skk[e] * SP + sr[e]] = 0.0; }
-        if (brow_g[e] < p.n && gk < kend) { Bs[skk[e] * SP + sr[e]] = w[brow_g[e] * p.k + gk]; }
+        if (brow_g[e] < p.n && gk < kend) { let wi = brow_g[e] * p.k + gk; Bs[skk[e] * SP + sr[e]] = w[wi]; }
         else                              { Bs[skk[e] * SP + sr[e]] = 0.0; }
     }
     workgroupBarrier();
@@ -123,7 +127,7 @@ fn main(@builtin(workgroup_id) wgid: vec3<u32>,
             for (var e = 0u; e < 4u; e = e + 1u) {
                 let gk = k1 + skk[e];
                 if (arow_g[e] < p.m && gk < kend) { rA[e] = x[arow_g[e] * p.k + gk]; } else { rA[e] = 0.0; }
-                if (brow_g[e] < p.n && gk < kend) { rB[e] = w[brow_g[e] * p.k + gk]; } else { rB[e] = 0.0; }
+                if (brow_g[e] < p.n && gk < kend) { let wi = brow_g[e] * p.k + gk; rB[e] = w[wi]; } else { rB[e] = 0.0; }
             }
         }
         for (var kk = 0u; kk < BK; kk = kk + 1u) {

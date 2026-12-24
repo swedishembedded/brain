@@ -85,9 +85,24 @@ host and gpu0 leases); a comparison it marks invalid for host load says so here.
   1 / 4 / 16 / 32 / 64 streams, inter-token p99 at one stream 222 to 63 ms;
   past 32 rows a step leaves the GEMV for the tiled GEMM, so 64 streams gain
   least. Open: the register kernel's time grows
-  with the row count past 4 rows (31 GB/s of weights at 16 rows), and the
-  prefill product `brain_matmul_reg3_w_bf16` (26 %) launches 16-96 workgroups
-  on a 30-SM card for a 128-row round.
+  with the row count past 4 rows (31 GB/s of weights at 16 rows).
+- Prefill of a bf16 checkpoint: the card reads about 570 prompt tokens a second (a cold 1024-token prompt: 1.80 s to
+  the first token; `brain perf run latency --target qwen:<dir>`, input 1024, output 1) and every closed-loop level of the
+  http sweep from 4 streams up plateaus at 3.3 requests a second of 32-word prompts: prompts, not decode, set the
+  capacity. nsys (`--trace=cuda --cuda-graph-trace=node`, 8 requests, 256-row rounds): `matmul_reg3_w_bf16` is 82 % of the
+  kernel time, in three shapes of 32, 64 and 192 workgroups (o/down, qkv, gate/up at two 128-row tiles) at 2.85, 2.85
+  and 5.69 ms, which is 0.75-2.3 TFLOP/s against the card's measured 11.1; the flash prefill attention is 8.9 %. The
+  tile grid is `ceil(rows/128) * ceil(n/128)`, so a 30-SM card runs one to two waves of 1-2 workgroups an SM. The fp32
+  path splits the contraction to fill the card (`gemm_schedule`); the half-weight path had no split-K variant. It now
+  dispatches `matmul_reg3_splitk#w=bf16`/`#w=f16` (the same kernel through the templater, `w[wi]` hoisted) and the fold
+  when the occupancy rule of the fp32 fallback (288 workgroups) asks for more than one slice (`half_splitk_slices`; not
+  for exact decode). Interleaved A B A B A B, 3 runs a side, all valid, spreads under 0.4 %: time to first token of a
+  1024-token prompt 1806.6 ms (1801.8-1807.4) to 1336.7 ms (1336.2-1337.1), 26 % less. Numerics: the kernel matches
+  the f64 oracle on the rounded weight at four shapes (`splitk_kernels.rs`); served scoring of the true continuation of
+  six prompts of 40 to 1500 words, fp32 KV cache: largest log-probability difference between the builds 1.1e-4 nats a
+  token (each build identical to itself between runs); with the default int8 KV cache the same pair differs by up to 0.38
+  nats a token, because a rounding-order change of 1e-4 flips int8 quantization steps (greedy text of 3 of 6 long
+  prompts diverged within 48 tokens), so the int8-cache engine's output is not stable under any change of summation order.
 - Thinking replies streamed their reasoning a line at a time (#658): over HTTP
   (`serve`, concurrency 8, 24 requests of 64 tokens, seed 21) time to first
   token was the whole reply. `data::qwen_chat` now withholds only a possible

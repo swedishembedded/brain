@@ -200,3 +200,67 @@ fn fwd_splitk_plus_reduce_matches_the_oracle_and_assigns() {
     assert_close("matmul_reg3_splitk + dw_splitk_reduce(acc=0)", &got, &want, 1e-3);
     assert!(got.iter().all(|&v| v != 123.0), "acc=0 reduce must ASSIGN over the poisoned output, not skip elements");
 }
+
+/// The same split-K forward GEMM over a bf16 weight (`matmul_reg3_splitk#w=bf16`, the variant a bf16 checkpoint's
+/// prefill dispatches): the weight is held as packed halves and decoded in the kernel, so against the oracle on the
+/// weight rounded to bf16 it must agree like the f32 kernel does, at a ragged tail slice and at the projection shapes
+/// of a 1.7B-class prefill chunk.
+#[brain_testutil::test]
+fn bf16_fwd_splitk_plus_reduce_matches_the_oracle_on_the_rounded_weight() {
+    let (name, src) = kernels::template::dtype_variant("matmul_reg3_splitk", kernels::MATMUL_REG3_SPLITK, "w", gpu_core::select::Dtype::BF16).expect("the bf16 split-K variant");
+    let pipes: &'static [(&str, &str)] = Box::leak(Box::new([(name, src), ("dw_splitk_reduce", kernels::DW_SPLITK_REDUCE)]));
+    let g = gpu_core::testgpu::dev(pipes);
+    if skip(&g) {
+        return;
+    }
+    for (m, k, n, slices) in [(256usize, 200usize, 96usize, 3usize), (256, 2048, 512, 9), (256, 6144, 256, 5), (96, 2048, 384, 8)] {
+        let mut rng = Lcg::random();
+        let x = rng.vec_scaled(m * k, 0.5);
+        let w = rng.vec_scaled(n * k, 0.5);
+        let rounded: Vec<f32> = w.iter().map(|&v| f32::from_bits(u32::from(model::half::f32_to_bf16(v)) << 16)).collect();
+        let want = host_fwd(m, k, n, &x, &rounded);
+
+        let xb = g.storage_init("x", &x);
+        let wb = g.storage_init("w", &model::half::pack_bf16(&w).iter().map(|&word| f32::from_bits(word)).collect::<Vec<f32>>());
+        let mn = m * n;
+        let part = g.storage((slices * mn) as u64);
+        let out = g.storage_init("out", &vec![123.0f32; mn]);
+        let tiles = m.div_ceil(128) * n.div_ceil(128);
+        g.submit(
+            &[],
+            &[
+                g.dispatch(idx(&g, name), &[&xb, &wb, &part], &[m as u32, k as u32, n as u32, slices as u32], gpu_core::Dispatch::Workgroups((slices * tiles) as u32)),
+                g.step(idx(&g, "dw_splitk_reduce"), &[&part, &out], &[mn as u32, slices as u32, 0], mn.div_ceil(64) as u32 * 64),
+            ],
+        );
+        g.poll_wait();
+        let got = g.read(&out, mn);
+        assert_close(&format!("matmul_reg3_splitk#w=bf16 + dw_splitk_reduce(acc=0) m={m} k={k} n={n} slices={slices}"), &got, &want, 2e-3);
+    }
+}
+
+/// The unsplit register-tiled GEMM over a bf16 weight (`matmul_reg3#w=bf16`), the kernel the split-K variant stands in
+/// for, against the same oracle at the same shapes: the two must be interchangeable up to summation order.
+#[brain_testutil::test]
+fn bf16_unsplit_tiled_gemm_matches_the_oracle_on_the_rounded_weight() {
+    let (name, src) = kernels::template::dtype_variant("matmul_reg3", kernels::MATMUL_REG3, "w", gpu_core::select::Dtype::BF16).expect("the bf16 tiled variant");
+    let pipes: &'static [(&str, &str)] = Box::leak(Box::new([(name, src)]));
+    let g = gpu_core::testgpu::dev(pipes);
+    if skip(&g) {
+        return;
+    }
+    for (m, k, n) in [(256usize, 200usize, 96usize), (256, 2048, 512), (256, 6144, 256), (96, 2048, 384)] {
+        let mut rng = Lcg::random();
+        let x = rng.vec_scaled(m * k, 0.5);
+        let w = rng.vec_scaled(n * k, 0.5);
+        let rounded: Vec<f32> = w.iter().map(|&v| f32::from_bits(u32::from(model::half::f32_to_bf16(v)) << 16)).collect();
+        let want = host_fwd(m, k, n, &x, &rounded);
+        let xb = g.storage_init("x", &x);
+        let wb = g.storage_init("w", &model::half::pack_bf16(&w).iter().map(|&word| f32::from_bits(word)).collect::<Vec<f32>>());
+        let out = g.storage_init("out", &vec![123.0f32; m * n]);
+        let tiles = m.div_ceil(128) * n.div_ceil(128);
+        g.submit(&[], &[g.dispatch(idx(&g, name), &[&xb, &wb, &out], &[m as u32, k as u32, n as u32], gpu_core::Dispatch::Workgroups(tiles as u32))]);
+        g.poll_wait();
+        assert_close(&format!("matmul_reg3#w=bf16 m={m} k={k} n={n}"), &g.read(&out, m * n), &want, 2e-3);
+    }
+}

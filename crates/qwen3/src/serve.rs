@@ -264,7 +264,7 @@ fn pipelines() -> &'static [(&'static str, &'static str)] {
         let mut v = PIPELINES.to_vec();
         v.push(kernels::template::interned("matmul_i8_dyn", kernels::MATMUL_I8_DYN, &[("TN", I8_TILE_TN)]).expect("matmul_i8_dyn declares the TN register-block knob"));
         for dt in HALF_TIERS {
-            for (name, src) in [("matmul", kernels::MATMUL), ("matmul_gemv", kernels::MATMUL_GEMV), ("matmul_reg3", kernels::MATMUL_REG3)] {
+            for (name, src) in [("matmul", kernels::MATMUL), ("matmul_gemv", kernels::MATMUL_GEMV), ("matmul_reg3", kernels::MATMUL_REG3), ("matmul_reg3_splitk", kernels::MATMUL_REG3_SPLITK)] {
                 v.push(kernels::template::dtype_variant(name, src, "w", dt).expect("brain-kernels ships the bf16/f16 GEMM variants"));
             }
         }
@@ -346,6 +346,8 @@ struct HalfGemm {
     plain: usize,
     gemv: usize,
     tiled: usize,
+    /// `matmul_reg3` with the contraction split across workgroups, for the prefill shapes whose tile grid leaves the card idle.
+    splitk: usize,
 }
 
 /// The `model::ops::Ops` façade's required kernel set (B7), registered on a
@@ -1425,7 +1427,7 @@ impl Engine {
         let half_gemm = half_tier.map(|tier| {
             let tag = if tier == Dtype::BF16 { "bf16" } else { "f16" };
             let id = |name: &str| gpu.kernel_index(&format!("{name}#w={tag}")).unwrap_or_else(|| panic!("serve: {name}#w={tag} is not registered; build a half-tier engine with Engine::from_map_tier"));
-            HalfGemm { plain: id("matmul"), gemv: id("matmul_gemv"), tiled: id("matmul_reg3") }
+            HalfGemm { plain: id("matmul"), gemv: id("matmul_gemv"), tiled: id("matmul_reg3"), splitk: id("matmul_reg3_splitk") }
         });
         // The tier a linear is held at: what the policy asks, with int8 falling back to fp32 (said
         // above) where the packed-dot GEMM does not execute.
@@ -2644,6 +2646,21 @@ impl Engine {
         (need <= cap).then_some(Schedule::splitk(guess))
     }
 
+    /// The split-K slice count for a half-tier (bf16/f16) weight at `rows` prompt rows, or `None` for the plain tiled
+    /// kernel. The occupancy-target rule of [`Self::gemm_schedule`]'s fallback, which the fp32 path applies when no
+    /// measurement says otherwise: a prefill chunk's tile grid (`ceil(rows/128) * ceil(n/128)`) is a few dozen
+    /// workgroups on a 30-SM card, and the contraction splits across more of them. The fold sums the slices in fp32,
+    /// so the result differs from the unsplit kernel's by summation order only.
+    fn half_splitk_slices(&self, rows: u32, k: u32, n: u32) -> Option<u32> {
+        if !self.caps.workgroup_reductions || rows <= DECODE_REGIME_MAX_ROWS {
+            return None;
+        }
+        let cap = self.splitk_cap?;
+        let tiles = rows.div_ceil(128) * n.div_ceil(128);
+        let slices = SPLITK_TARGET_WGS.div_ceil(tiles).min(k / 64).clamp(1, SPLITK_MAX_SLICES);
+        (slices > 1 && u64::from(rows) * u64::from(n) * u64::from(slices) <= cap).then_some(slices)
+    }
+
     /// The fp32 GEMM tier for this device - the SAME rule `flux1`, `flux2` and
     /// `model::rowemit` use, so the serving engine stops having a private one.
     ///
@@ -2762,8 +2779,17 @@ impl Engine {
                     return;
                 }
                 // Same kernels, same selection as the fp32 path, with the
-                // weight decoded inline; no split-K variant exists for them.
+                // weight decoded inline.
                 let h = self.half_gemm.expect("qwen3 serve: half weight built without its GEMM kernels");
+                if exact.is_none() {
+                    if let Some(slices) = self.half_splitk_slices(rows, *k, *n) {
+                        let tiles = rows.div_ceil(128) * n.div_ceil(128);
+                        let part = self.splitk_part.as_ref().expect("split-K chosen without a scratch buffer");
+                        s.push(self.gpu.dispatch(h.splitk, &[x, w, part], &[rows, *k, *n, slices], gpu_core::Dispatch::Workgroups(slices * tiles)));
+                        s.push(self.gpu.step(SPLITK_REDUCE, &[part, out], &[rows * n, slices, 0], (rows * n).div_ceil(64) * 64));
+                        return;
+                    }
+                }
                 let tier = if self.caps.workgroup_reductions { block::GemmVariants::Fast { gemv: Some(h.gemv), tiled: h.tiled } } else { block::GemmVariants::Reference(h.plain) };
                 let (kind, threads) = if exact.is_some() { block::gemm_variant_row_invariant(tier, rows, *n) } else { block::gemm_variant(tier, rows, *n) };
                 s.push(self.gpu.dispatch(kind, &[x, w, out], &[rows, *k, *n], threads));
