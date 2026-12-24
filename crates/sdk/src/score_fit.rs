@@ -26,7 +26,7 @@ impl ModelFit for ScoreFit<'_> {
             let read = model.token_objectives().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Unsupported, "this architecture's trainer reads out no per-token log-probabilities"))?;
             self.logprobs.push(read.batch_token_logprobs());
         }
-        let report = FitReport { utility: Vec::new(), emulated_gemm: None, initial_loss: 0.0, final_loss: None, steps_completed: 0, resumed_at: None, interrupted: false, evaluations: Vec::new(), kept_best: None, stopped_early: false, applied_steps: 0, exposure: None, ledger: Default::default(), optimizer_groups: None };
+        let report = FitReport { utility: Vec::new(), probes: Vec::new(), emulated_gemm: None, initial_loss: 0.0, final_loss: None, steps_completed: 0, resumed_at: None, interrupted: false, evaluations: Vec::new(), kept_best: None, stopped_early: false, applied_steps: 0, exposure: None, ledger: Default::default(), optimizer_groups: None };
         Ok((report, model))
     }
 }

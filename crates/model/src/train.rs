@@ -162,6 +162,11 @@ pub struct FitOpts {
     /// default) measures nothing. Not part of a run's arithmetic: a measurement leaves the weights, the optimizer and
     /// the batch stream as they were.
     pub utility: Option<std::sync::Arc<crate::utility::UtilityProbe>>,
+    /// Take a mechanistic probe pass ([`crate::probes::measure`]) every [`crate::probes::ProbeSchedule::every`] steps of
+    /// the run, the first before the first step and the last on the final weights when the cadence lands on the end;
+    /// the reports, each with its cost, are in [`FitReport::probes`]. `None` (the default) probes nothing. Not part of a
+    /// run's arithmetic: a probe pass leaves the weights, the optimizer and the batch stream as they were.
+    pub probes: Option<std::sync::Arc<crate::probes::ProbeSchedule>>,
     /// The weight `beta` of the KL-to-champion term on the dataset's rehearsal tokens (`<split>.champion.bin`,
     /// [`crate::kl`]); [`crate::kl::DEFAULT_CHAMPION_BETA`] by default. A value that is not a finite number of at least
     /// 0 is refused when the dataset is loaded. Part of a run's arithmetic when the dataset rehearses; inert otherwise.
@@ -332,6 +337,7 @@ impl Default for FitOpts {
             teacher: None,
             teacher_ensemble: Vec::new(),
             utility: None,
+            probes: None,
             champion_beta: crate::kl::DEFAULT_CHAMPION_BETA,
             optimizer: None,
             schedule: None,
@@ -2198,6 +2204,8 @@ pub struct FitReport {
     /// The utility measurements of this call ([`FitOpts::utility`]): the steps completed when each was taken, and what
     /// it found and cost.
     pub utility: Vec<(u32, crate::utility::UtilityReport)>,
+    /// The probe passes of this call ([`FitOpts::probes`]): the steps completed when each was taken, and its report.
+    pub probes: Vec<(u32, crate::probes::ProbeReport)>,
     /// Each linear's emulated low-precision GEMM numerics the run trained with ([`crate::Model::emulated_gemm_report`],
     /// every line says "emulated"); `None` when every GEMM ran in f32.
     pub emulated_gemm: Option<String>,
@@ -3171,6 +3179,12 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
     }
     let mut utility_tracker: Option<crate::utility::UtilityTracker> = None;
     let mut measured: Vec<(u32, crate::utility::UtilityReport)> = Vec::new();
+    if let Some(schedule) = &opts.probes {
+        if schedule.every == 0 || model.probe_seams().is_none() {
+            return Err(std::io::Error::other("probes: every must be at least 1 and the model must offer probe seams"));
+        }
+    }
+    let mut probed: Vec<(u32, crate::probes::ProbeReport)> = Vec::new();
     for step in first_step..steps_end {
         // What the caller sent since the last boundary applies from this step on (rank 0's view, in a group).
         if let Some(handle) = &opts.control {
@@ -3217,6 +3231,11 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
             let tracker = utility_tracker.get_or_insert_with(|| crate::utility::UtilityTracker::new(probe.opts).expect("checked when the run began"));
             let report = tracker.measure_all(&model, applied + 1, &probe.batches, &probe.target).map_err(|e| std::io::Error::other(format!("utility measurement at step {step}: {e}")))?;
             measured.push((step, report));
+        }
+        if let Some(schedule) = opts.probes.as_ref().filter(|p| step.is_multiple_of(p.every.max(1))) {
+            // At the step boundary like the utility measurement: the pass leaves its gradients zero.
+            let (report, _) = crate::probes::measure(&model, &schedule.set, &schedule.opts, None).map_err(|e| std::io::Error::other(format!("probe pass at step {step}: {e}")))?;
+            probed.push((step, report));
         }
         model.begin_update(applied + 1);
         model.zero_grads();
@@ -3648,7 +3667,11 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
         let report = tracker.measure_all(&model, applied + 1, &probe.batches, &probe.target).map_err(|e| std::io::Error::other(format!("utility measurement at step {completed}: {e}")))?;
         measured.push((completed, report));
     }
-    let report = FitReport { utility: measured, emulated_gemm: model.emulated_gemm_report(), initial_loss: initial, final_loss: last_train, steps_completed: completed, resumed_at, interrupted, evaluations: selection.evaluations, kept_best, stopped_early, applied_steps: applied, exposure: obj.exposure_ledger(), ledger, optimizer_groups: host.as_ref().map(crate::optimizer::HostOptimizer::resolved) };
+    if let Some(schedule) = opts.probes.as_ref().filter(|p| !interrupted && completed.is_multiple_of(p.every.max(1)) && probed.last().map(|m| m.0) != Some(completed)) {
+        let (report, _) = crate::probes::measure(&model, &schedule.set, &schedule.opts, None).map_err(|e| std::io::Error::other(format!("probe pass at step {completed}: {e}")))?;
+        probed.push((completed, report));
+    }
+    let report = FitReport { utility: measured, probes: probed, emulated_gemm: model.emulated_gemm_report(), initial_loss: initial, final_loss: last_train, steps_completed: completed, resumed_at, interrupted, evaluations: selection.evaluations, kept_best, stopped_early, applied_steps: applied, exposure: obj.exposure_ledger(), ledger, optimizer_groups: host.as_ref().map(crate::optimizer::HostOptimizer::resolved) };
     Ok((report, model))
 }
 

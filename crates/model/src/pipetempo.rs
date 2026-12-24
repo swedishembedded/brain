@@ -395,7 +395,7 @@ pub struct TempoFit<'a, 'c> {
 /// moments, head skipping, loop forcing and an exit-entropy weight. What a caller checks before anything is read; the
 /// driver checks it again.
 pub fn refuse_unrun(opts: &crate::FitOpts) -> Result<(), String> {
-    let checks: [(bool, &str); 14] = [
+    let checks: [(bool, &str); 15] = [
         (opts.optimizer.is_some(), "a selected optimizer (each stage steps its own AdamW)"),
         (opts.schedule.is_some(), "a selected schedule (the arm runs the warmup-cosine rate per segment)"),
         (!opts.objectives.terms.is_empty(), "an auxiliary objective term"),
@@ -406,6 +406,7 @@ pub fn refuse_unrun(opts: &crate::FitOpts) -> Result<(), String> {
         (opts.budget != crate::runctl::Budget::default(), "a budget"),
         (opts.control.is_some(), "run control"),
         (opts.utility.is_some(), "a utility probe"),
+        (opts.probes.is_some(), "mechanistic probes"),
         (opts.initial_moments.is_some(), "initial moments"),
         (opts.head_skipping, "head skipping"),
         (opts.loop_passes.is_some(), "loop forcing"),
@@ -528,6 +529,7 @@ impl crate::finetune::ModelFit for TempoFit<'_, '_> {
             exposure: None,
             ledger,
             utility: Vec::new(),
+            probes: Vec::new(),
             emulated_gemm: None,
             optimizer_groups: None,
         };
