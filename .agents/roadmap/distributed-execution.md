@@ -128,7 +128,17 @@ measures the communication part of C9.
   committed-generation manifest and add the parallelism layout and per-rank
   RNG state, with loading into a different layout as a separate correctness
   test (logical tensor digests equal; training behaviour compared, not
-  bitwise). Gate: time until all 16 ranks hold a 27B base.
+  bitwise). Gate: time until all 16 ranks hold a 27B base. Staging built
+  (`brain_modelstore::stage`, `brain --stage-models DIR`): the first process
+  on a node copies the store entry under a lock, every file hashed as written
+  against the store's digest, renamed into place once whole. Since
+  2026-12-24 (B-033) the copy's marker is a manifest of every file's length
+  and SHA-256: a later stage reuses the copy only when the store still holds
+  those digests (otherwise it stages again) and the copy's bytes, hashed
+  again, match; a copy with a file altered, missing or added is refused by
+  name and removed, and a marker without a manifest is never trusted
+  (`modelstore` lib `stage::tests`). Open: the gate itself (hardware), and
+  sharded runs reading only their shards.
 - **C8 collective failure handling.** A communicator state machine (active,
   suspect, aborting, rebuilding) driven by op deadlines and async error
   polling; recovery is a job-level restart from the last committed checkpoint
