@@ -101,6 +101,7 @@ pub mod lsa;
 pub mod kl;
 pub mod lossw;
 pub mod lowprec;
+pub mod lowprec_validation;
 pub mod objectives;
 pub mod utility;
 pub mod lut4;

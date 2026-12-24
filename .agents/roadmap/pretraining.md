@@ -59,6 +59,20 @@ named refusal, not open work (decided 2026-12-23): the embedding is a row gather
 runs inside the chunked cross-entropy, whose fused logits, softmax and gradient passes the staged-operand seam does not
 reach; a `gemm@` rule asking either for low precision is refused with that reason (same test).
 
+PT-B21c low-precision validation harness, B-023 (done 2026-12-23, CPU form): `model::lowprec_validation` compares a
+recipe's run with its f32 reference (same initialization, batches and seed), each a `Trace` (loss per step, rare-token
+loss per evaluation, per update the fraction of watched weights left bit-for-bit unchanged, the watched weights before
+and after): `loss_gap` and `rare_loss_gap` (relative, over the last `window` steps or evaluations), `diverged_at` (the
+first step at or past `warmup` whose loss is not finite or above `divergence_ratio` times the reference's),
+`weight_bias` (`abs(mean(W_c - W_r)) / rms(W_r - W_0)`: the signed drift against how far training moved the weights)
+and `stagnation_excess`. The thresholds are data (`Thresholds`, JSON with unknown fields refused):
+`crates/model/assets/lowprec_validation/{tiny_cpu,long_horizon}.json`; `validate` reports each failure by seed and
+measure. Tests: `model` `lowprec_validation::tests` (each measure worked by hand, divergence, refusals, the documents),
+`qwen3` `it::lowprec_validation::fp8_and_nvfp4_recipes_pass_the_tiny_validation_over_two_seeds` (a tiny qwen3 over a
+skewed 64-token vocabulary, the top 16 ids rare, 32 steps, seeds 1 and 2, FP8 and NVFP4+RHT16 against f32 under
+`tiny_cpu`; measured worst over both: loss gap 1.0e-3, rare-token gap 4.8e-3, weight bias 1.9e-3, stagnation excess
+6.3e-6, no divergence, so `tiny_cpu` holds 10x or more margin). The long-horizon form is the same harness (GPU section).
+
 PT-B22 ReWY (done 2026-12-22): `model::gdn::gdn_chunk_bwd_with(GdnWyBackward::ReWy, ..)` takes the local WY backward
 through the triangular residual system `(I - attn0) R = Vb - Kbd S` of arXiv 2611.01940 (paper read 2026-12-22):
 `P = T^T d_v_new` (which is `d_v_beta`), `d_attn0 = P v_new^T`, `d_k_beta_decay = -P state_in^T`, replacing the
@@ -744,6 +758,15 @@ WP-10 accounting (B-037..B-041)
   throughput, and matrix optimizers under parameter sharding across NCCL ranks (B-028).
 - Native FP8 (Hopper) and NVFP4/MXFP4 (Blackwell) training GEMMs and their long-horizon qualification
   against the emulated reference (B-022, B-023); the P40 runs FP32 references only.
+- B-023 long-horizon qualification of the emulated recipes (not run: no GPU tests on the development machine):
+  `qwen3` `it::lowprec_validation::fp8_and_nvfp4_recipes_pass_the_long_horizon_validation` (ignored; run it with
+  `--ignored` on a card): a 4-layer, 256-wide qwen3 (4 heads of 64, MLP 1024, 128 positions, 8 rows) over a
+  4096-token skewed vocabulary (the top 2048 ids rare), 5000 AdamW steps at 1e-3, seeds 1 and 2, FP8
+  (`fwd:e4m3/dgrad:e5m2+sr/wgrad:e5m2+sr`) and NVFP4+RHT16 each against f32. Acceptance (`long_horizon.json`): over the
+  last 500 steps a loss gap at most 1% and a rare-token gap at most 3%, no step past 200 above 1.25 times the f32 loss
+  or non-finite, weight bias at most 0.01, stagnation excess at most 0.01, on both seeds. A real-corpus qualification
+  through `Pretrain` needs a trace from the run (per-step stagnation and watched weights), which `Pretrain` does not
+  record yet.
 - ReWY device kernels (a tensor-core form of the residual pullback) and end-to-end backward throughput (B-024).
 - Packed-row varlen attention kernels; communication overlap with backward; multi-node pretraining,
   scaling efficiency and fabric qualification (B-029..B-036; `distributed-execution.md` C2, C7, C9).

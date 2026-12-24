@@ -1,0 +1,9 @@
+{
+  "window": 8,
+  "warmup": 4,
+  "max_loss_gap": 0.02,
+  "max_rare_loss_gap": 0.05,
+  "divergence_ratio": 1.5,
+  "max_weight_bias": 0.02,
+  "max_stagnation_excess": 0.01
+}
