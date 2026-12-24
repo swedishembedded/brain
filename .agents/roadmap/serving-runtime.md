@@ -65,7 +65,16 @@ host and gpu0 leases); a comparison it marks invalid for host load says so here.
   `gemv_reg_upgrade_storage.rs`). Device-timed A/B at the 1.7B decode shapes
   (k x n = 2048x4096, 2048x12288, 6144x2048, best of 20, gpu0): bf16 3.7-4.4x at
   1-2 rows (60-66 to 231-263 GB/s), 2.1-2.6x at 4, 1.7-1.8x at 8, 1.4-1.5x at
-  16-32; f16 3.2-3.8x down to 1.4x. Open: the register kernel's time grows
+  16-32; f16 3.2-3.8x down to 1.4x. End to end (`serve --target qwen:<dir>
+  --concurrency 16 --requests 32 --output 64 --max-batch 64 --seed 5`,
+  interleaved 3 a side, valid; gpu0 idle with 310 MiB foreign before and after
+  every run): 56.26 to 76.93 output tok/s (+36.8 %, 90 % interval +20.65 to
+  +20.71 tok/s), end-to-end p50 15.29 to 11.76 s, TTFT p99 6.28 to 5.58 s,
+  inter-token p99 1265 to 1034 ms; every spread under 0.1 %. The same sweep
+  as above, one exploratory run: 55.7 / 123.5 / 115.5 / 119.0 / 149.8 tok/s at
+  1 / 4 / 16 / 32 / 64 streams, inter-token p99 at one stream 222 to 63 ms;
+  past 32 rows a step leaves the GEMV for the tiled GEMM, so 64 streams gain
+  least. Open: the register kernel's time grows
   with the row count past 4 rows (31 GB/s of weights at 16 rows), and the
   prefill product `brain_matmul_reg3_w_bf16` (26 %) launches 16-96 workgroups
   on a 30-SM card for a 128-row round.
@@ -85,6 +94,15 @@ host and gpu0 leases); a comparison it marks invalid for host load says so here.
   memory is bounded by unread output and the stall deadline cancels a reader
   that took nothing. `backpressure.rs` pins it with a lockstep lane (the
   reading stream was still held at 15 s before, done well inside it after).
+  Over HTTP with `--readers slow:1@2000,abandoned:1@20000,output:2048` beside
+  48 measured requests (`serve`, concurrency 8, 64 tokens, seed 21),
+  interleaved 3 a side, valid, gpu0 idle with 310 MiB foreign: the measured
+  clients' requests/s 0.264 to 0.372 (+40.9 %), streamed text events 5.25 to
+  7.35 a second, inter-event p99 2047 to 1776 ms, TTFT p50 4.08 to 3.90 s,
+  TTFT p99 indistinguishable (16.6 against 16.9 s, interval spans zero). The
+  same 8 streams without antagonists served 0.39-0.40 requests a second (24
+  requests, the scanner comparison): what remains is the antagonists' own
+  share of the batch.
 - The served path (`--target http:qwen:<dir>:<tokenizer>`) measures what an
   in-process engine target cannot: chat-template rendering, the stream scanner,
   the bridge and the SSE stream. `--readers` keeps slow or abandoned readers
