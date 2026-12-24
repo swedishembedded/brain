@@ -30,6 +30,7 @@ use gpu_supervisor::Health;
 
 use crate::adapter::{AdapterIdentity, ServedAdapters};
 use crate::contract::{Class, DeadlineSource, Decision, HoldChange, Holds, Waiting};
+use crate::fairshare::{token_budget, Shares};
 use crate::affinity::{choose_replica, PrefixDirectory, ReplicaView, RequestSize};
 use crate::manager::{Abandoned, ClaimError, Claimed, ClaimedMulti, InstanceHandle};
 use crate::scheduler::{choose_next, Group, Policy};
@@ -368,12 +369,15 @@ struct InboxState {
     /// The instance's metrics as the running group last published them ([`crate::model::JobFeed::publish`]): what
     /// the dispatcher reports for an instance it cannot lock because the group holds it.
     published: Option<Vec<(String, serde_json::Value)>>,
+    /// The token budget each caller holds in the group's running jobs: what [`crate::fairshare`] orders the next
+    /// starts by.
+    shares: Shares,
 }
 
 impl Inbox {
     fn new(open: bool, room: usize, health: Option<&Arc<Health<Device>>>, devices: &[Device]) -> Arc<Inbox> {
         let wedge = health.map(|h| WedgeWatch { health: h.clone(), devices: devices.to_vec(), noted: std::sync::atomic::AtomicBool::new(false) });
-        Arc::new(Inbox { admits_late_jobs: open, state: Mutex::new(InboxState { open, room, jobs: Vec::new(), late_slots: Vec::new(), taken: 0, published: None }), wedge })
+        Arc::new(Inbox { admits_late_jobs: open, state: Mutex::new(InboxState { open, room, jobs: Vec::new(), late_slots: Vec::new(), taken: 0, published: None, shares: Shares::default() }), wedge })
     }
 
     /// Called with each job's result before its caller is answered: the
@@ -1837,10 +1841,13 @@ impl Dispatcher {
             // Pull the group's oldest `batch` jobs.
             let mut idxs: Vec<usize> = queue.iter().enumerate().filter(|(_, p)| p.key == ckey && p.action == action).map(|(i, _)| i).collect();
             idxs.sort_by_key(|&i| queue[i].enqueued);
-            idxs.truncate(batch);
+            // A group starts empty-handed, so the first jobs are the fair choice among its callers' oldest.
+            let first = Shares::default().pick(idxs.iter().map(|&i| (queue[i].inv.scope.as_str(), token_budget(&queue[i].inv))), batch);
+            let mut idxs: Vec<usize> = first.into_iter().map(|at| idxs[at]).collect();
+            let order: Vec<usize> = idxs.clone();
             idxs.sort_unstable_by(|a, b| b.cmp(a));
-            let mut jobs: Vec<Pending> = idxs.into_iter().map(|i| queue.remove(i)).collect();
-            jobs.reverse();
+            let mut taken: HashMap<usize, Pending> = idxs.into_iter().map(|i| (i, queue.remove(i))).collect();
+            let mut jobs: Vec<Pending> = order.into_iter().filter_map(|i| taken.remove(&i)).collect();
 
             // The group is now CLAIMED onto a lane - work is about to start. Fire each
             // job's admission signal exactly once (an HTTP layer gates streaming on it).
@@ -2064,23 +2071,40 @@ fn refill_open_groups(queue: &mut Vec<Pending>, groups: &mut Groups, stats: &Arc
         // more that wait in it for a slot: the group looks at those to turn away
         // what can never run ([`crate::model::JobFeed::screen`]), which it could not
         // do for jobs still in the dispatcher's queue.
-        let space = (state.room + INBOX_LOOKAHEAD).saturating_sub(state.jobs.len());
-        if !state.open || space == 0 {
-            crate::log::debug(&format!("group {key} takes no late job: inbox open={} space={space}", state.open));
+        if !state.open {
+            crate::log::debug(&format!("group {key} takes no late job: its inbox is closed"));
             continue;
         }
+        // The jobs that start next are chosen among the inbox's waiting jobs and the queue's together, by what each
+        // caller already holds ([`crate::fairshare`]): a caller that arrived after a flood still reaches a slot
+        // ahead of the flood's tail. A waiting job the choice leaves out goes back to the queue, where it keeps its
+        // place in line and its deadline; it holds no slot in the inbox.
+        let mut pool: Vec<(bool, Pending)> = std::mem::take(&mut state.jobs).into_iter().map(|p| (true, p)).collect();
         let mut idxs: Vec<usize> = queue.iter().enumerate().filter(|(_, p)| p.key == key && p.action == late.action).map(|(i, _)| i).collect();
-        idxs.sort_by_key(|&i| queue[i].enqueued);
-        idxs.truncate(space);
         idxs.sort_unstable_by(|a, b| b.cmp(a));
-        let mut jobs: Vec<Pending> = idxs.into_iter().map(|i| queue.remove(i)).collect();
-        jobs.reverse();
-        running_jobs.extend(jobs.iter().map(RunningJob::of));
+        pool.extend(idxs.into_iter().map(|i| (false, queue.remove(i))));
+        pool.sort_by_key(|(_, p)| p.enqueued);
+        let capacity = state.room + INBOX_LOOKAHEAD;
+        let order = state.shares.pick(pool.iter().map(|(_, p)| (p.inv.scope.as_str(), token_budget(&p.inv))), capacity);
+        let mut slots: Vec<Option<(bool, Pending)>> = pool.into_iter().map(Some).collect();
+        let chosen: Vec<(bool, Pending)> = order.into_iter().filter_map(|i| slots[i].take()).collect();
+        let mut admitted = 0i64;
+        for (_, p) in chosen.iter().filter(|(was_waiting, _)| !was_waiting) {
+            running_jobs.push(RunningJob::of(p));
+            admitted += 1;
+        }
+        for (was_waiting, p) in slots.into_iter().flatten() {
+            if was_waiting {
+                running_jobs.retain(|r| r.id != p.id);
+                admitted -= 1;
+            }
+            queue.push(p);
+        }
         if let Ok(mut s) = stats.lock() {
-            s.admitted += jobs.len() as u64;
+            s.admitted = s.admitted.saturating_add_signed(admitted);
             s.queue_depth = queue.len();
         }
-        state.jobs.extend(jobs);
+        state.jobs.extend(chosen.into_iter().map(|(_, p)| p));
     }
 }
 
@@ -2424,6 +2448,14 @@ fn run_group(handle: &InstanceHandle, action: &str, jobs: Vec<Pending>, inbox: &
     // index in the group, and late jobs append.
     let sinks: Arc<Mutex<Vec<ProgressSink>>> = Arc::new(Mutex::new(Vec::with_capacity(jobs.len())));
     let mut replies: Vec<Option<ReplyFn>> = Vec::with_capacity(jobs.len());
+    // The group's own first jobs hold budget from the start.
+    let held: Vec<(String, u64)> = jobs.iter().map(|p| (p.inv.scope.clone(), token_budget(&p.inv))).collect();
+    {
+        let mut st = inbox.lock();
+        for (caller, budget) in &held {
+            st.shares.start(caller, *budget);
+        }
+    }
     for p in jobs {
         sinks.lock().unwrap_or_else(|e| e.into_inner()).push(p.on_progress);
         replies.push(Some(p.reply));
@@ -2437,7 +2469,7 @@ fn run_group(handle: &InstanceHandle, action: &str, jobs: Vec<Pending>, inbox: &
             s(pr);
         }
     };
-    let mut feed = GroupFeed { inbox: inbox.clone(), sinks: sinks.clone(), replies };
+    let mut feed = GroupFeed { inbox: inbox.clone(), sinks: sinks.clone(), replies, held };
     if inst.run_open(action, &invs, &mut route, &mut feed) {
         // Every result went out through the feed as its job finished; a job the
         // instance never finished must not wait forever for an answer.
@@ -2484,13 +2516,23 @@ struct GroupFeed {
     sinks: Arc<Mutex<Vec<ProgressSink>>>,
     /// One reply per job in group order; taken when the job finishes.
     replies: Vec<Option<ReplyFn>>,
+    /// Each job's caller and token budget in group order, returned to the group's shares when the job finishes.
+    held: Vec<(String, u64)>,
 }
 
 impl crate::model::JobFeed for GroupFeed {
     fn take(&mut self, max: usize) -> Vec<Invocation> {
         let mut st = self.inbox.lock();
         let n = max.min(st.jobs.len());
-        let mut taken: Vec<Pending> = st.jobs.drain(..n).collect();
+        // The jobs that start now are the fair choice among those waiting, not the first n.
+        let order = st.shares.pick(st.jobs.iter().map(|p| (p.inv.scope.as_str(), token_budget(&p.inv))), n);
+        let mut waiting: Vec<Option<Pending>> = std::mem::take(&mut st.jobs).into_iter().map(Some).collect();
+        let mut taken: Vec<Pending> = order.into_iter().filter_map(|i| waiting[i].take()).collect();
+        st.jobs = waiting.into_iter().flatten().collect();
+        for p in &taken {
+            st.shares.start(&p.inv.scope, token_budget(&p.inv));
+        }
+        self.held.extend(taken.iter().map(|p| (p.inv.scope.clone(), token_budget(&p.inv))));
         st.taken += n;
         st.room = st.room.saturating_sub(n);
         let slots: Vec<ReplySlot> = taken.iter_mut().map(park_reply).collect();
@@ -2540,6 +2582,9 @@ impl crate::model::JobFeed for GroupFeed {
         self.inbox.note_result(&result);
         if let Some(reply) = self.replies.get_mut(index).and_then(Option::take) {
             reply(result);
+            if let Some((caller, budget)) = self.held.get(index) {
+                self.inbox.lock().shares.end(caller, *budget);
+            }
         }
         // The sink may own the sender of a streaming response, which ends only
         // when every sender is gone: holding it until the group ends would hold
@@ -3570,6 +3615,90 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(exec.stats().batches, 1, "one group served both jobs");
+    }
+
+    /// A caller with one job is not queued behind another's flood: when the group's one slot frees, the job that
+    /// starts is the quiet caller's, though six of the loud caller's jobs arrived before it.
+    #[test]
+    fn a_quiet_caller_starts_ahead_of_a_loud_callers_queue() {
+        use crate::model::JobFeed;
+        static STARTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        struct OneSlot;
+        struct OneSlotInst;
+        impl ResidentModel for OneSlot {
+            fn manifest(&self) -> Manifest {
+                Manifest::new("one-slot", "one decode slot", vec![ActionSpec::new("run", "run")])
+            }
+            fn instance_key(&self, _a: &str, _i: &Invocation) -> InstanceKey {
+                InstanceKey::new("one-slot", "default")
+            }
+            fn estimate(&self, _k: &InstanceKey) -> MemCost {
+                MemCost::new(GB, 0)
+            }
+            fn batch_limit(&self) -> Option<usize> {
+                Some(1)
+            }
+            fn activate(&self, _k: &InstanceKey, _d: Device) -> Result<Box<dyn Instance>, String> {
+                Ok(Box::new(OneSlotInst))
+            }
+        }
+        impl Instance for OneSlotInst {
+            fn run(&mut self, _a: &str, _i: &Invocation, _p: &mut dyn FnMut(Progress)) -> ActionResult {
+                Ok(Outcome::new())
+            }
+            fn run_open(&mut self, _a: &str, invs: &[Invocation], _p: &mut dyn FnMut(usize, Progress), feed: &mut dyn JobFeed) -> bool {
+                let tag = |inv: &Invocation| inv.params["tag"].as_str().unwrap_or_default().to_string();
+                let mut running: Option<usize> = None;
+                let mut next = 0;
+                if let Some(first) = invs.first() {
+                    STARTED.lock().unwrap().push(tag(first));
+                    running = Some(0);
+                    next = 1;
+                }
+                loop {
+                    if running.is_none() {
+                        for inv in feed.take(1) {
+                            STARTED.lock().unwrap().push(tag(&inv));
+                            running = Some(next);
+                            next += 1;
+                        }
+                    }
+                    match running.take() {
+                        Some(i) => {
+                            std::thread::sleep(Duration::from_millis(80));
+                            feed.finish(i, Ok(Outcome::new()));
+                        }
+                        None if feed.close() => return true,
+                        None => {}
+                    }
+                }
+            }
+        }
+        let mut budgets = Budgets::new();
+        budgets.set(Device::Gpu(0), 24 * GB, 0);
+        let exec = Executor::start(vec![Arc::new(OneSlot)], budgets, Policy::default());
+        let (tx, rx) = channel();
+        let send = |caller: &str, tag: &str| {
+            let tx = tx.clone();
+            let mut inv = Invocation::new().set("tag", serde_json::json!(tag));
+            inv.scope = caller.to_string();
+            exec.submit(Job::new("one-slot", "run", inv).reply(move |r| {
+                r.unwrap();
+                let _ = tx.send(());
+            }));
+        };
+        send("loud", "loud-0");
+        std::thread::sleep(Duration::from_millis(40));
+        for n in 1..=6 {
+            send("loud", &format!("loud-{n}"));
+        }
+        send("quiet", "quiet-0");
+        for _ in 0..8 {
+            rx.recv_timeout(Duration::from_secs(10)).expect("every job is answered");
+        }
+        let order = STARTED.lock().unwrap().clone();
+        assert_eq!(order[0], "loud-0");
+        assert_eq!(order[1], "quiet-0", "the quiet caller's job starts when the slot frees, not after the loud caller's six: {order:?}");
     }
 
     /// A streaming caller's response ends when its channel closes, and the

@@ -572,6 +572,15 @@ leaves every other caller's share untouched. With `--caller`, no surface
 key is generated or printed, and `--api-key-file`/`--api-keys-out` are
 refused.
 
+Callers also share the model's decode slots fairly. When a slot frees, the
+request that starts is the oldest one of the caller holding the least of the
+slots in use, counted in tokens (the prompt a request brings and the reply it
+may produce), not the oldest request overall. A caller that keeps a hundred
+streams open therefore cannot make another caller's one request wait behind all
+of them: it waits for the next slot to free, whichever caller held it. A caller
+alone on the server gets every slot, and within one caller requests start in
+arrival order.
+
 Training actions (every `lora_train`, splat `fit`, `brain/train`) are
 refused (403) on a server started without `--training`, over HTTP and
 D-Bus alike.

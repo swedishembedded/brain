@@ -31,8 +31,8 @@
 //!
 //! | action | code |
 //! |---|---|
-//! | `Refill` | `refill_open_groups` (under the inbox lock) |
-//! | `Take` | `GroupFeed::take` |
+//! | `Refill` | `refill_open_groups` (under the inbox lock): the fair choice of the queue's and the inbox's jobs, the rest back in the queue |
+//! | `Take` | `GroupFeed::take`: the fair choice among the inbox's jobs |
 //! | `Screen` | `GroupFeed::screen` refusing a job |
 //! | `Finish` | `GroupFeed::finish` |
 //! | `Close` | `GroupFeed::close` in `run_open_scheduled`'s idle branch |
@@ -136,20 +136,41 @@ impl State {
     }
 }
 
+/// Every way to choose `k` of `items`, each in the items' order.
+fn subsets(items: &[usize], k: usize) -> Vec<Vec<usize>> {
+    if k == 0 {
+        return vec![Vec::new()];
+    }
+    if items.len() < k {
+        return Vec::new();
+    }
+    let mut with: Vec<Vec<usize>> = subsets(&items[1..], k - 1).into_iter().map(|mut rest| (rest.insert(0, items[0]), rest).1).collect();
+    with.extend(subsets(&items[1..], k));
+    with
+}
+
 fn successors(s: &State, b: Bounds) -> Vec<(&'static str, State)> {
     let mut out = Vec::new();
     let in_open_groups = matches!(s.lane, Lane::Building | Lane::Open | Lane::Returned { .. } | Lane::DoneSent { .. });
 
-    // Dispatcher: move queued jobs into the inbox, oldest first, up to the
-    // space it has. It may also not refill at all (another instance waits).
-    let space = (s.room + b.lookahead).saturating_sub(s.inbox.len());
-    if in_open_groups && s.open && space > 0 && !s.queued().is_empty() {
-        let mut t = s.clone();
-        for j in s.queued().into_iter().take(space) {
-            t.jobs[j] = At::Inbox;
-            t.inbox.push(j);
+    // Dispatcher: refill the inbox to its space from the queue's and the inbox's jobs together. The fair choice
+    // (`fairshare::Shares::pick`) may be any jobs of the pool, so the model lets it be any subset of the capacity's
+    // size; a job it leaves out goes back to the queue. It may also not refill at all (another instance waits).
+    let capacity = s.room + b.lookahead;
+    if in_open_groups && s.open && !s.queued().is_empty() {
+        let mut pool = s.queued();
+        pool.extend(s.inbox.iter().copied());
+        pool.sort_unstable();
+        for chosen in subsets(&pool, capacity.min(pool.len())) {
+            let mut t = s.clone();
+            for &j in &pool {
+                t.jobs[j] = if chosen.contains(&j) { At::Inbox } else { At::Queue };
+            }
+            t.inbox = chosen;
+            if t != *s {
+                out.push(("Refill", t));
+            }
         }
-        out.push(("Refill", t));
     }
 
     // Dispatcher: a job in the inbox whose deadline passed is removed and
@@ -199,14 +220,18 @@ fn successors(s: &State, b: Bounds) -> Vec<(&'static str, State)> {
         Lane::Open => {
             let free = b.limit - s.live();
             let n = free.min(s.inbox.len());
+            // The jobs taken are the fair choice among those waiting, so any `n` of them.
             if n > 0 {
-                let mut t = s.clone();
-                for j in t.inbox.drain(..n).collect::<Vec<_>>() {
-                    t.jobs[j] = At::Live;
+                for taken in subsets(&s.inbox, n) {
+                    let mut t = s.clone();
+                    t.inbox.retain(|j| !taken.contains(j));
+                    for j in taken {
+                        t.jobs[j] = At::Live;
+                    }
+                    t.taken += n;
+                    t.room = t.room.saturating_sub(n);
+                    out.push(("Take", t));
                 }
-                t.taken += n;
-                t.room = t.room.saturating_sub(n);
-                out.push(("Take", t));
             }
             if let Some(&j) = s.inbox.first() {
                 let mut t = s.clone();

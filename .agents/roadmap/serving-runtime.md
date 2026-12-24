@@ -119,6 +119,30 @@ host and gpu0 leases); a comparison it marks invalid for host load says so here.
   the bridge and the SSE stream. `--readers` keeps slow or abandoned readers
   beside the measured requests.
 
+## Fair sharing of decode slots between callers (Qwen3-1.7B, 2026-12-24)
+
+`brain perf run tenants` (http target, gpu0 of the two-P40 host, CUDA, release build; 12 requests of 32 tokens per
+ordinary caller, a short-prompt and a long-prompt caller of two streams each, beside one caller keeping 96 streams of
+48-word prompts open against the 64 decode slots). Before, a free slot went to the oldest waiting request whoever sent
+it, so the ordinary callers waited behind the aggressor's whole queue: time to first token p50 56.5 s (short) and 56.9 s
+(long) against 0.80 s and 2.61 s alone, e2e p50 65.6 and 67.1 s, worst p99 slowdown 30.8x. `residency::fairshare` now
+orders the next starts of a batching group by the token budget each caller holds in the group's running jobs (prompt
+bytes / 4 plus the reply the request may produce), the oldest job of the caller holding least first, among the inbox's
+and the queue's jobs together (`refill_open_groups`, `GroupFeed::take`, the group's first claim); a job left out goes back
+to the queue with its place and deadline. Interleaved A B A B A B (3 runs a side, every run valid, seeds 101-103, gpu0
+with 310-331 MiB of foreign memory and no other process of ours; the host was otherwise quiet; spreads under 1 % of the
+median): TTFT p50 2.62 s (short) and 5.14 s (long), p99 3.36 s and 9.15 s, e2e p50 11.4 and 14.8 s, worst p99 slowdown
+2.9x; the aggressor's TTFT p50 is the same (about 57-59 s), its requests in the loaded phase 600 to 186 because the phase
+ends when the ordinary callers finish (wall 414 to 145 s), and the short caller's inter-token p99 grew 1296 to 1648 ms
+(its requests now run in the full batch). `late_join_model.rs` checks the protocol with the inbox's jobs returning to
+the queue; `a_quiet_caller_starts_ahead_of_a_loud_callers_queue` is red under arrival order.
+
+- Open (security): the prefix cache is keyed by adapter namespace and tokens, so callers of one server share cache hits;
+  a caller can learn by timing whether another sent a prompt. `--caller` isolates jobs and budgets, not the cache. A
+  per-caller KV namespace needs the namespace to stop doubling as the adapter's identity in the bank.
+- Where the remaining wait is: with 64 slots all held by decoding aggressor requests, the engine's prefill is serial at
+  about 500 prompt tokens a second (a cold 1226-token prompt: 2.4 s alone, 4900 tokens: 11.5 s), 15 % of the fp32 peak.
+
 ## Needs a GPU run or hardware
 
 - Qwen3.8-27B-FP8: `--exact-decode` makes a repeated single request
