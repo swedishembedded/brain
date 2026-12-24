@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use residency::Supply;
 
-use crate::auth::CallerExt;
+use crate::trace::CallerExt;
 use crate::bridge::{self, StreamMsg};
 use crate::catalog;
 use crate::error::ApiError;

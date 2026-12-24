@@ -35,6 +35,16 @@ Every host greedy pick above `data` is `model::hostmath::argmax_row` (first
 maximum, NaN least likely); `data::sample` keeps the same rule below `model`,
 and the samples (SDK facade only) keep their own.
 
+## Trace context
+
+Every HTTP request reads `traceparent`/`tracestate` (`capability::trace_context::TraceContext`, a pure
+value on `Invocation::trace`), is served under a span of the server's own and answers with that span in
+`traceparent`. `apiserve::trace` leaves one `StageRecord` per stage (admission, queue wait, prefill,
+first token, decode, stream end, cancel) in a bounded ring that `/metrics` lists as `request_stages`; queue
+wait, prefill and decode are the scheduler's own `resources`. Open: the supervised-worker codec and D-Bus
+do not carry the context; a stream that auto-fetches its model records from its first message, not from
+admission; `tracestate` is carried on the invocation but not echoed.
+
 ## Many concurrent clients on one P40 (Qwen3-1.7B, 2026-12-23)
 
 Measured with `brain perf run` on gpu0 of the two-P40 host (CUDA backend, release

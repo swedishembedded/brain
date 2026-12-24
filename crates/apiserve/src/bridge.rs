@@ -33,6 +33,7 @@ use crate::state::{AppState, JobRegistry};
 use crate::stream_queue::{self, StreamReceiver, StreamSender};
 pub use crate::stream_queue::{DEFAULT_STREAM_STALL, STREAM_COALESCE_BYTES, STREAM_QUEUE_MESSAGES, STREAM_UNREAD_BYTES};
 use crate::surface::Provider;
+use crate::trace::RequestTrace;
 
 /// Refuse a training action on a surface that does not train. Every dispatch
 /// passes here ([`Pending::begin`]), so no route - `/v1/run`, `/v1/jobs`, a
@@ -533,8 +534,10 @@ pub async fn submit(state: &AppState, call: Admitted) -> Result<Outcome, ApiErro
     let provider = state.provider;
     // Before anything is registered or queued: a refused call costs nothing.
     inv.scope = state.scope();
+    inv.trace = state.trace.clone();
     let pending = Pending::begin(state, model, action, &inv)?;
     residency::log::info(&format!("{provider:?} request: {action} {model}"));
+    let mut trace = RequestTrace::start(state, model);
     let (id, token) = state.register();
     inv.cancel = token.clone();
     // A one-shot request is one handler future, dropped when the client hangs up: the guard then cancels the generation instead of
@@ -553,27 +556,32 @@ pub async fn submit(state: &AppState, call: Admitted) -> Result<Outcome, ApiErro
     state.exec.submit(job);
 
     if let Err(refusal) = wait_for_admission(&state.exec, state.deadlines(), model, &mut admit_rx).await {
+        trace.admitted("refused");
         token.cancel();
         state.finish(&id);
         let _ = pending.settle(CallResult::Refused);
         return Err(refused(provider, &refusal));
     }
+    trace.admitted("ok");
 
     // Admitted — await the reply (unbounded; a running job may take long).
     let res = rx.await;
     state.finish(&id);
     match res {
         Ok(Ok(outcome)) => {
+            trace.completed(outcome.outputs.get("resources"), false);
             log_request_tokens(&state.exec, model, &outcome);
             crate::health::count_served(&outcome);
             pending.settle(CallResult::Done(&outcome))?;
             Ok(outcome)
         }
         Ok(Err(e)) => {
+            trace.failed(false);
             let _ = pending.settle(CallResult::Failed(&e));
             Err(map_reply_err(provider, model, &e))
         }
         Err(_) => {
+            trace.failed(false);
             let _ = pending.settle(CallResult::Failed("executor dropped the reply"));
             Err(ApiError::overloaded(provider, "executor dropped the reply"))
         }
@@ -701,15 +709,21 @@ pub struct EventStream {
     /// The first message, when [`EventStream::settle_start`] read it to see whether the
     /// request had already failed; handed out before anything else.
     head: Option<StreamMsg>,
+    /// The request's stage records, written as its messages pass; `cancel` when the stream is dropped unfinished.
+    trace: RequestTrace,
 }
 
 impl Stream for EventStream {
     type Item = StreamMsg;
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<StreamMsg>> {
-        if let Some(first) = self.head.take() {
-            return Poll::Ready(Some(first));
+        let next = match self.head.take() {
+            Some(first) => Poll::Ready(Some(first)),
+            None => self.rx.poll_recv(cx),
+        };
+        if let Poll::Ready(Some(msg)) = &next {
+            self.trace.observe(msg);
         }
-        self.rx.poll_recv(cx)
+        next
     }
 }
 
@@ -727,7 +741,10 @@ impl EventStream {
     /// the stream as it was.
     pub async fn settle_start(mut self) -> Result<EventStream, ApiError> {
         match tokio::time::timeout(EARLY_FAILURE_WINDOW, self.rx.recv()).await {
-            Ok(Some(StreamMsg::Err(e))) => Err(e),
+            Ok(Some(StreamMsg::Err(e))) => {
+                self.trace.failed(false);
+                Err(e)
+            }
             Ok(first) => {
                 self.head = first;
                 Ok(self)
@@ -827,8 +844,10 @@ async fn stream_inner(state: &AppState, call: Admitted, forward_steps: bool) -> 
     let (model, action) = (model.as_str(), action.as_str());
     let provider = state.provider;
     inv.scope = state.scope();
+    inv.trace = state.trace.clone();
     let pending = Pending::begin(state, model, action, &inv)?;
     residency::log::info(&format!("{provider:?} request: {action} {model} (stream)"));
+    let mut trace = RequestTrace::start(state, model);
     let (id, token) = state.register();
     inv.cancel = token.clone();
     // Held from here, not from admission: a client that hangs up while its job is still waiting for a lane
@@ -842,10 +861,12 @@ async fn stream_inner(state: &AppState, call: Admitted, forward_steps: bool) -> 
     // 429, never an event-stream that immediately errors.
     if let Err(refusal) = wait_for_admission(&state.exec, state.deadlines(), model, &mut admit_rx).await {
         // Dropping the guard cancels the queued job and unregisters it.
+        trace.admitted("refused");
         return Err(refused(provider, &refusal));
     }
+    trace.admitted("ok");
 
-    Ok(EventStream { rx, _guard: guard, head: None })
+    Ok(EventStream { rx, _guard: guard, head: None, trace })
 }
 
 /// Like [`stream`]/[`stream_progress`], but for a `model` that is NOT already
@@ -869,6 +890,7 @@ pub fn stream_with_autofetch(state: &AppState, supplier: std::sync::Arc<dyn resi
     // Before the download starts: a caller who may not run the call must not be
     // able to make this server fetch a model first.
     inv.scope = state.scope();
+    inv.trace = state.trace.clone();
     let pending = Pending::begin(state, model, action, &inv)?;
     residency::log::info(&format!("{provider:?} request: {action} {model} (stream, not yet resident -- auto-fetching)"));
     let (id, token) = state.register();
@@ -942,7 +964,9 @@ pub fn stream_with_autofetch(state: &AppState, supplier: std::sync::Arc<dyn resi
         }
     });
 
-    Ok(EventStream { rx, _guard: guard, head: None })
+    // The fetch and the admission run in the task above, which the stream's own trace does not see: this request's
+    // records start at its first message.
+    Ok(EventStream { rx, _guard: guard, head: None, trace: RequestTrace::start(state, model) })
 }
 
 // ─── Unit tests ──────────────────────────────────────────────────────────────

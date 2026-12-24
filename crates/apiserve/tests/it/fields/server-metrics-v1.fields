@@ -55,6 +55,15 @@ models[].totals.prefix_cached_blocks
 models[].totals.running_sequences
 models[].totals.waiting_sequences
 queue_depth
+request_stages
+request_stages[].duration_ms
+request_stages[].model
+request_stages[].outcome
+request_stages[].parent_span_id
+request_stages[].span_id
+request_stages[].stage
+request_stages[].start_unix_ms
+request_stages[].trace_id
 schema
 schema_version
 serving_held

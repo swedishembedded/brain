@@ -65,7 +65,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::auth::CallerExt;
+use crate::trace::CallerExt;
 use crate::bridge::{self, EventStream, StreamMsg};
 use crate::error::ApiError;
 use crate::state::AppState;

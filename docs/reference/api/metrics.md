@@ -150,6 +150,15 @@ zero. Devices are named as `--device` names them: `gpu0`, `npu0`, `cpu`. Paths b
 | `training_jobs[].report.phases_secs.waiting_for_records` | A streamed run waiting for its next records. |
 | `training_jobs[].report.phases_secs.finalize` | After the last step: the final save and publishing the adapter. |
 | `training_jobs[].report.phases_secs.other` | Whatever the rest does not name: the time since a running job's last step until its next says what it was, a failed attempt's unwind. |
+| `request_stages` | The newest 256 stage records of the requests this surface served, oldest first; a request leaves one record per stage it went through. Kept in a bounded ring in memory and logged at verbosity 2. |
+| `request_stages[].trace_id` | The trace the request belongs to: the caller's `traceparent` trace id, or a new one when it sent none that is valid. Only here and in the log, never a label. |
+| `request_stages[].span_id` | The server's own span for the request, the one its `traceparent` response header carries. |
+| `request_stages[].parent_span_id` | The caller's span; `null` for a request that started its own trace. |
+| `request_stages[].stage` | `admission` (until a lane took the request), `queue_wait`, `prefill` and `decode` (the model scheduler's own account of the request), `first_token` and `stream_end` (a stream's first token and last message reaching the server, from the request's start) or `cancel` (the client left before the request ended). |
+| `request_stages[].model` | The model id the request named. |
+| `request_stages[].start_unix_ms` | When the stage began. |
+| `request_stages[].duration_ms` | How long the stage took; for `first_token`, `stream_end` and `cancel` from the request's start. |
+| `request_stages[].outcome` | `ok`, `refused`, `error` or `cancelled`. |
 
 ## `brain.server.health`
 

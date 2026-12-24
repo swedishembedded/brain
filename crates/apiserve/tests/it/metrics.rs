@@ -121,13 +121,16 @@ fn fields(doc: &Value) -> Vec<String> {
 async fn the_metrics_document_has_exactly_the_pinned_documented_fields_and_says_what_happened() {
     let mut budgets = Budgets::new();
     budgets.set(Device::Gpu(0), 24 * GB, 0).set(Device::Cpu, 8 * GB, 0);
-    let models: Vec<Arc<dyn ResidentModel>> = vec![Arc::new(Text { name: "small", vram: 10 * GB }), Arc::new(Text { name: "large", vram: 20 * GB }), Arc::new(Trainer)];
+    let models: Vec<Arc<dyn ResidentModel>> = vec![Arc::new(Text { name: "small", vram: 10 * GB }), Arc::new(Text { name: "large", vram: 20 * GB }), Arc::new(Trainer), Arc::new(crate::trace::Chat::new(1, Duration::ZERO))];
     let exec = Executor::start(models, budgets, Policy::default());
     let app = router(AppState::new(exec.clone(), KEY.to_string(), Provider::OpenAI));
     let run = |model: &'static str, inv: Invocation| {
         let exec = exec.clone();
         tokio::task::spawn_blocking(move || exec.run_blocking(model, if model == "brain/train" { "train" } else { "generate" }, inv, |_| {}))
     };
+    // One request over HTTP leaves its stage records in the document.
+    let chat = Request::builder().method("POST").uri("/v1/chat/completions").header(header::AUTHORIZATION, format!("Bearer {KEY}")).header(header::CONTENT_TYPE, "application/json").body(Body::from(json!({"model": "brain-chat", "messages": [{"role": "user", "content": "hi"}]}).to_string())).unwrap();
+    assert_eq!(app.clone().oneshot(chat).await.unwrap().status(), StatusCode::OK);
     run("small", Invocation::new()).await.unwrap().expect("served");
     // The large model needs the card: the small one is evicted.
     run("large", Invocation::new()).await.unwrap().expect("served");
@@ -162,6 +165,8 @@ async fn the_metrics_document_has_exactly_the_pinned_documented_fields_and_says_
     assert_eq!(large["totals"]["admitted_width"], 8);
     let card = doc["cards"].as_array().unwrap().iter().find(|c| c["device"] == "gpu0").cloned().expect("the card");
     assert_eq!((card["total_bytes"].as_u64(), card["used_bytes"].as_u64(), card["training_reservation_bytes"].as_u64(), card["serving_held"].as_bool()), (Some(24 * GB), Some(20 * GB), Some(0), Some(false)));
+    let stages = doc["request_stages"].as_array().unwrap();
+    assert!(!stages.is_empty() && stages.iter().all(|s| s["model"] == "brain-chat" && s["trace_id"].as_str().is_some_and(|t| t.len() == 32)), "{stages:?}");
     let job = &doc["training_jobs"][0];
     assert_eq!((job["model"].as_str(), job["action"].as_str(), job["state"].as_str()), (Some("brain/train"), Some("train"), Some("completed")));
     assert_eq!(job["report"], json!({"current_phase": "ended"}), "the job's own report");

@@ -62,7 +62,7 @@ use axum::Router;
 use capability::{FailureClass, Invocation};
 use serde_json::{json, Value};
 
-use crate::auth::CallerExt;
+use crate::trace::CallerExt;
 use crate::bridge;
 use crate::error::ApiError;
 use crate::state::AppState;

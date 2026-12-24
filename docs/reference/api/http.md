@@ -41,6 +41,14 @@ launches a local qwen3 Anthropic surface and points Claude Code at it.
 | video (generate and edit) | - | `POST /videos`, `GET /videos/{id}`, `GET /videos/{id}/content`, `GET /videos/models` | same |
 | health and metrics ([fields](metrics.md)) | `GET /health`, `GET /metrics` | `GET /health`, `GET /metrics` | `GET /health`, `GET /metrics` |
 
+- **Trace context** (every route, every dialect): the request's W3C `traceparent` (and
+  `tracestate`, kept only when 512 bytes or fewer and printable ASCII) is read; the server runs the
+  request under a span of its own in the caller's trace and answers with `traceparent` carrying that
+  span id, the caller's flags unchanged, so the caller can join its records to the server's. A missing,
+  malformed or all-zero `traceparent` starts a new trace, and a request is served the same either way:
+  the context decides nothing and is never trusted for authorization. The per-request stages
+  (admission, queue wait, prefill, first token, decode, stream end, cancel) are listed with the trace
+  id in `request_stages` of [`/metrics`](metrics.md).
 - **Chat content parts**: a message's `content` may be a string or a list of
   parts. OpenAI parts are `text`, `refusal`, `image_url` (an inline `data:` URL)
   and `input_audio` (one clip per request, WAV, Ogg/Opus or WebM/Opus);

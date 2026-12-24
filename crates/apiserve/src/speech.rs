@@ -40,7 +40,7 @@ use capability::{Blob, Invocation};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::auth::CallerExt;
+use crate::trace::CallerExt;
 use crate::bridge;
 use crate::catalog;
 use crate::error::ApiError;

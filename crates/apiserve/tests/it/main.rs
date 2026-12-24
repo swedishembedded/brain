@@ -19,6 +19,7 @@ mod seams;
 mod shutdown;
 mod speech;
 mod tls;
+mod trace;
 mod training_gate;
 mod video;
 

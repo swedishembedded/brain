@@ -15,7 +15,7 @@ use axum::response::Response;
 use axum::routing::post;
 use axum::Router;
 
-use crate::auth::CallerExt;
+use crate::trace::CallerExt;
 use crate::openai;
 use crate::state::AppState;
 

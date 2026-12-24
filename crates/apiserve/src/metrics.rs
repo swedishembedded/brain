@@ -103,7 +103,18 @@ pub fn document(state: &AppState, observation: &Observation) -> Value {
             "serving_held": c.serving_held,
         })).collect::<Vec<_>>(),
         "training_jobs": exec.workloads().iter().map(training_job).collect::<Vec<_>>(),
+        "request_stages": crate::trace::stages_json(&recent_stages(state)),
     })
+}
+
+/// How many of the newest request stage records the document lists.
+pub const REQUEST_STAGES_LISTED: usize = 256;
+
+/// The newest [`REQUEST_STAGES_LISTED`] stage records of the surface, oldest first.
+fn recent_stages(state: &AppState) -> Vec<crate::trace::StageRecord> {
+    let all = state.stage_records();
+    let skip = all.len().saturating_sub(REQUEST_STAGES_LISTED);
+    all.into_iter().skip(skip).collect()
 }
 
 /// A model's residency from its instances' lives: the most available state any replica is in, and its most recent

@@ -18,7 +18,8 @@ use capability::CancelToken;
 use residency::{DeviceInventory, Executor, ModelSupplier};
 use uuid::Uuid;
 
-use crate::auth::{Authenticator, CallerExt, Principal, StaticKey};
+use crate::auth::{Authenticator, Principal, StaticKey};
+use crate::trace::{CallerExt, StageLog, StageRecord};
 use crate::capabilities::AsyncJobs;
 use crate::hooks::RequestHooks;
 use crate::surface::Provider;
@@ -88,6 +89,11 @@ pub struct AppState {
     /// Who the request being handled is from. Set per request by
     /// [`AppState::scoped`]; `None` on the router's own copy.
     pub caller: Option<Principal>,
+    /// The trace the request being handled belongs to, with the server's own span ([`crate::trace`]). Set per
+    /// request by [`AppState::scoped`]; `None` on the router's own copy.
+    pub trace: Option<capability::trace_context::TraceContext>,
+    /// The stage records the requests of this surface leave, newest last and bounded ([`crate::trace`]).
+    pub stages: Arc<StageLog>,
     pub provider: Provider,
     /// Bounded wait for a request to be ADMITTED (work started on a lane) before it
     /// is shed with a 429. Overridable so tests can use a short deadline.
@@ -131,6 +137,8 @@ impl AppState {
             authenticator: Arc::new(StaticKey::new(key)),
             hooks: None,
             caller: None,
+            trace: None,
+            stages: Arc::default(),
             provider,
             admit_deadline: DEFAULT_ADMIT_DEADLINE,
             cold_build_admit_deadline: DEFAULT_COLD_BUILD_ADMIT_DEADLINE,
@@ -165,10 +173,10 @@ impl AppState {
     }
 
     /// This state as one request sees it: the same shared parts, plus who the
-    /// authentication middleware let in. Cheap -- every field is an `Arc` or a
+    /// authentication middleware let in and the trace the request belongs to. Cheap -- every field is an `Arc` or a
     /// small value.
     pub fn scoped(&self, caller: CallerExt) -> AppState {
-        AppState { caller: caller.map(|axum::Extension(principal)| principal), ..self.clone() }
+        AppState { caller: caller.caller, trace: caller.trace, ..self.clone() }
     }
 
     /// The supplier this request may make fetch a model: the surface's, unless
@@ -275,6 +283,11 @@ impl AppState {
     /// Drop a finished request's cancel token.
     pub fn finish(&self, id: &Uuid) {
         self.jobs.remove(id);
+    }
+
+    /// The stage records this surface's requests have left, oldest first (bounded; see [`crate::trace`]).
+    pub fn stage_records(&self) -> Vec<StageRecord> {
+        self.stages.snapshot()
     }
 
     /// Requests currently in flight.

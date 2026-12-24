@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use std::convert::Infallible;
 use uuid::Uuid;
 
-use crate::auth::CallerExt;
+use crate::trace::CallerExt;
 use crate::bridge::{self, StreamMsg};
 use crate::catalog;
 use crate::error::ApiError;

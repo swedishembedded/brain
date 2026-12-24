@@ -74,6 +74,7 @@ mod stream_queue;
 pub mod surface;
 pub mod systemone;
 pub mod tls;
+pub mod trace;
 pub mod video;
 pub mod video_inputs;
 
@@ -87,7 +88,7 @@ use tower::{BoxError, ServiceBuilder};
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
-pub use auth::{Authenticator, Caller, CallerExt, CallerSpec, Callers, Principal, Role, StaticKey};
+pub use auth::{Authenticator, Caller, CallerSpec, Callers, Principal, Role, StaticKey};
 pub use catalog::{api_caps, CapSet};
 pub use error::{ApiError, Kind};
 pub use hooks::{Call, CallResult, RequestHooks, Ticket};
@@ -96,6 +97,7 @@ pub use tls::Tls;
 pub use residency::DeviceInventory;
 pub use state::{AppState, EngineBuild, JobRegistry, RecordContract, ServerIdentity, DEFAULT_ADMIT_DEADLINE};
 pub use surface::{write_keys, Provider, Surface};
+pub use trace::{CallerExt, Stage, StageLog, StageRecord};
 
 use residency::Executor;
 
@@ -151,6 +153,8 @@ pub fn router(state: AppState) -> Router {
         // Auth wraps everything (incl. the fallback): an unauthenticated caller
         // never learns which routes exist.
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth::authenticate))
+        // Outside auth, so even a refusal tells the caller which span answered it.
+        .layer(axum::middleware::from_fn(trace::propagate))
         // Bound the request body BEFORE it is buffered by any handler's `Bytes`
         // extractor: a body over `MAX_BODY_BYTES` is a 413, not an OOM.
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))

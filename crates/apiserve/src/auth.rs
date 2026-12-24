@@ -11,7 +11,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use axum::extract::{Extension, Request, State};
+use axum::extract::{Request, State};
 use axum::http::header::AUTHORIZATION;
 use axum::http::HeaderMap;
 use axum::middleware::Next;
@@ -27,9 +27,6 @@ use crate::surface::Provider;
 /// embedder puts what it needs in it and downcasts it back in its
 /// [`RequestHooks`](crate::RequestHooks).
 pub type Principal = Arc<dyn Any + Send + Sync>;
-
-/// The caller a route handler receives from the authentication middleware.
-pub type CallerExt = Option<Extension<Principal>>;
 
 /// Decides who a request is from, or refuses it.
 pub trait Authenticator: Send + Sync {
