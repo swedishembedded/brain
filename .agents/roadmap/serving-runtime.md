@@ -81,13 +81,14 @@ host and gpu0 leases); a comparison it marks invalid for host load says so here.
 - Thinking replies streamed their reasoning a line at a time (#658): over HTTP
   (`serve`, concurrency 8, 24 requests of 64 tokens, seed 21) time to first
   token was the whole reply. `data::qwen_chat` now withholds only a possible
-  framing newline or marker. Interleaved, 3 a side (marked invalid by the
-  runner: 5.1 and 5.4 busy cores before two of the six runs against 4.8
-  allowed; an earlier repeat under heavier load agreed): TTFT p50 16.32 s
-  (range 16.32-16.33) to 3.92 s (3.919-3.921), p99 28.5 to 14.9 s;
-  inter-event p50 3.20 s to 0.418 s, p99 7.59 to 1.65 s; streamed text events
-  0.46 to 7.80 a second; end-to-end p50 and requests a second unchanged (16.32
-  against 16.33 s, 0.39 against 0.40).
+  framing newline or marker. Interleaved, 3 runs a side after a warm-up, on an
+  idle host (busy cores 1.4 to 1.7 of 4.8 allowed, gpu0 at 0 % with 310 MiB held
+  by others; every run valid): TTFT p50 16.33 s (16.32-16.33) to 3.92 s
+  (3.91-3.92), p99 28.5 (28.2-28.6) to 15.0 s (14.9-15.3), every candidate run
+  better than every baseline run; inter-event p50 3.20 s to 0.418 s, p99 7.59
+  to 1.65 s; streamed text events 0.46 to 7.79 a second; end-to-end p50 and
+  requests a second indistinguishable (16.32 against 16.32 s, 0.394 against
+  0.395).
 - One slow or abandoned stream reader held every request on its lane (#659):
   the stream queue's producer waited for room, and a batching lane calls every
   request's progress from its one decode loop. The producer no longer waits;
