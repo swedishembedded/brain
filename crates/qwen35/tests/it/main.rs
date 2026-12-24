@@ -50,6 +50,7 @@ mod generate_streaming;
 mod generate_streaming_mtp;
 mod gguf_i8_divergence_diagnostic;
 mod gguf_config_real;
+mod head_skipping;
 mod gguf_i8_vs_fp32_real;
 mod gguf_kv_tier_real;
 mod gguf_reference_parity_real;

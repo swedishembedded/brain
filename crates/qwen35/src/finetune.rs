@@ -468,6 +468,8 @@ impl model::finetune::ChatTrainer for Qwen35Trainer {
     /// What the GGUF resident's engine holds per leaf (`serve::Engine::from_source_tier`).
     const SERVED_WEIGHTS: &'static [Dtype] = &[Dtype::F32, Dtype::BF16, Dtype::F16, Dtype::I8, Dtype::Q4, Dtype::NF4];
     const TRAIN_PRECISION: model::TrainPrecisionSupport = model::TrainPrecisionSupport { model: "qwen35", state: model::StateSupport::Any, resident: true, layer_streamed: true, f32_streamed: false, projected_gradients: false, emulated_gemm: false };
+    /// The chunked LM head computes only the chunks holding a supervised token ([`crate::model::Qwen35::enable_head_skipping`]).
+    const HEAD_SKIPPING: bool = true;
 
     fn checkpoint_path(weights: &Path, model_dir: &Path) -> std::path::PathBuf {
         qwen3::store_checkpoint_path(weights, model_dir)

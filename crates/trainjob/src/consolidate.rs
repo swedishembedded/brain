@@ -139,7 +139,8 @@ pub fn full_spec() -> ActionSpec {
         .param(checkpoint_every_param())
         .param(allow_cpu_param())
         .param(exit_entropy_param(&brain::FINE_TUNE_EXIT_ENTROPY.to_string()))
-        .param(ParamSpec::new("validate_only", ParamType::Bool, "check the request against the base and its architecture's trainer (train_precision, lr, weight_decay, grad_accum, exit_entropy, arch, the memory the run needs) and answer with what the run would train with, without training: host work that takes no card. A setting the run would refuse is refused the same way, at submission").default(json!(false)))
+        .param(ParamSpec::new("head_skipping", ParamType::Bool, "skip the LM-head chunks that hold no supervised token (a chat record's prompt rows) in the forward and the backward: the loss and gradients are the unskipped ones up to the order of the head's weight-gradient sum, and each step frame's work states what was not computed. Part of the run's identity when on; an architecture whose model cannot skip (anything but qwen3 and qwen35) is refused by name").default(json!(false)))
+        .param(ParamSpec::new("validate_only", ParamType::Bool, "check the request against the base and its architecture's trainer (train_precision, lr, weight_decay, grad_accum, exit_entropy, head_skipping, arch, the memory the run needs) and answer with what the run would train with, without training: host work that takes no card. A setting the run would refuse is refused the same way, at submission").default(json!(false)))
         .input(blob("dataset", "the training records (`generic-messages-v2` JSONL, or raw-text `{\"text\": ...}` records: each a document followed by a separator token with every token supervised and no chat template, one kind of record to a dataset)"));
     for name in crate::request::REPLAY_BLOBS {
         spec = spec.input(blob(name, "a replay dataset"));
@@ -183,6 +184,7 @@ pub struct FullParams {
     pub checkpoint_every: Option<u32>,
     pub allow_cpu: bool,
     pub exit_entropy: Option<f32>,
+    pub head_skipping: bool,
     pub validate_only: bool,
 }
 
@@ -434,7 +436,7 @@ pub(crate) fn checkpoint_outcome_of(env: &JobEnv, dir: &Path, install_as: Option
 /// The full-parameter trainer of `p` over the base in `base_dir`, with every setting the request names that does not
 /// depend on a staged file: what admission checks ([`brain::ChatFullFineTune::check`]) and what the run trains with.
 pub(crate) fn full_fine_tune(base_dir: &Path, p: &FullParams) -> Result<brain::ChatFullFineTune, String> {
-    let mut ft = brain::ChatFullFineTune::from_pretrained(utf8(base_dir)?).steps(p.steps).grad_accum(p.grad_accum).strict_updates(p.strict_updates).thinking(p.thinking).max_block(p.max_block);
+    let mut ft = brain::ChatFullFineTune::from_pretrained(utf8(base_dir)?).steps(p.steps).grad_accum(p.grad_accum).strict_updates(p.strict_updates).thinking(p.thinking).max_block(p.max_block).head_skipping(p.head_skipping);
     if let Some(arch) = &p.arch {
         ft = ft.arch(arch.as_str());
     }
@@ -482,6 +484,7 @@ fn validation_report(p: &FullParams, plan: &brain::ChatFullFineTunePlan, sharded
         "lr": plan.lr,
         "weight_decay": plan.weight_decay,
         "exit_entropy": plan.exit_entropy,
+        "head_skipping": p.head_skipping,
         "train_precision": p.train_precision.clone().unwrap_or_else(|| "fp32".to_string()),
         "cards": p.cards,
         "sharding": crate::parallel::sharding_name(sharded.sharding),

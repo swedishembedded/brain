@@ -181,3 +181,25 @@ fn a_hires_qwen3_is_initialized_pretrained_resumed_and_evaluated_end_to_end() {
     let scored = brain::TextScoring::from_pretrained(trained.to_str().unwrap()).texts(dir.join("held.jsonl")).block(32).device(crate::chat_fixture::cpu()).run().unwrap();
     assert!(scored.texts.len() == 20 && scored.texts.iter().all(|t| t.nll().is_finite() && t.nll() > 0.0), "every held-out text scores under the trained model");
 }
+
+/// A chat full fine-tune takes head skipping as `Pretrain` does: a qwen35 run with it trains the plain run's loss (the
+/// head's weight gradient sums fewer chunks, so its bits may differ) and its report states it; a run without it reports
+/// the document it always did, and an architecture whose model cannot skip is refused by name at the check.
+#[brain_testutil::test]
+fn a_chat_full_fine_tune_skips_head_work_on_request() {
+    let dir = TempDir::new("research-full-train");
+    corpus(&dir);
+    crate::from_scratch::write_tool_records(&dir.join("tools.jsonl"));
+    let tune = |base: &Path, out: &str| brain::ChatFullFineTune::from_pretrained(base.to_str().unwrap()).dataset(dir.join("tools.jsonl")).steps(3).lr(5e-3).seed(3).thinking(false).device(crate::chat_fixture::cpu()).out_dir(dir.join(out));
+    let base = made("qwen35", tiny_config("qwen35").unwrap(), InitSpec::default(), &dir, "qwen35");
+    let plain = tune(&base.checkpoint, "plain").run().unwrap();
+    let skipping = tune(&base.checkpoint, "skipping").head_skipping(true).run().unwrap();
+    assert_eq!((plain.status, skipping.status), (FineTuneStatus::Completed, FineTuneStatus::Completed));
+    let (a, b) = (plain.final_loss.unwrap(), skipping.final_loss.unwrap());
+    assert!((a - b).abs() <= 1e-4 * a.abs(), "head skipping trains the plain run's loss: {a} and {b}");
+    assert_eq!((plain.report().get("head_skipping"), &skipping.report()["head_skipping"]), (None, &serde_json::json!(true)));
+
+    let looped = made("ouro", tiny_config("ouro").unwrap(), InitSpec::default(), &dir, "ouro");
+    let e = tune(&looped.checkpoint, "refused").head_skipping(true).check().unwrap_err().to_string();
+    assert!(e.contains("head skipping") && e.contains("ouro"), "{e}");
+}

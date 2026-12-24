@@ -51,12 +51,16 @@ Two more actions of `brain/train` produce a checkpoint instead of an adapter.
   `thinking`, `arch`, `replay_share`, `train_precision` (`key=value,...`, e.g. `state=int8,sr=on`: what each
   trainable parameter, its gradient and its optimiser state are stored as; fp32 everywhere by default, and an unknown
   key or value is refused before anything loads), `install_as`, `resume_key`, `checkpoint_every` (below),
-  `exit_entropy` (below), `validate_only`, and `cards`, `job` and `sharding` (below). Every setting the trainer
+  `exit_entropy` (below), `head_skipping` (skip the LM-head chunks that hold no supervised token, a chat record's
+  prompt rows, in the forward and the backward: the loss and gradients are the unskipped ones up to the order of the
+  head's weight-gradient sum, each step frame's work states what was not computed, the report carries
+  `"head_skipping": true`; qwen3 and Qwen3.5, refused by name for any other architecture), `validate_only`, and
+  `cards`, `job` and `sharding` (below). Every setting the trainer
   would refuse without reading a weight (an architecture option, a `train_precision` the architecture does not run,
   an `exit_entropy` for a model without exit gates, an optimiser plan that does not hold, a sharding the precision
   cannot take, a run no sharding fits on the largest card) is refused at submission, a 400 or a bus error.
   `validate_only: true` makes those checks and answers `{"status": "valid", "arch", "steps", "grad_accum",
-  "max_block", "lr", "weight_decay", "exit_entropy", "train_precision", "cards", "sharding", "device_bytes",
+  "max_block", "lr", "weight_decay", "exit_entropy", "head_skipping", "train_precision", "cards", "sharding", "device_bytes",
   "footprint"}` (`device_bytes` is what each card is charged) without training: host work that takes no card. The
   dataset's records are checked by `check_dataset`.
 - **`full_train` on several cards and servers** takes `cards` and `job` exactly as `train` does (below): one
@@ -191,7 +195,7 @@ is `{limit, step, max, used, overshoot}`, null when no limit was reached), `pipe
 default, or `1f1b`: the order a pipelined model's stages run each step's micro-batches in, the same gradients either
 way; an architecture whose trainer cuts no pipeline stages refuses `1f1b`), the research options `head_skipping`
 (the LM head skips the chunks that hold no supervised token: the unskipped loss and gradients up to the order of the
-head's weight-gradient sum; qwen3), `loop_passes` (a looped model trains its first that-many loops only, the exit
+head's weight-gradient sum; qwen3 and Qwen3.5), `loop_passes` (a looped model trains its first that-many loops only, the exit
 distribution over them; the checkpoint keeps every loop; Ouro) and `mup` (a base `init_model` drew with `init.mup`
 trains with the learning-rate scale its `init.json` records for each tensor, the hidden matrices, routers and head at
 `base_width / width`, applied as optimizer role groups; refused for a base not initialized with muP, a tied embedding

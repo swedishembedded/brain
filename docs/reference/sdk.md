@@ -561,7 +561,7 @@ for d in &report.documents {
 
 The research components a model's build takes are options of an ordinary `brain::Pretrain` run, each stated in
 `PretrainOutcome::resolved` (and `Pretrain::check`): `head_skipping` (`.head_skipping(true)`: the LM head skips the
-chunks that hold no supervised token, qwen3), `loop_passes` (`.loop_passes(k)`: a looped model trains its first `k`
+chunks that hold no supervised token, qwen3 and Qwen3.5; `ChatFullFineTune::head_skipping` takes it too), `loop_passes` (`.loop_passes(k)`: a looped model trains its first `k`
 loops only, Ouro), `mup` (`.mup(true)`: a muP-initialized base trains with the learning-rate scales its `init.json`
 recorded, as optimizer role groups) and `build`, what the base's configuration builds into the model (Ouro's
 `loop_arrangement` and `loop_memory`, qwen3's `hires_outer_width` and `attention_scale`). Those last come from the

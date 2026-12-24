@@ -89,6 +89,8 @@ pub struct ChatFullFineTune {
     micro_batch_rows: Option<u32>,
     strict_updates: bool,
     exit_entropy: Option<f32>,
+    /// Skip the LM-head chunks without a supervised token ([`ChatFullFineTune::head_skipping`]).
+    head_skipping: bool,
     stages: u32,
     native_sparse: Option<model::NativeSparse>,
     out_dir: Option<PathBuf>,
@@ -140,6 +142,7 @@ impl ChatFullFineTune {
             micro_batch_rows: None,
             strict_updates: false,
             exit_entropy: None,
+            head_skipping: false,
             stages: 0,
             native_sparse: None,
             out_dir: None,
@@ -282,6 +285,16 @@ impl ChatFullFineTune {
     /// refused by a family without exit gates.
     pub fn exit_entropy(mut self, beta: f32) -> Self {
         self.exit_entropy = Some(beta);
+        self
+    }
+
+    /// Skip the LM-head chunks that hold no supervised token in the forward and the backward (off by default): a chat
+    /// record's prompt rows carry no target, so whole chunks of them need no logits. The loss and every gradient are
+    /// the unskipped ones up to the order of the head's weight-gradient sum, and each step's work states what was not
+    /// computed ([`crate::StepWork`]'s eliminated work). An architecture whose model cannot skip is refused by name
+    /// (by [`Self::check`], and before the first step). Part of the run's resume identity when on.
+    pub fn head_skipping(mut self, on: bool) -> Self {
+        self.head_skipping = on;
         self
     }
 
@@ -604,9 +617,12 @@ impl ChatFullFineTune {
         let precision = self.run_precision()?;
         let placement = FullLayout { precision: &precision, parallel: self.parallel.as_ref(), stages: self.stages, schedule: crate::PipelineSchedule::GPipe };
         placement.check("ChatFullFineTune", chat)?;
+        if self.head_skipping && !chat.head_skipping {
+            return Err(Error::InvalidRequest(format!("ChatFullFineTune: head skipping asked for, and the {} architecture's model has no selective LM-head chunks", chat.model)));
+        }
         let exit_entropy = exit_entropy_for(chat, self.exit_entropy, FINE_TUNE_EXIT_ENTROPY)?;
         let layout = self.layout(fit_rows)?;
-        let requested = placement.apply(model::FitOpts { batch_size: layout.rows, grad_accum: layout.micro_batches, strict_updates: self.strict_updates, weight_decay: self.weight_decay, champion_beta: self.champion_beta, native_sparse: self.native_sparse, exit_entropy, ..fit_opts(self.steps, block, self.lr, seed) });
+        let requested = placement.apply(model::FitOpts { batch_size: layout.rows, grad_accum: layout.micro_batches, strict_updates: self.strict_updates, weight_decay: self.weight_decay, champion_beta: self.champion_beta, native_sparse: self.native_sparse, exit_entropy, head_skipping: self.head_skipping, ..fit_opts(self.steps, block, self.lr, seed) });
         let requested = match self.stream {
             Some(_) => {
                 let open_ended = self.steps >= crate::rollout_stream::OPEN_ENDED_STREAM_STEPS;
@@ -773,6 +789,7 @@ impl ChatFullFineTune {
             policy_gradient: policy_gradient.zip(trained.policy_gradient).map(|(config, stats)| PolicyGradientOutcome { config, stats }),
             parallel: crate::data_parallel::ParallelReport::of(self.parallel.as_ref(), ran_on),
             emulated_gemm: trained.report.emulated_gemm.clone(),
+            head_skipping: opts.head_skipping,
         };
         if trained.status != FineTuneStatus::Completed {
             return Ok(outcome);
@@ -1040,6 +1057,8 @@ pub struct ChatFullFineTuneOutcome {
     /// Each linear's emulated low-precision GEMM numerics (`train_precision` `gemm=`), every line saying "emulated";
     /// `None` when every GEMM ran in f32.
     pub emulated_gemm: Option<String>,
+    /// The run skipped LM-head chunks without a supervised token ([`ChatFullFineTune::head_skipping`]).
+    pub head_skipping: bool,
 }
 
 impl ChatFullFineTuneOutcome {
@@ -1070,6 +1089,10 @@ impl ChatFullFineTuneOutcome {
         });
         if let (Some(fields), Some(pg)) = (report.as_object_mut(), &self.policy_gradient) {
             fields.insert("policy_gradient".into(), pg.report_json());
+        }
+        // Stated only when on, so the report of a run without it is the document it always was.
+        if let (Some(fields), true) = (report.as_object_mut(), self.head_skipping) {
+            fields.insert("head_skipping".into(), serde_json::json!(true));
         }
         if let (Some(fields), Some(gemm)) = (report.as_object_mut(), &self.emulated_gemm) {
             fields.insert("emulated_gemm".into(), serde_json::json!(gemm.lines().collect::<Vec<_>>()));

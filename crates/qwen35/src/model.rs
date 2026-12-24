@@ -1013,6 +1013,10 @@ pub struct Qwen35 {
     /// Rows per chunk the MLP runs in on a recomputing training build, or
     /// `None` for the whole pass (see [`TrainOpts::mlp_rows`]).
     mlp_rows: Cell<Option<u32>>,
+    /// Head skipping is on ([`Self::enable_head_skipping`]).
+    head_skip: Cell<bool>,
+    /// The current batch's live LM-head chunks when head skipping is on and the batch leaves a chunk unsupervised.
+    live: RefCell<Option<model::head_ce::LiveChunks>>,
     /// Shortest sequence the training forward hands to [`Self::flash`].
     flash_min_t: Cell<u32>,
     /// Whether `forward()` drops each layer's activations after use and
@@ -2135,6 +2139,8 @@ impl Qwen35 {
             flash_min_t: Cell::new(model::block::FlashGqaIds::MIN_TRAIN_T),
             gdn_segment_tokens: Cell::new(None),
             mlp_rows: Cell::new(None),
+            head_skip: Cell::new(false),
+            live: RefCell::new(None),
             mtp_input,
             mtp_target,
             mtp_logits,
@@ -2743,6 +2749,51 @@ impl Qwen35 {
         self.trainable(name).then(|| (self.g(name).clone(), model::ops::GradDtype::F32))
     }
 
+    /// The labels the head reads, as the forward lays them out (`b * run_len` of them), and with head skipping on the
+    /// chunks among them that hold a supervised token.
+    fn write_targets(&self, targets: &[u32]) {
+        self.gpu.write(&self.targets, targets);
+        let live = self.head_skip.get().then(|| self.head_ce.as_ref().map(|head| head.live_chunks(targets))).flatten();
+        *self.live.borrow_mut() = live.filter(model::head_ce::LiveChunks::skips_any);
+    }
+
+    /// Skip the LM-head chunks whose rows all carry IGNORE in the forward and the backward
+    /// ([`model::head_ce::LiveChunks`]) and report the work left out ([`Self::eliminated_work`]); the loss and every
+    /// gradient are the unskipped ones up to the order of the head's weight-gradient sum. A batch with every chunk
+    /// supervised runs what it always ran, as does one whose readout needs every row (the argmax readout, extra
+    /// targets). Refused by name where the head's chunks are not this build's to drop: a build without the chunked
+    /// head (inference, a pipeline stage without the head, the multi-token-prediction head) and a resident full
+    /// fine-tune.
+    pub fn enable_head_skipping(&mut self) -> Result<(), String> {
+        let refuse = |why: &str| Err(format!("qwen35 head skipping: {why}"));
+        if self.head_ce.is_none() {
+            return refuse("this build has no chunked LM head");
+        }
+        if self.resident.is_some() {
+            return refuse("a resident full fine-tune runs its backward in the update");
+        }
+        self.head_skip.set(true);
+        Ok(())
+    }
+
+    /// The live chunks the head computes for the current batch: `None` when skipping is off, nothing is skipped, or a
+    /// readout of every row (argmax, extra targets) is asked for.
+    fn head_live(&self) -> Option<model::head_ce::LiveChunks> {
+        if self.objectives.sparse().is_some() || self.objectives.argmax_out().is_some() {
+            return None;
+        }
+        self.live.borrow().clone()
+    }
+
+    /// The work the current batch's forward and backward left out with head skipping on: the skipped chunks' head
+    /// GEMMs ([`model::head_ce::HeadCe::eliminated_work`]); zero when every chunk is supervised or skipping is off.
+    pub fn eliminated_work(&self) -> model::EliminatedWork {
+        match (self.head_live(), &self.head_ce) {
+            (Some(live), Some(head)) => head.eliminated_work(&live, self.table_grad(self.cfg.head_weight()).is_some()),
+            _ => model::EliminatedWork::default(),
+        }
+    }
+
     pub fn set_batch(&self, tokens: &[u32], targets: &[u32]) {
         let c = targets.iter().filter(|&&v| v != model::IGNORE).count();
         let (tu, b) = (self.t_user as usize, self.b as usize);
@@ -2752,7 +2803,7 @@ impl Qwen35 {
         if run == self.t as usize {
             if self.t_user == self.t {
                 self.write_tokens(tokens);
-                self.gpu.write(&self.targets, targets);
+                self.write_targets(targets);
             } else {
                 // The construction's own padding to a whole GDN chunk, nothing
                 // trimmed: the row the caller sent, in a `t`-long device row.
@@ -2763,7 +2814,7 @@ impl Qwen35 {
                     padded_targets[s * tp..s * tp + tu].copy_from_slice(&targets[s * tu..(s + 1) * tu]);
                 }
                 self.write_tokens(&padded_tokens);
-                self.gpu.write(&self.targets, &padded_targets);
+                self.write_targets(&padded_targets);
             }
         } else {
             // The rows are laid out at the run length, which is what every
@@ -2774,7 +2825,7 @@ impl Qwen35 {
                 packed_targets.extend_from_slice(&targets[s * tu..s * tu + run]);
             }
             self.write_tokens(&packed_tokens);
-            self.gpu.write(&self.targets, &packed_targets);
+            self.write_targets(&packed_targets);
         }
         // A multi-row batch packed to its run length addresses the M-RoPE table
         // by the token's own index, so the table becomes one block of `run`
@@ -4446,10 +4497,7 @@ impl Qwen35 {
                 // logit gradient and apply the head, never holding n * vocab.
                 let dw = self.table_grad(self.cfg.head_weight());
                 let mut s = Vec::new();
-                head.backward_steps(
-                    &self.ops,
-                    &mut s,
-                    &HeadBackward {
+                let backward = HeadBackward {
                         hidden: &ta.xn_final,
                         d_hidden: &d_xn_final,
                         n,
@@ -4460,8 +4508,12 @@ impl Qwen35 {
                         dw: dw.as_ref().map(|(buf, dtype)| model::head_ce::HeadGrad { buf, dtype: *dtype }),
                         sparse: self.objectives.sparse(),
                         forward_state_held: false,
-                    },
-                );
+                };
+                // A skipped chunk's rows of `d_xn_final` are not written: the buffer is fresh, so they stay zero.
+                match self.head_live() {
+                    Some(live) => head.backward_steps_live(&self.ops, &mut s, &backward, &live),
+                    None => head.backward_steps(&self.ops, &mut s, &backward),
+                }
                 g.submit(&[], &s);
             } else {
                 g.write(&self.ce_grad_uni, &[n, v, model::IGNORE, f(self.count.get())]);
@@ -7360,8 +7412,17 @@ impl Qwen35 {
             let ta = self.train_acts.borrow();
             let xn_final = &ta.as_ref().expect("qwen35: a head_ce build is a training build").xn_final;
             let mut s = Vec::new();
-            head.forward_steps_with(&self.ops, &mut s, xn_final, n, &self.targets, &self.ce_buf, self.objectives.argmax_out(), self.objectives.sparse(), 1.0);
-            self.gpu.submit(&[], &s);
+            match self.head_live() {
+                Some(live) => {
+                    // The skipped chunks' per-token losses are not written: cleared, they read as zero, as at IGNORE.
+                    head.forward_steps_live(&self.ops, &mut s, xn_final, &self.targets, &self.ce_buf, &live, 1.0);
+                    self.gpu.submit(&[&self.ce_buf], &s);
+                }
+                None => {
+                    head.forward_steps_with(&self.ops, &mut s, xn_final, n, &self.targets, &self.ce_buf, self.objectives.argmax_out(), self.objectives.sparse(), 1.0);
+                    self.gpu.submit(&[], &s);
+                }
+            }
             return self.objectives.loss(&self.gpu, &self.gpu.read(&self.ce_buf, n as usize), self.count.get());
         }
         self.gpu.submit(&[], &[self.gpu.step(CE_VALUE, &[&self.logits, &self.targets, &self.ce_buf], &[n, self.cfg.vocab, model::IGNORE], n)]);
@@ -7692,6 +7753,12 @@ impl model::Model for Qwen35 {
     }
     fn computed_tokens(&self) -> Option<u64> {
         Some(u64::from(self.b) * u64::from(self.run_len()))
+    }
+    fn enable_head_skipping(&mut self) -> Result<(), String> {
+        Qwen35::enable_head_skipping(self)
+    }
+    fn eliminated_work(&self) -> Option<model::EliminatedWork> {
+        self.head_skip.get().then(|| Qwen35::eliminated_work(self))
     }
     fn backward(&self) {
         Qwen35::backward(self)

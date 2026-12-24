@@ -237,9 +237,18 @@ an external head, extra targets, head groups, resident builds and builds without
 carry it). Tests: `qwen3` `it::head_skipping` (rule 2b step parity over the A2 records, 64-row chunks forced, full
 fine-tune: loss, log-probabilities, every gradient and post-step weight inside the old path's band, measured identical;
 the eliminated work equals the test's own count of all-IGNORE chunks priced per GEMM; the refusal), `model`
-`train::tests::a_steps_work_sums_the_work_each_micro_batch_eliminated`. Open: other families opting in (their heads use
-the same `HeadCe`); the overlapped (pipeline) micro-step path reports no eliminated work. The run switch is built
-(below, research options through a standard run).
+`train::tests::a_steps_work_sums_the_work_each_micro_batch_eliminated`. qwen35 opts in (2026-12-23):
+`Qwen35::enable_head_skipping` keeps the batch's live chunks as the labels are written (`write_targets`, at the run
+length the forward lays them out) and runs `forward_steps_live`/`backward_steps_live` when a chunk is unsupervised (a
+fully supervised batch, an argmax readout or extra targets run what they always ran); refused by name without the
+chunked head and on a resident full fine-tune; `ChatTrainer::HEAD_SKIPPING` is true. `ChatFullFineTune::head_skipping`
+and the served `full_train` `head_skipping` (in `validate_only`'s answer; the report carries `"head_skipping": true`
+only when on) reach `FitOpts::head_skipping` as `Pretrain` does. Tests: `qwen35` `it::head_skipping` (loss bit-equal,
+every gradient within 1e-5 of its scale, the eliminated work of the one skipped 64-row chunk priced per GEMM, a fully
+supervised batch eliminates nothing, the refusal), `sdk it::from_scratch_research::a_chat_full_fine_tune_skips_head_work_on_request`
+(qwen35 trains the plain run's loss within 1e-4, the report states it, Ouro refused at the check). Open: other families
+opting in; the overlapped (pipeline) micro-step path reports no eliminated work. The run switch is built (below,
+research options through a standard run).
 
 PT-B20 MoE diagnostics (done 2026-12-23): `model::moe_diagnostics` (`MoeProbe` through `Model::moe_probe`,
 `MoeDiagnostics<O>` wrapping any objective): per MoE layer router entropy (softmax of the recorded logits, f64), expert
@@ -699,7 +708,6 @@ WP-05 optimizers and schedules (B-007..B-011, B-010)
   offered.
 
 WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
-- PT-B17 (rest, see Status) selective-head skipping as a `full_train` option (it is a `Pretrain` one).
 
 WP-07 architecture (B-016..B-020)
 - PT-B19 (rest, see Status) HiRes and Ouro's memory in the serving engines (both are run options since 2026-12-23);
