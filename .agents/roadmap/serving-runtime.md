@@ -60,6 +60,16 @@ host and gpu0 leases); a comparison it marks invalid for host load says so here.
   even counted with a re-read per 4-row block it is under half the roof. This
   is the largest lever on goodput for a bf16 checkpoint on Pascal (open,
   `kernel-performance.md`'s gap list owns the candidate).
+- Thinking replies streamed their reasoning a line at a time (#658): over HTTP
+  (`serve`, concurrency 8, 24 requests of 64 tokens, seed 21) time to first
+  token was the whole reply. `data::qwen_chat` now withholds only a possible
+  framing newline or marker. Interleaved, 3 a side (marked invalid by the
+  runner: 5.1 and 5.4 busy cores before two of the six runs against 4.8
+  allowed; an earlier repeat under heavier load agreed): TTFT p50 16.32 s
+  (range 16.32-16.33) to 3.92 s (3.919-3.921), p99 28.5 to 14.9 s;
+  inter-event p50 3.20 s to 0.418 s, p99 7.59 to 1.65 s; streamed text events
+  0.46 to 7.80 a second; end-to-end p50 and requests a second unchanged (16.32
+  against 16.33 s, 0.39 against 0.40).
 - The served path (`--target http:qwen:<dir>:<tokenizer>`) measures what an
   in-process engine target cannot: chat-template rendering, the stream scanner,
   the bridge and the SSE stream. `--readers` keeps slow or abandoned readers

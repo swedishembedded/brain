@@ -1435,18 +1435,14 @@ fn withheld_suffix_len(s: &str, markers: &[&str]) -> usize {
     0
 }
 
-/// Think-state withholding: in addition to a suffix that could still start a
-/// marker, everything from the last newline on must stay buffered - a trailing
+/// Think-state withholding: a suffix that could still start a marker, and the
+/// newline right before it (or last, when there is no such suffix) - that
 /// newline may be the render's framing `\n` before `</think>`, which the
 /// close-time strip removes and which therefore can never be emitted as
-/// reasoning text. Withholding from the newline also keeps any later
-/// marker-prefix suffix intact.
+/// reasoning text. Nothing before it can be framing, so it streams at once.
 fn withheld_think_suffix_len(s: &str, markers: &[&str]) -> usize {
     let keep = withheld_suffix_len(s, markers);
-    match s.rfind('\n') {
-        Some(i) => keep.max(s.len() - i),
-        None => keep,
-    }
+    keep + usize::from(s[..s.len() - keep].ends_with('\n'))
 }
 
 enum HeaderOutcome {
@@ -1893,6 +1889,37 @@ mod tests {
         );
         assert_eq!(scanner.content(), "beforeafter");
         assert_eq!(scanner.reasoning(), "reasoning here");
+    }
+
+    /// Reasoning reaches a streaming client as it is generated, not a line at a time: what the scanner holds back
+    /// inside a think block is only what may still turn out to be framing (a last newline, which a `</think>` would
+    /// make the render's) or the start of a marker. A model that thinks a long first line otherwise streams nothing
+    /// until that line ends, and an interactive client's first token waits for it.
+    #[test]
+    fn reasoning_streams_before_its_line_ends() {
+        let reasoning = |events: &[ChatEvent]| events.iter().filter_map(|e| if let ChatEvent::Reasoning(t) = e { Some(t.clone()) } else { None }).collect::<String>();
+        let mut scanner = ChatScanner::new(false);
+        let mut events = Vec::new();
+        scanner.push("<think>\nThe user asks for", &mut events);
+        assert_eq!(reasoning(&events), "The user asks for");
+        scanner.push(" a count\nso I</thi", &mut events);
+        assert_eq!(reasoning(&events), "The user asks for a count\nso I", "the start of a marker is held, nothing before it");
+        scanner.push("nk>", &mut events);
+        scanner.push("Done.", &mut events);
+        scanner.finish(&mut events);
+        assert_eq!(scanner.reasoning(), "The user asks for a count\nso I");
+        assert_eq!(scanner.content(), "Done.");
+
+        // A newline last may be the framing one before `</think>`: held until the next text shows it is not.
+        let mut scanner = ChatScanner::new(true);
+        let mut events = Vec::new();
+        scanner.push("one line\n", &mut events);
+        assert_eq!(reasoning(&events), "one line");
+        scanner.push("next", &mut events);
+        assert_eq!(reasoning(&events), "one line\nnext");
+        scanner.push("\n</think>", &mut events);
+        scanner.finish(&mut events);
+        assert_eq!(scanner.reasoning(), "one line\nnext", "the framing newline is still dropped");
     }
 
     // ---- scanner chunking invariance (the most important test) ----------------------------------------------------
