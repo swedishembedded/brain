@@ -137,6 +137,13 @@ ends when the ordinary callers finish (wall 414 to 145 s), and the short caller'
 (its requests now run in the full batch). `late_join_model.rs` checks the protocol with the inbox's jobs returning to
 the queue; `a_quiet_caller_starts_ahead_of_a_loud_callers_queue` is red under arrival order.
 
+- Abandoned requests were read in whole before anyone noticed (Qwen3-1.7B, `brain serve` on gpu0, 48 streams of
+  128-word prompts, every connection reset 4 s in, while the prompts are being read): the server went on prefilling
+  every one of them and was idle again 54.0 s later (3 interleaved runs a side: 54.02, 54.03, 54.12 s). The scheduler's
+  per-iteration pass skipped a request that had no generated tokens yet (`llmserve` `Group::pump` took the cancel check
+  from the token stream), so a cancelled request was concluded only after its prompt was read and its first token
+  decoded. It now asks every open request, so the same run is idle after 0.94, 1.04 and 0.94 s. A reset in the
+  decode phase (25 s in) released in 1.27 s before the change. `cancel_waiting.rs` is red under the old pass.
 - Open (security): the prefix cache is keyed by adapter namespace and tokens, so callers of one server share cache hits;
   a caller can learn by timing whether another sent a prompt. `--caller` isolates jobs and budgets, not the cache. A
   per-caller KV namespace needs the namespace to stop doubling as the adapter's identity in the bank.

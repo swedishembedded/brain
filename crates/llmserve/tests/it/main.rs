@@ -11,6 +11,7 @@
 mod common;
 
 mod adapter_embeds;
+mod cancel_waiting;
 mod encode_overlap;
 mod observation;
 mod outcome_report;

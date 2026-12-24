@@ -932,7 +932,9 @@ impl<'a, D: PagedDecoder> Group<'a, D> {
             let streams = self.sched.streams();
             for bi in order {
                 let id = self.jobs[bi].id.expect("an open job is scheduled");
-                let Some(&all_tokens) = streams.get(&id) else { continue };
+                // A request that has not started decoding (it waits for a slot or its prompt is being read) has no
+                // tokens yet but is still asked whether its client has gone: it would otherwise be read in whole first.
+                let all_tokens: &[u32] = streams.get(&id).copied().unwrap_or(&[]);
                 let seq = self.jobs[bi].seq.as_mut().expect("an open job has its stream");
                 if seq.advance(tok, all_tokens, &mut |p| progress(bi, p)) {
                     stopped.push(bi);
