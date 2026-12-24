@@ -67,6 +67,7 @@ mod fused_native_bench;
 mod gate_mul_quant_e4m3_native;
 mod gemv_reg_upgrade;
 mod gemv_reg_upgrade_step_buf;
+mod gemv_reg_upgrade_storage;
 mod glue_roof_bench;
 mod gqa_qk_prep_native;
 mod qknorm_rope_native;

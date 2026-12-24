@@ -57,9 +57,18 @@ host and gpu0 leases); a comparison it marks invalid for host load says so here.
   rest are under 3 % together. Per launch the GEMV moves its weights at 28-32
   GB/s (q/k/v: 16.8 MB in 0.60 ms; gate/up: 50 MB in 1.76 ms; head: 622 MB in
   19.6 ms), against the card's measured 226 GB/s, with about 10 rows a step:
-  even counted with a re-read per 4-row block it is under half the roof. This
-  is the largest lever on goodput for a bf16 checkpoint on Pascal (open,
-  `kernel-performance.md`'s gap list owns the candidate).
+  even counted with a re-read per 4-row block it is under half the roof. The
+  cause was selection: the bf16/f16 GEMV registers as `matmul_gemv#w=bf16`,
+  which the upgrade table (keyed on `matmul_gemv`) never reached, so it ran the
+  shared-memory accumulators the register sibling replaced for f32.
+  `gpu_core::upgrade::upgrades` now carries the storage-tier rows (bit-identical,
+  `gemv_reg_upgrade_storage.rs`). Device-timed A/B at the 1.7B decode shapes
+  (k x n = 2048x4096, 2048x12288, 6144x2048, best of 20, gpu0): bf16 3.7-4.4x at
+  1-2 rows (60-66 to 231-263 GB/s), 2.1-2.6x at 4, 1.7-1.8x at 8, 1.4-1.5x at
+  16-32; f16 3.2-3.8x down to 1.4x. Open: the register kernel's time grows
+  with the row count past 4 rows (31 GB/s of weights at 16 rows), and the
+  prefill product `brain_matmul_reg3_w_bf16` (26 %) launches 16-96 workgroups
+  on a 30-SM card for a 128-row round.
 - Thinking replies streamed their reasoning a line at a time (#658): over HTTP
   (`serve`, concurrency 8, 24 requests of 64 tokens, seed 21) time to first
   token was the whole reply. `data::qwen_chat` now withholds only a possible

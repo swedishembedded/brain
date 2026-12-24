@@ -85,6 +85,7 @@ use backend_api::{select, select::KernelVariant, DeviceCaps};
 
 /// One drop-in replacement: dispatch `fast` instead of `slow`, with the thread
 /// count multiplied by `thread_mul`.
+#[derive(Clone, Copy)]
 pub(crate) struct Upgrade {
     /// The kernel name models register and dispatch by index.
     pub slow: &'static str,
@@ -169,6 +170,13 @@ const DECODE_SHAPE_Q4: select::OpShape =
 const DECODE_SHAPE_KQ: select::OpShape =
     select::OpShape { m: 1, n: 1024, k: 0, dtype: select::Dtype::Q4K };
 
+/// [`DECODE_SHAPE`]'s storage-tier twins: a bf16 or f16 checkpoint's linears probe the policy with their own dtype,
+/// so a policy that ever splits the storage tiers from f32 is read for the shape they run at.
+const DECODE_SHAPE_BF16: select::OpShape =
+    select::OpShape { m: 1, n: 1024, k: 0, dtype: select::Dtype::BF16 };
+const DECODE_SHAPE_F16: select::OpShape =
+    select::OpShape { m: 1, n: 1024, k: 0, dtype: select::Dtype::F16 };
+
 /// The `MREG` ladder for `matmul_gemv_reg`. Powers of two, so "the smallest
 /// bucket covering `m`" carries at most twice the rows actually needed, and the
 /// ladder is complete by construction for `matmul_gemv`'s own `m <= 32`
@@ -177,7 +185,8 @@ const DECODE_SHAPE_KQ: select::OpShape =
 /// specialisation would LOSE outright at `m = 1`.
 const GEMV_MREG_BUCKETS: &[u32] = &[1, 2, 4, 8, 16, 32];
 
-/// The table. Keep it short; see the bar above.
+/// The rows whose kernels are fixed sources. Keep it short; see the bar above. [`upgrades`] is the whole table: these
+/// plus the rows built from a storage-tier rewrite.
 pub(crate) const UPGRADES: &[Upgrade] = &[
     Upgrade {
         // The int8 dynamic-activation-quant path: every int8 linear in
@@ -337,6 +346,29 @@ pub(crate) const UPGRADES: &[Upgrade] = &[
     },
 ];
 
+/// The whole table: [`UPGRADES`] plus the decode GEMV's storage-tier rows.
+///
+/// A bf16 or f16 checkpoint registers its GEMV as `matmul_gemv#w=bf16` / `matmul_gemv#w=f16`
+/// (`model::ops::kernel_list`): the workgroup-accumulator kernel under the `dtype_variant` rewrite of its weight
+/// binding. Keyed on the registered name, the f32 row never reached it, so every bf16 decode on a GPU ran the
+/// shared-memory accumulators that row exists to replace. The same rewrite of `matmul_gemv_reg` is the drop-in: the
+/// packed-weight decode is identical in both, so the f32 row's bit-identity carries over
+/// (`tests/it/gemv_reg_upgrade_storage.rs` asserts the bits per tier).
+pub(crate) fn upgrades() -> &'static [Upgrade] {
+    static ALL: std::sync::OnceLock<Vec<Upgrade>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut all = UPGRADES.to_vec();
+        let f32_gemv = *UPGRADES.iter().find(|u| u.slow == "matmul_gemv").expect("the f32 GEMV row");
+        for (dt, probe) in [(select::Dtype::BF16, DECODE_SHAPE_BF16), (select::Dtype::F16, DECODE_SHAPE_F16)] {
+            let tier = |name, src| kernels::template::dtype_variant(name, src, "w", dt).expect("the GEMV pair reads w by bare index");
+            let (slow, _) = tier("matmul_gemv", kernels::MATMUL_GEMV);
+            let (fast, src) = tier("matmul_gemv_reg", kernels::MATMUL_GEMV_REG);
+            all.push(Upgrade { slow, fast, src, probe, ..f32_gemv });
+        }
+        all
+    })
+}
+
 /// One cooperative kernel made available beside a registered reference: same `Params`, same bindings, but a different
 /// dispatch geometry and (for a sum) a different reduction order, so the seam that dispatches it owns the numerical gate.
 pub(crate) struct Twin {
@@ -435,7 +467,7 @@ pub(crate) fn expand<'a>(
             }
         }
     }
-    for u in UPGRADES {
+    for u in upgrades() {
         if (u.gpu_only && cpu_jit) || !kernels.iter().any(|(n, _)| *n == u.slow) {
             continue;
         }
@@ -505,7 +537,7 @@ pub(crate) fn resolve(names: &[String], caps: &DeviceCaps) -> Vec<Active> {
     if disabled() {
         return Vec::new();
     }
-    UPGRADES
+    upgrades()
         .iter()
         .filter_map(|u| {
             let slow = names.iter().position(|n| n == u.slow)?;
@@ -842,7 +874,7 @@ mod tests {
         use backend_api::DeviceClass;
         let mut cpu = DeviceCaps::portable_baseline(DeviceClass::Cpu);
         cpu.workgroup_reductions = false; // what `backend-cpu` reports
-        for u in UPGRADES.iter().filter(|u| u.gpu_only) {
+        for u in upgrades().iter().filter(|u| u.gpu_only) {
             assert_ne!(
                 select::candidates(u.op, u.probe, &cpu).first(),
                 Some(&select::KernelVariant::WorkgroupPerOutput),
