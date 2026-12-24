@@ -333,7 +333,16 @@ the cached decode to the full forward for both arrangements (and the mirrored fu
 covers training only (below); Ouro's cross-loop KV memory and loop forcing are
 training-side (below); LLAL: the temporary intermediate LM head is PT-B14's `intermediate_head` term (shared head, interval,
 removal), so no second head was written here: LLAL on an MoE layer is qwen35moe opting into `Model::set_objectives`
-(capability `ObjectiveTerms`).
+(capability `ObjectiveTerms`), built 2026-12-23: `qwen35moe` `aux_terms` offers the residual terms on a whole f32
+training build that keeps every layer on the device (no LoRA, stage, layer streaming or narrow boundaries); after the
+forward the terms read the residual entering the named layer and the LM head on the host, the residual gradient is
+added (`axpy`) to the stream gradient at that boundary in the reverse sweep, so it reaches every router and expert
+below the layer, and the head gradient after the backward; the heads step with the model's AdamW
+(`step_objective_heads` for a host optimizer) and their state is part of the exact-resume state. Head and teacher terms
+are refused by name. Test: `qwen35moe` `it::llal` (an `intermediate_head` term at layer 4 of 8 on a tiny model:
+reported every step with its loss, weight, contribution and tokens; the first forward's loss equal to the control's; on
+the first step every per-expert gradient norm of `MoeDiagnostics` in layers 4-7 equal to the control's bit for bit and
+every one of layers 0-3 different; the weights trained differ; a head term refused by name).
 
 PT-B19 Ouro loop forcing (done 2026-12-23): `Ouro::new_train_forced(cfg, b, t, init, passes)` builds on
 `VisitPlan::forced`: the first `passes` passes run, the exit distribution is over them (the last takes the remaining
@@ -740,7 +749,7 @@ WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
 
 WP-07 architecture (B-016..B-020)
 - PT-B19 (rest, see Status) HiRes and Ouro's memory in the serving engines (both are run options since 2026-12-23);
-  loop forcing as a `full_train` option; LLAL on qwen35moe through PT-B14's `intermediate_head`.
+  loop forcing as a `full_train` option.
 
 WP-09 distributed (B-025..B-035, CPU part)
 - PT-B23 (rest, see Status) a served reshard of a multi-server `job` and of `full_train`.

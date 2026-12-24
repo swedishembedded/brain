@@ -147,6 +147,8 @@ use crate::q8::{ExpertBank, Qwen35Q8};
 mod edit_seams;
 #[path = "objectives.rs"]
 mod objectives;
+#[path = "aux_terms.rs"]
+mod aux_terms;
 
 // ---- kernel pipeline (order fixes the indices below) -----------------------
 
@@ -418,6 +420,7 @@ const CLIP_COEF: usize = 81;
 const GRAD_SCALE_BUF: usize = 82;
 const EMB_BWD: usize = 83;
 const SPLICE: usize = 90;
+const AXPY: usize = 92;
 const SPLICE_BWD: usize = 91;
 const ROUTER_TOPK_COMPACT: usize = 93;
 const MOE_GROUP_COUNTS: usize = 96;
@@ -755,6 +758,9 @@ pub struct Qwen35 {
     /// `backward()` call (`count` is only known after `set_batch`).
     /// Per-token objectives (weighted loss, logit scale) when opted into.
     objectives: objectives::State,
+    /// Auxiliary objective terms beside the next-token loss (`model::objectives`, residual terms: LLAL as
+    /// `intermediate_head`); `None` trains that loss alone ([`model::Model::set_objectives`]).
+    aux: aux_terms::AuxCell,
 
     // ---- single-sequence (batch=1) incremental decode state ---------------
     // See `Qwen35::step`'s doc for the overall contract. Everything below is
@@ -1591,6 +1597,7 @@ impl Qwen35 {
             train_acts: RefCell::new(None),
             routing: RefCell::new(None),
             objectives: Default::default(),
+            aux: RefCell::new(None),
             dec_pos: Cell::new(0),
             dec_cap: t,
             own: OnceCell::new(),
@@ -3059,6 +3066,12 @@ impl Qwen35 {
         let recompute_out = self.saved.recomputes().then(|| g.storage((n * d) as u64));
         for l in (self.shard.start..self.shard.end).rev() {
             edge(SegmentEdge::Before { index: l, layer: Some(l) });
+            // The gradient of the stream leaving layer `l` is complete: an auxiliary term reading that boundary adds
+            // its gradient here, so it reaches every router and expert below.
+            if let Some(extra) = self.aux_residual_grad(l + 1) {
+                let words = n * d;
+                g.submit(&[], &[g.step(AXPY, &[&d_res_next, &extra], &[words, gpu_core::f(1.0)], words)]);
+            }
             // The gradient of the stream leaving layer `l` is complete: take an override's rows from it.
             if let Some(over) = self.residual_override.as_ref().filter(|o| o.boundary == l + 1) {
                 g.submit(&[], &over.take_grad_steps(g, &d_res_next));
@@ -4376,10 +4389,12 @@ impl model::Model for Qwen35 {
         match batch {
             model::Batch::Lm { tokens, targets } => {
                 Qwen35::set_batch(self, tokens, targets);
+                self.aux_batch(targets);
                 self.reset_loss_weights();
             }
             model::Batch::LmWeighted { tokens, targets, weights } => {
                 Qwen35::set_batch(self, tokens, targets);
+                self.aux_batch(targets);
                 self.write_loss_weights(weights);
             }
             _ => panic!("qwen35moe::Qwen35 only supports Batch::Lm / Batch::LmWeighted"),
@@ -4407,16 +4422,48 @@ impl model::Model for Qwen35 {
         Some(self)
     }
     fn forward(&self) -> f32 {
-        Qwen35::forward(self)
+        let loss = Qwen35::forward(self);
+        self.aux_forward();
+        loss
     }
     fn backward(&self) {
-        Qwen35::backward(self)
+        Qwen35::backward(self);
+        self.aux_backward();
     }
     fn zero_grads(&self) {
-        Qwen35::zero_grads(self)
+        Qwen35::zero_grads(self);
+        self.aux_zero_grads();
     }
     fn adamw_step(&self, t: u32, lr: f32, wd: f32, adam: model::Adam, clip: Option<f32>, extra_scale: f32) {
-        Qwen35::adamw_step(self, t, lr, wd, adam, clip, extra_scale)
+        Qwen35::adamw_step(self, t, lr, wd, adam, clip, extra_scale);
+        self.aux_adamw_step(t, lr, wd, adam, clip, extra_scale);
+    }
+    fn begin_update(&mut self, t: u32) {
+        self.aux_begin_update(t);
+    }
+    /// Residual terms (`intermediate_head`: LLAL on an MoE layer) on a whole f32 training build ([`aux_terms`]).
+    fn objective_support(&self) -> model::objectives::ObjectiveSupport {
+        self.aux_support()
+    }
+    fn set_objectives(&mut self, spec: &model::objectives::ObjectiveSpec, teacher: Option<&std::path::Path>) -> Result<(), String> {
+        self.set_aux_terms(spec, teacher)
+    }
+    fn objective_reports(&self) -> Vec<model::objectives::TermReport> {
+        self.aux_reports()
+    }
+    fn step_objective_heads(&self, t: u32, lr: f32, wd: f32, adam: model::Adam, clip: Option<f32>, extra_scale: f32) -> Result<(), String> {
+        self.aux_adamw_step(t, lr, wd, adam, clip, extra_scale);
+        Ok(())
+    }
+    fn objective_state(&self) -> Vec<(String, Vec<f32>)> {
+        self.with_objective_terms(|t| t.state_tensors()).unwrap_or_default()
+    }
+    fn restore_objective_state(&self, update: u32, tensors: &[(String, Vec<f32>)]) -> Result<(), String> {
+        match self.with_objective_terms(|t| t.restore_state(update, tensors)) {
+            Some(restored) => restored,
+            None if tensors.is_empty() => Ok(()),
+            None => Err("the saved state holds auxiliary objective heads, and this run trains no objective terms".into()),
+        }
     }
     fn poll_wait(&self) {
         Qwen35::poll_wait(self)

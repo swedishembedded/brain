@@ -245,7 +245,7 @@ at most 8 teachers in all) makes `distill` distil the mean of every teacher's di
 the ensemble's top K); it needs `teacher` and a `distill` term, and is refused beside `hidden_align`, which aligns with
 one teacher's residual stream. `distill` and `hidden_align` read `teacher`, a `<vendor>/<repo>` of the base's architecture (with the base's
 vocabulary for `distill`), required exactly when such a term is given. A term the architecture's trainer cannot run
-(qwen3 runs them all; Ouro runs `z_loss`, `label_smoothing`, `multi_token` and `intermediate_head`: a head term is the expectation over each position's exit distribution of the term on every pass's logits, its gradient reaching the exit gates, and `intermediate_head` reads the final pass), a weight that is not positive, an empty interval or a layer, offset,
+(qwen3 runs them all; Ouro runs `z_loss`, `label_smoothing`, `multi_token` and `intermediate_head`: a head term is the expectation over each position's exit distribution of the term on every pass's logits, its gradient reaching the exit gates, and `intermediate_head` reads the final pass; Qwen3.5 MoE runs `intermediate_head`, a layer-wise auxiliary loss on an MoE layer whose gradient reaches the routers and experts below it), a weight that is not positive, an empty interval or a layer, offset,
 temperature or top-K out of range is refused by name before training. `loss` and `eval_loss` stay the next-token
 loss; each step frame adds `terms`, one `{name, weight, loss, contribution, tokens, active, from, until}` per term
 (`loss` unweighted, `contribution` its weighted part of the objective), and the report adds `objectives` (as given)

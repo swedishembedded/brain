@@ -20,6 +20,7 @@ major version; a new capability bumps the minor version, a fix the patch version
 
 ### Added
 
+- LLAL on Qwen3.5 MoE: the `intermediate_head` objective term (`objectives` of `Pretrain`, the served `pretrain`) trains a layer-wise auxiliary loss on an MoE layer, its gradient reaching the routers and experts below it; head and teacher terms are refused by name on this family.
 - `model::lowprec_validation`: a low-precision recipe's run against its f32 reference (loss gap, rare-token loss gap, divergence, accumulated weight bias, update stagnation) under thresholds read from JSON (`Thresholds::named("tiny_cpu" | "long_horizon")`, `Thresholds::from_json`).
 - ReWY selectable in a Gated-DeltaNet layer's backward: `model::gdn_mixer::GdnLayerBwd::wy_backward` (`GdnWyBackward::Reference`, the default and unchanged, or `ReWy`, the residual-system pullback), taken by qwen35 training builds as `TrainOpts::gdn_wy_backward`.
 - Selective LM-head work on Qwen3.5 and in full fine-tuning: qwen35 skips the head chunks that hold no supervised token (`Model::enable_head_skipping`), and `brain::ChatFullFineTune::head_skipping(true)` and the served `full_train` `head_skipping` turn it on for qwen3 and qwen35 (the report carries `"head_skipping": true`); any other architecture is refused by name.

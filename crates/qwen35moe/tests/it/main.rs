@@ -19,6 +19,7 @@ mod gguf_kquant_tiers;
 mod gguf_vs_hf_real;
 mod hf_nvfp4;
 mod layer_streamed;
+mod llal;
 mod lora_flash;
 mod lora_freezes_base;
 mod lora_real_weight_smoke;
