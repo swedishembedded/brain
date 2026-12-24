@@ -178,3 +178,56 @@ fn muon_under_optimizer_state_sharding_owns_whole_matrices_and_lands_where_the_r
     });
     assert_eq!(refused.len(), 2);
 }
+
+/// Expert parallelism through `Pretrain` (B-030): qwen35moe pretrains as two in-process ranks with its routed experts
+/// split over them (each computes half of every layer's experts for both ranks' windows) and exports weights equal to
+/// the replicated group's within the reduction band, the ranks agreeing bit for bit. The resolved settings name the
+/// degree, a state saved with the experts split resumes only split the same way, and the degree is refused by name for
+/// an architecture without routed experts, for a run that is no rank, and for an expert group smaller than the group.
+#[brain_testutil::test]
+fn qwen35moe_pretrains_with_its_experts_split_over_the_ranks_and_lands_where_the_replicated_group_lands() {
+    let dir = TempDir::new("pretrain-expert-parallel");
+    write_corpus(&dir.join("corpus.jsonl"), 200, 0);
+    let made = init("qwen35moe", &dir.join("corpus.jsonl"), &dir.join("base"), 7).unwrap();
+    let pretrain = |out: String| {
+        Pretrain::from_pretrained(made.checkpoint.to_str().unwrap()).corpus(dir.join("corpus.jsonl")).steps(2).batch(2).block(32).lr(5e-3).seed(3).device(crate::chat_fixture::cpu()).out_dir(dir.join(out))
+    };
+    let run = |out: String, state: &Path, rank: brain::DataParallel, degree: u32| pretrain(out).resume_state(state).checkpoint_every(2).expert_parallel(degree).data_parallel(rank).run();
+    let replicated = ranks(2, brain::Sharding::Replicated, |rank| run(format!("rep{}", rank.rank()), &dir.join("rep.state"), rank, 1).expect("the rank pretrains"));
+    let split = ranks(2, brain::Sharding::Replicated, |rank| run(format!("ep{}", rank.rank()), &dir.join("ep.state"), rank, 2).expect("the expert-parallel rank pretrains"));
+    for o in &split {
+        assert_eq!((o.status, o.steps_completed), (FineTuneStatus::Completed, 2));
+        assert_eq!(o.resolved["expert_parallel"], serde_json::json!(2));
+    }
+    assert_eq!(replicated[0].resolved["expert_parallel"], serde_json::json!(1));
+    let weights = |rank: usize| rank_state(&dir.join("ep.state"), rank, 2).into_iter().filter(|(name, _)| name.starts_with("w:")).collect::<Vec<_>>();
+    assert_eq!(weights(0), weights(1), "the ranks hold the same weights bit for bit");
+    // The split run summed its expert GEMMs in the grouped order: not the replicated run's bits, within its band.
+    assert_ne!(split[0].weights_digest, replicated[0].weights_digest, "the experts were computed expert-parallel");
+    let (reference, got) = (exported(&replicated[0]), exported(&split[0]));
+    assert_eq!(got.iter().map(|t| &t.0).collect::<Vec<_>>(), reference.iter().map(|t| &t.0).collect::<Vec<_>>());
+    for ((tensor, a), (_, b)) in got.iter().zip(&reference) {
+        let scale = b.iter().fold(0f32, |m, v| m.max(v.abs())).max(1e-3);
+        let worst = a.iter().zip(b).fold(0f32, |m, (x, y)| m.max((x - y).abs()));
+        assert!(worst <= 1e-4 * scale, "{tensor} differs from the replicated group's by {worst} (scale {scale})");
+    }
+
+    // The state the split run saved is not continued with every expert on every rank.
+    let resumed = ranks(2, brain::Sharding::Replicated, |rank| match run(format!("resume{}", rank.rank()), &dir.join("ep.state"), rank, 1) {
+        Ok(_) => panic!("a state saved with the experts split resumed replicated"),
+        Err(e) => {
+            assert!(e.to_string().contains("routed experts split over 2 rank(s)"), "{e}");
+            replicated[0].clone()
+        }
+    });
+    assert_eq!(resumed.len(), 2);
+
+    let qwen3 = init("qwen3", &dir.join("corpus.jsonl"), &dir.join("base-qwen3"), 7).unwrap();
+    let e = Pretrain::from_pretrained(qwen3.checkpoint.to_str().unwrap()).corpus(dir.join("corpus.jsonl")).steps(1).batch(2).block(32).seed(3).out_dir(dir.join("dense")).expert_parallel(2).run().expect_err("a dense model");
+    assert!(e.to_string().contains("no routed experts"), "{e}");
+    let e = pretrain("alone".to_string()).expert_parallel(2).run().expect_err("no group");
+    assert!(e.to_string().contains("data-parallel group"), "{e}");
+    let rank = brain::DataParallel::in_process(4).unwrap().swap_remove(0);
+    let e = pretrain("quarter".to_string()).expert_parallel(2).data_parallel(rank).check().expect_err("half the group");
+    assert!(e.to_string().contains("2 of the group's 4 ranks"), "{e}");
+}

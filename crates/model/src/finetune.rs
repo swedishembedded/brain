@@ -290,6 +290,11 @@ pub trait ChatTrainer {
     /// is read.
     const HEAD_SKIPPING: bool = false;
 
+    /// The trained model splits its routed experts over an expert group on request ([`FitOpts::expert_parallel`],
+    /// [`crate::Model::set_expert_parallel`]); a run that asks a trainer without it is refused by name before anything
+    /// is read.
+    const EXPERT_PARALLEL: bool = false;
+
     /// The research options the checkpoint at `open` builds into the model (a looped decoder's arrangement and
     /// cross-loop memory, a decoder's residual-stream width or attention scale), each by its configuration name, as a
     /// run states them in its resolved settings; an empty object (the default) for a family with none.

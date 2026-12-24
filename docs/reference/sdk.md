@@ -595,6 +595,14 @@ let ranks = brain::DataParallel::in_process(3)?
     .collect::<brain::Result<Vec<_>>>()?;
 ```
 
+`Pretrain::expert_parallel(degree)` splits a mixture-of-experts model's routed experts over `degree` ranks of the
+run's data-parallel group (qwen35moe): rank `i` computes expert shard `i` of every layer for every rank's tokens,
+exchanged in an all-to-all each forward and backward, while the dense tensors stay replicated and reduce over the
+group as before. The step equals the replicated group's within the reduction band (the expert GEMMs sum in another
+order). The degree must be the group's size, the experts must split evenly over it and the state replicated; it is
+stated in `resolved.expert_parallel` and, above one, part of the resume identity. An architecture without routed
+experts, a run that is no rank, a sharded state and a utility probe or probe passes are refused by name.
+
 ### Exporting a checkpoint as a quantized GGUF
 
 `brain::GgufExport` (the `study` feature) writes a checkpoint (a directory of

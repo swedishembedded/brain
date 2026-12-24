@@ -250,6 +250,8 @@ pub(crate) struct ChatEntry {
     pub loop_forcing: bool,
     /// The family's model skips LM-head chunks without a supervised token on request ([`ChatTrainer::HEAD_SKIPPING`]).
     pub head_skipping: bool,
+    /// The family's model splits its routed experts over an expert group on request ([`ChatTrainer::EXPERT_PARALLEL`]).
+    pub expert_parallel: bool,
     /// The research options a checkpoint builds into the model, by configuration name ([`ChatTrainer::build_options`]).
     pub build_options: fn(&Path) -> Result<serde_json::Value, String>,
     /// What the family's full fine-tune runs of a train precision ([`ChatTrainer::TRAIN_PRECISION`]): checked before
@@ -311,6 +313,7 @@ impl ChatEntry {
             exit_gates: T::EXIT_GATES,
             loop_forcing: T::LOOP_FORCING,
             head_skipping: T::HEAD_SKIPPING,
+            expert_parallel: T::EXPERT_PARALLEL,
             build_options: T::build_options,
             train_precision: T::TRAIN_PRECISION,
             search: search::<T>,

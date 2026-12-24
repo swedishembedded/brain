@@ -67,6 +67,7 @@ pub fn spec() -> ActionSpec {
         .param(crate::parallel::cards_param("one rank of the run, sharded as `sharding` says", "every pretraining run; a resumable run resumes on the cards and sharding it began on, or, resubmitted with another count of two or more of this server's cards and the same `sharding` named (replicated or optimizer), continues as a deliberate reshard from the state its earlier layout committed"))
         .param(crate::parallel::job_param("its sharding is the run's", ""))
         .param(crate::parallel::sharding_param())
+        .param(ParamSpec::new("expert_parallel", ParamType::Int, "split a mixture-of-experts model's routed experts over this many ranks of the run (expert parallelism): each rank computes its shard of every layer's experts for every rank's tokens, exchanged each forward and backward, and the dense tensors stay replicated; the step is the replicated run's within the reduction band. 1 (the default) keeps every expert on every rank; above one it must equal the run's ranks (cards, or a job's world) with a replicated sharding, the experts must split evenly over it, and an architecture without routed experts (anything but qwen35moe) is refused by name. Part of the run's identity when above one").min(1.0).max(f64::from(MAX_EXPERT_PARALLEL)).step(1.0))
         .param(ParamSpec::new("budget", ParamType::Str, "JSON document of the run's budget, {\"max_tokens\"?: N, \"max_seconds\"?: S}: the run stops, completed, after the step at which the tokens its forward passes computed (over every rank) or the seconds in its training loop reach the limit, and the report's budget.stopped states the limit, what was used and the overshoot. Counted over the whole run, a resumed run's earlier steps included"))
         .param(ParamSpec::new("mixture", ParamType::Str, "JSON object of domain weights, {\"<domain>\": w, ...}: the training documents are drawn from the corpus's domains at these shares instead of shuffled epochs (a domain left out is not trained, every named one must be a domain of the corpus: a token corpus's declared domains, a JSONL corpus's records' `domain`s, `text` for a record without one); the report's exposure states each domain's requested and delivered share. Part of the run's identity"))
         .param(ParamSpec::new("mixture_exhaustion", ParamType::Str, "what a mixture domain that has delivered every document once does: `repeat` (a fresh shuffled epoch of it, counted in its epochs), `renormalize` (dropped, its weight shared among the others) or `error` (the run stops naming it)").default(json!("repeat")))
@@ -124,6 +125,7 @@ pub struct Params {
     pub cards: u32,
     pub job: Option<String>,
     pub sharding: Option<String>,
+    pub expert_parallel: Option<u32>,
     pub budget: Option<String>,
     pub checkpoint_at: Option<String>,
     pub mixture: Option<String>,
@@ -165,6 +167,9 @@ fn pipetempo_of(text: Option<&str>) -> Result<Option<(brain::StageLr, Option<f32
 
 /// The most pipeline stages `stages` names.
 pub const MAX_STAGES: u32 = 64;
+
+/// The most ranks `expert_parallel` names.
+pub const MAX_EXPERT_PARALLEL: u32 = 1024;
 
 /// The most loop passes `loop_passes` names: far beyond any looped model's configured loops.
 pub const MAX_LOOP_PASSES: u32 = 256;
@@ -466,6 +471,11 @@ impl Request {
         pipetempo_of(params.pipetempo.as_deref())?;
         let spread = crate::parallel::Spread::parse(ACTION, params.cards, params.job.as_deref(), params.seed, true)?;
         let sharding = spread.sharding(ACTION, params.sharding.as_deref())?;
+        if let Some(degree) = params.expert_parallel.filter(|&d| d > 1) {
+            if degree as usize != spread.world() {
+                return Err(format!("{ACTION}: expert_parallel {degree} splits the experts over every rank of the run, and it has {} (an expert group smaller than the run is not formed yet)", spread.world()));
+            }
+        }
         let utility = utility_of(params.utility.as_deref(), params.steps, inv)?;
         let probes = probes_of(params.probes.as_deref(), params.steps, data.held_out.is_some())?;
         let initial_moments = initial_moments_of(&params, inv)?;
@@ -561,6 +571,9 @@ impl Request {
         }
         if let Some(passes) = p.loop_passes {
             run = run.loop_passes(passes);
+        }
+        if let Some(degree) = p.expert_parallel {
+            run = run.expert_parallel(degree);
         }
         if let Some((stage_lr, clip)) = pipetempo_of(p.pipetempo.as_deref())? {
             run = run.pipetempo(stage_lr, clip);

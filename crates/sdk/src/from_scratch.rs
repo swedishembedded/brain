@@ -514,6 +514,9 @@ pub struct Pretrain {
     mixture: Option<model::DomainMixture>,
     head_skipping: bool,
     loop_passes: Option<u32>,
+    /// How many ranks of the data-parallel group split the routed experts ([`Self::expert_parallel`]); 1 keeps every
+    /// expert on every rank.
+    expert_parallel: u32,
     mup: bool,
     tempo: Option<(model::pipetempo::StageLr, Option<f32>)>,
     initial_moments: Option<PathBuf>,
@@ -857,6 +860,7 @@ impl Pretrain {
             mixture: None,
             head_skipping: false,
             loop_passes: None,
+            expert_parallel: 1,
             mup: false,
             tempo: None,
             initial_moments: None,
@@ -904,6 +908,20 @@ impl Pretrain {
     /// read, and a count outside the base's loops when the model is built. Part of the run's resume identity.
     pub fn loop_passes(mut self, passes: u32) -> Self {
         self.loop_passes = Some(passes);
+        self
+    }
+
+    /// Split a mixture-of-experts model's routed experts over `degree` ranks of the run's data-parallel group
+    /// ([`Self::data_parallel`]; expert parallelism, `model::moe::ep`): rank `i` computes expert shard `i` of every
+    /// layer for every rank's tokens, which reach it and return in an all-to-all exchange each forward and backward,
+    /// and holds that shard's weight gradients; the dense tensors stay replicated and reduce over the group as before.
+    /// The step is the replicated group's within the reduction band (the expert GEMMs sum in another order). 1 (the
+    /// default) keeps every expert on every rank. The degree must be the group's size (an expert group smaller than
+    /// the data-parallel group is not formed yet) and the experts must split evenly over it; a degree above one is
+    /// refused by name for an architecture without routed experts, without a group, and beside a sharded state, a
+    /// utility probe or probe passes. Part of the run's resume identity when above one.
+    pub fn expert_parallel(mut self, degree: u32) -> Self {
+        self.expert_parallel = degree;
         self
     }
 
@@ -1249,7 +1267,12 @@ impl Pretrain {
     pub fn sharding_plan(&self, world: usize, card_bytes: Option<u64>, asked: Option<crate::Sharding>) -> Result<crate::ShardingPlan> {
         let base = self.resolve()?;
         let precision = &self.precision;
-        crate::full_finetune::pick_sharding(world, card_bytes, asked, |s| s.admits(precision), |s| crate::full_finetune::sharded_footprint_of(&base.open, self.block, self.batch, s, world, precision))
+        // Expert parallelism runs with a replicated state ([`Self::expert_parallel`]).
+        let admits = |s: crate::Sharding| match self.expert_parallel > 1 && !s.is_replicated() {
+            true => Err(format!("expert parallelism over {} ranks runs with a replicated state", self.expert_parallel)),
+            false => s.admits(precision),
+        };
+        crate::full_finetune::pick_sharding(world, card_bytes, asked, admits, |s| crate::full_finetune::sharded_footprint_of(&base.open, self.block, self.batch, s, world, precision))
     }
 
     /// The base, its architecture's trainer and the checks that need nothing but the base's config: the layout over
@@ -1292,6 +1315,18 @@ impl Pretrain {
             }
             if !path.is_file() {
                 return Err(Error::InvalidRequest(format!("Pretrain: the initial moments file {} does not exist", path.display())));
+            }
+        }
+        match self.expert_parallel {
+            0 => return Err(Error::InvalidRequest("Pretrain: expert_parallel must be at least 1".to_string())),
+            1 => {}
+            degree if !chat.expert_parallel => return Err(Error::InvalidRequest(format!("Pretrain: expert parallelism over {degree} ranks asked for, and the {} architecture's model has no routed experts to split", chat.model))),
+            // A rank's group is checked here when the run has one; one checked before its ranks exist (a served
+            // admission) is held to its layout there, and the run refuses a degree without a group (`run_with`).
+            degree => {
+                if let Some(rank) = &self.parallel {
+                    rank.expert_group(degree).map_err(|e| Error::InvalidRequest(format!("Pretrain: {e}")))?;
+                }
             }
         }
         match self.loop_passes {
@@ -1388,6 +1423,7 @@ impl Pretrain {
             head_skipping: self.head_skipping,
             loop_passes: self.loop_passes,
             initial_moments: self.initial_moments.clone(),
+            expert_parallel: self.parallel.as_ref().map(|rank| rank.expert_group(self.expert_parallel)).transpose().map_err(|e| Error::InvalidRequest(format!("Pretrain: {e}")))?.flatten(),
             ..fit_opts(self.steps, self.block, self.lr, seed)
         });
         let opts = model::training_plan::ValidatedTrainingPlan::build(requested, &[]).map_err(|e| Error::InvalidRequest(format!("Pretrain: {e}")))?.into_opts();
@@ -1455,6 +1491,7 @@ impl Pretrain {
             "train_precision": precision,
             "sharding": opts.sharding,
             "world_size": self.parallel.as_ref().map_or(1, crate::DataParallel::world),
+            "expert_parallel": self.expert_parallel,
             "stages": opts.stages,
             // The PipeTempo arm runs no synchronous schedule: it is named as the experimental arm it is.
             "pipeline_schedule": if self.tempo.is_some() { serde_json::Value::Null } else { serde_json::json!(opts.pipeline_schedule.name()) },
@@ -1492,6 +1529,9 @@ impl Pretrain {
         }
         // Every check that needs no corpus and no weight comes first: a refused run reads and writes nothing.
         let base = self.resolve()?;
+        if self.expert_parallel > 1 && self.parallel.is_none() {
+            return Err(Error::InvalidRequest(format!("Pretrain: expert parallelism over {} ranks splits the experts over the ranks of a data-parallel group; train as a rank of one (data_parallel)", self.expert_parallel)));
+        }
         let PretrainBase { arch, chat, open, model_dir, teacher, ensemble, .. } = &base;
         let milestones = self.milestone_steps()?;
         let milestones_dir = self.milestones_dir.clone().unwrap_or_else(|| out_dir.join("milestones"));
@@ -1586,6 +1626,11 @@ impl Pretrain {
         // The arm's updates are not the synchronous schedule's: a state of one is never continued by the other.
         if let Some(spec) = self.tempo_spec() {
             identity["pipetempo"] = serde_json::json!(spec);
+        }
+        // The expert GEMMs sum in the order the degree lays them out: absent at one, so a run that splits nothing keeps
+        // the identity it had.
+        if self.expert_parallel > 1 {
+            identity["expert_parallel"] = serde_json::json!(self.expert_parallel);
         }
         let run = FullRun { chat, open, tokenizer_dir: model_dir, prepared_dir: &prepared, out_dir, opts: &opts, set: &set, precision: &self.precision, resume_state: self.resume_state.as_deref(), checkpoint_every: self.checkpoint_every, identity, parallel: self.parallel.as_ref(), policy_gradient: None, stream: None, tempo: self.tempo_spec() };
         let params = crate::full_finetune::param_count(open)?;

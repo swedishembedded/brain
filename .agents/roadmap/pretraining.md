@@ -731,6 +731,16 @@ Done (WP-02 token data, data part of WP-09):
   16 and 11 supervised positions reduce to the loss and every gradient of one model training both rows within
   1e-4 of each tensor's scale, the ranks bit-identical; the refusals), `model` lib
   `train::tests::an_expert_parallel_layout_the_fit_loop_does_not_run_is_refused_by_name`.
+- PT-B23 expert parallelism as a pretraining option (B-030, 2026-12-24): `Pretrain::expert_parallel(degree)` and the
+  served `pretrain`'s `expert_parallel` hand the fit loop the rank's expert group (`DataParallel::expert_group`: the
+  group laid out as a `Grid` of expert groups of `degree`, refused by name below the group's size), stated in
+  `resolved.expert_parallel` and, above one, in the resume identity (a state saved split resumes only split the same
+  way, refused naming both degrees). Refused by name: an architecture whose trainer does not declare
+  `ChatTrainer::EXPERT_PARALLEL` (qwen35moe does), a run that is no rank, a sharding other than replicated (the
+  sharding plan admits only it), a served degree other than the run's ranks. Tests: `sdk`
+  `it::pretrain_ranks::qwen35moe_pretrains_with_its_experts_split_over_the_ranks_*` (two in-process ranks split two
+  ways land within 1e-4 of each tensor's scale of the replicated group, ranks bit-identical; the resume and the
+  refusals), `trainjob` `it::pretrain_research::served_pretraining_holds_expert_parallel_*`.
 - PT-B23 fault cases inside the optimizer step and the checkpoint write (B-035, 2026-12-24): the fault harness
   injects `kill-in-broadcast@N` (the owners' broadcast of a step's updated tensors) and `kill-in-state-write` (a new
   `StepPhase::StateWriting`: the optimizer state beside the resume file written, the resume file not). Test: `qwen3`
@@ -805,7 +815,8 @@ Open from WP-02/WP-09 data:
 (the `full_train` grammar), `optimizer` (JSON: `{"rule": "adamw"|"lion"|"sgd"|"adafactor"|"muon"|...,
 ...constants, "groups": [{"role": ..., "rule": ..., "lr_scale": ..., "weight_decay": ...}]}`), `schedule`
 (JSON: `{"kind": "warmup_cosine"|"wsd"|"constant"|"linear"|"piecewise", "unit": "steps"|"tokens", ...}`),
-`cards`/`job`/`sharding` (the `full_train` grammar), `budget` (`{"max_tokens", "max_seconds"}`, stopping
+`cards`/`job`/`sharding` (the `full_train` grammar), `expert_parallel` (the ranks the routed experts split over),
+`budget` (`{"max_tokens", "max_seconds"}`, stopping
 at a step boundary), `data.train` may name a token-shard manifest by digest as well as JSONL, `mixture`
 (domain weights over a manifest's domains), `objectives` (auxiliary terms with weights), `validate_only`,
 `checkpoint_at` (`{"steps": [...], "tokens": [...], "score"?: bool}`: keep the weights at each milestone, published
@@ -842,9 +853,9 @@ WP-07 architecture (B-016..B-020)
   `model::helix` component and a plan option, not yet run by a family).
 
 WP-09 distributed (B-025..B-035, CPU part)
-- PT-B23 (rest, see Status) expert parallelism beyond the CPU part (B-030): `Pretrain` and `DataParallel` handing
-  the fit loop its expert group (`FitOpts::expert_parallel` is set by no SDK trainer yet), an expert group smaller
-  than the data-parallel group, expert weights and their optimizer state
+- PT-B23 (rest, see Status) expert parallelism beyond the CPU part (B-030): an expert group smaller than the
+  data-parallel group (`DataParallel::expert_group` lays the ranks out as a `Grid` and refuses `ep < world` by name;
+  in-process sub-groups and a job's sub-communicators are not formed), expert weights and their optimizer state
   sharded instead of replicated (each rank still holds every expert and gathers its shard into banks every layer
   forward and backward), the expert-parallel exchange on the cards and across two nodes (not run here); a served
   end-to-end multi-server resize run (the record and the ranks' reshard are tested, two real servers are not).

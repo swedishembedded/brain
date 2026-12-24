@@ -150,6 +150,9 @@ impl model::finetune::ChatTrainer for Qwen35MoeTrainer {
 
     const FROM_SCRATCH: bool = true;
 
+    /// The full build splits its routed experts over an expert group ([`Qwen35::set_expert_parallel`]).
+    const EXPERT_PARALLEL: bool = true;
+
     /// The Hugging Face `config.json` spelling ([`crate::hf_source::hf_config_value`]).
     fn init_params(config: &serde_json::Value) -> Result<u64, String> {
         let cfg = crate::hf_source::hf_config_value(config)?;

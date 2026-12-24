@@ -491,7 +491,7 @@ fn a_pretraining_run_with_every_default_reports_each_effective_setting_and_its_c
         "schedule": {"kind": "warmup_cosine", "unit": "steps", "warmup": 1, "decay_steps": 2, "peak_lr": 1e-3f32, "min_lr": 1e-3f32 / 10.0},
         "lr": 1e-3f32, "min_lr": 1e-3f32 / 10.0, "warmup": 1, "weight_decay": 0.1f32, "grad_clip": 1.0, "objectives": [],
         "eval_every": 0, "eval_batches": 8, "separator": "<|endoftext|>", "seed": outcome.seed, "exit_entropy": 0.0,
-        "train_precision": "fp32", "sharding": "replicated", "world_size": 1, "stages": 0, "pipeline_schedule": "gpipe", "strict_updates": false, "checkpoint_every": 0,
+        "train_precision": "fp32", "sharding": "replicated", "world_size": 1, "expert_parallel": 1, "stages": 0, "pipeline_schedule": "gpipe", "strict_updates": false, "checkpoint_every": 0,
         "budget": {"max_tokens": null, "max_seconds": null}, "mixture": null,
         "checkpoint_at": {"steps": [], "tokens": [], "score": false},
         "head_skipping": false, "loop_passes": null, "initial_moments": null, "mup": null, "build": {"hires_outer_width": null, "attention_scale": "inv_sqrt_head_dim"},

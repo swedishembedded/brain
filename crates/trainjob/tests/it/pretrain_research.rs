@@ -136,3 +136,26 @@ fn a_resumable_pretraining_run_reshards_onto_another_count_of_cards() {
     assert!(work_is_clean(&rig.work_root));
     assert_reservation_returned(&rig);
 }
+
+/// `expert_parallel` at the door (B-030): the degree is held to the run's ranks (one card cannot split the experts two
+/// ways), an architecture without routed experts is refused by name before anything is trained, and `validate_only`
+/// states the degree the run would train with. (The split run itself is the SDK's `pretrain_ranks`.)
+#[test]
+fn served_pretraining_holds_expert_parallel_to_the_runs_ranks_and_its_architecture() {
+    use trainjob::pretrain::{spec, ACTION};
+    let rig = rig_qwen3_on("pretrain-expert-parallel", 16 << 30, &[0, 1], false);
+    create(&rig, "dense-qwen3", "qwen3", qwen3_config(), None);
+    let params = |patch: Value| {
+        let mut p = pretrain_params(&rig, "local/dense-qwen3", "pre-ep");
+        p.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+        p
+    };
+    let e = run_action(&rig, ACTION, &spec(), params(json!({"expert_parallel": 2})), &[], &Frames::default()).unwrap_err();
+    assert!(e.contains("expert_parallel 2") && e.contains("it has 1"), "{e}");
+    let e = run_action(&rig, ACTION, &spec(), params(json!({"expert_parallel": 2, "cards": 2, "validate_only": true})), &[], &Frames::default()).unwrap_err();
+    assert!(e.contains("no routed experts"), "{e}");
+    let valid = run_action(&rig, ACTION, &spec(), params(json!({"expert_parallel": 1, "cards": 2, "validate_only": true})), &[], &Frames::default()).expect("the check").outputs;
+    assert_eq!(valid["resolved"]["expert_parallel"], json!(1), "{valid}");
+    assert!(work_is_clean(&rig.work_root));
+    assert_reservation_returned(&rig);
+}
