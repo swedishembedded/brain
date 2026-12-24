@@ -50,7 +50,7 @@
 use gpu_core::{DeviceBuffer, Gpu};
 
 use crate::gdn::GdnShape;
-use crate::gdn_mixer::{gdn_mixer_stream_bwd, gdn_mixer_stream_fwd, GdnMixerGrads, GdnMixerIds, GdnMixerShape, GdnMixerWeights, GdnStream};
+use crate::gdn_mixer::{gdn_mixer_stream_bwd_with, gdn_mixer_stream_fwd, GdnMixerGrads, GdnMixerIds, GdnMixerShape, GdnMixerWeights, GdnStream};
 
 /// The four projections a GDN layer consumes, token-major `[t, width]`
 /// (what [`crate::gdn_mixer::gdn_mixer_fwd`] takes as separate arguments).
@@ -190,6 +190,22 @@ pub fn gdn_mixer_seg_bwd(
     bounds: &GdnSegmentBounds,
     d_gated: &DeviceBuffer,
 ) -> (DeviceBuffer, DeviceBuffer, DeviceBuffer, DeviceBuffer) {
+    gdn_mixer_seg_bwd_with(crate::gdn::GdnWyBackward::Reference, g, ids, shape, w, gw, inp, bounds, d_gated)
+}
+
+/// [`gdn_mixer_seg_bwd`] with every segment's local WY backward taken as `form` says ([`crate::gdn::GdnWyBackward`]).
+#[allow(clippy::too_many_arguments)]
+pub fn gdn_mixer_seg_bwd_with(
+    form: crate::gdn::GdnWyBackward,
+    g: &Gpu,
+    ids: &GdnMixerIds,
+    shape: &GdnMixerShape,
+    w: &GdnMixerWeights,
+    gw: &GdnMixerGrads,
+    inp: &GdnMixerInputs,
+    bounds: &GdnSegmentBounds,
+    d_gated: &DeviceBuffer,
+) -> (DeviceBuffer, DeviceBuffer, DeviceBuffer, DeviceBuffer) {
     let (t, nvh, conv_dim, value_dim) = (shape.gdn.t, shape.gdn.h, shape.conv_dim(), shape.value_dim());
     let history = shape.conv_kernel - 1;
     let state_len = shape.gdn.bh() as u64 * shape.gdn.dk as u64 * shape.gdn.dv as u64;
@@ -213,7 +229,7 @@ pub fn gdn_mixer_seg_bwd(
         let acts = acts.expect("train forward saves activations");
 
         let d_gated_seg = take_rows(g, ids, d_gated, value_dim, t, span);
-        let ((dm, db, da, dz), carry) = gdn_mixer_stream_bwd(g, ids, &seg, w, gw, &acts, &d_gated_seg, rows, d_next_state.as_ref());
+        let ((dm, db, da, dz), carry) = gdn_mixer_stream_bwd_with(form, g, ids, &seg, w, gw, &acts, &d_gated_seg, rows, d_next_state.as_ref());
         drop(acts);
 
         put_rows(g, ids, &dm, &d_mixed_qkv, conv_dim, row0, rows);

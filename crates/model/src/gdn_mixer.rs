@@ -30,8 +30,8 @@ use gpu_core::conv::{conv1d_bwd, conv1d_fwd, Conv1d, ConvKernels};
 
 use crate::block::{kv_expand_bwd, kv_expand_fwd, rmsnorm_bwd, rmsnorm_fwd, KernelIds, ProjBwd, UNREGISTERED};
 use crate::gdn::{
-    gdn_chunk_bwd, gdn_chunk_bwd_tokens, gdn_chunk_fwd, gdn_chunk_fwd_tokens, gdn_chunk_fwd_train, gdn_chunk_fwd_train_tokens, gdn_qk_bwd_tokens, gdn_recurrent_step, tokens_prefix_offered, GdnBwdIds, GdnBwdScratchBufs, GdnChunkMajorOut, GdnIds, GdnRecurrentScratch, GdnScratchBufs, GdnTokScratchBufs, GdnTokenInputs,
-    GdnScratchTrainBufs, GdnShape,
+    gdn_chunk_bwd_tokens, gdn_chunk_bwd_with, gdn_chunk_fwd, gdn_chunk_fwd_tokens, gdn_chunk_fwd_train, gdn_chunk_fwd_train_tokens, gdn_qk_bwd_tokens, gdn_recurrent_step, tokens_prefix_offered, GdnBwdIds, GdnBwdScratchBufs, GdnChunkMajorOut, GdnIds, GdnRecurrentScratch, GdnScratchBufs, GdnTokScratchBufs, GdnTokenInputs,
+    GdnScratchTrainBufs, GdnShape, GdnWyBackward,
 };
 
 /// Kernel-pipeline indices [`gdn_mixer_fwd`]/[`gdn_mixer_bwd`] dispatch,
@@ -1618,7 +1618,13 @@ fn channel_major_conv(g: &Gpu, ids: &GdnMixerIds, shape: &GdnMixerShape, x: &Dev
 /// backward output) -> `(d_mixed_qkv, d_bproj, d_aproj, d_z)`, for the
 /// caller's own `in_proj_*` backward. `n` must match the forward call's own.
 pub fn gdn_mixer_bwd(g: &Gpu, ids: &GdnMixerIds, shape: &GdnMixerShape, w: &GdnMixerWeights, gw: &GdnMixerGrads, la: &GdnMixerActs, d_gated: &DeviceBuffer, n: u32) -> (DeviceBuffer, DeviceBuffer, DeviceBuffer, DeviceBuffer) {
-    gdn_mixer_stream_bwd(g, ids, shape, w, gw, la, d_gated, n, None).0
+    gdn_mixer_bwd_with(GdnWyBackward::Reference, g, ids, shape, w, gw, la, d_gated, n)
+}
+
+/// [`gdn_mixer_bwd`] with the chunked recurrence's local WY backward taken as `form` says ([`GdnWyBackward`]).
+#[allow(clippy::too_many_arguments)]
+pub fn gdn_mixer_bwd_with(form: GdnWyBackward, g: &Gpu, ids: &GdnMixerIds, shape: &GdnMixerShape, w: &GdnMixerWeights, gw: &GdnMixerGrads, la: &GdnMixerActs, d_gated: &DeviceBuffer, n: u32) -> (DeviceBuffer, DeviceBuffer, DeviceBuffer, DeviceBuffer) {
+    gdn_mixer_stream_bwd_with(form, g, ids, shape, w, gw, la, d_gated, n, None).0
 }
 
 /// What a Gated DeltaNet layer's training forward saved for its mixer's backward.
@@ -1639,9 +1645,11 @@ pub struct GdnLayerActs {
 
 /// One Gated DeltaNet layer's backward: the mixer's shape and weights as the forward ran it, what the forward kept
 /// (`acts`), the layer's input `xn1` (`[n, d_model]`, every in-projection's input), the gradient `d_out` into the
-/// layer's output and `d_xn1`, which receives the input gradient.
+/// layer's output and `d_xn1`, which receives the input gradient. `wy_backward` chooses the algebra of the chunked
+/// recurrence's local WY backward ([`GdnWyBackward`]; `Reference` is what every trainer ran before the choice).
 pub struct GdnLayerBwd<'a> {
     pub shape: GdnMixerShape,
+    pub wy_backward: GdnWyBackward,
     pub weights: GdnMixerWeights<'a>,
     pub grads: GdnMixerGrads<'a>,
     pub acts: &'a GdnLayerActs,
@@ -1670,10 +1678,10 @@ pub fn gdn_layer_bwd(g: &Gpu, ids: &GdnMixerIds, layer: &GdnLayerBwd, proj_bwd: 
     g.submit(&[], &s);
 
     let (d_mixed_qkv, d_bproj, d_aproj, d_z) = match &layer.acts.saved {
-        GdnSaved::Full(acts) => gdn_mixer_bwd(g, ids, &layer.shape, &layer.weights, &layer.grads, acts, &d_gated, n),
+        GdnSaved::Full(acts) => gdn_mixer_bwd_with(layer.wy_backward, g, ids, &layer.shape, &layer.weights, &layer.grads, acts, &d_gated, n),
         GdnSaved::Segmented { bounds, mixed_qkv, bproj, aproj, z } => {
             let inputs = crate::gdn_segment::GdnMixerInputs { mixed_qkv, bproj, aproj, z };
-            crate::gdn_segment::gdn_mixer_seg_bwd(g, ids, &layer.shape, &layer.weights, &layer.grads, &inputs, bounds, &d_gated)
+            crate::gdn_segment::gdn_mixer_seg_bwd_with(layer.wy_backward, g, ids, &layer.shape, &layer.weights, &layer.grads, &inputs, bounds, &d_gated)
         }
     };
 
@@ -1707,6 +1715,26 @@ pub struct GdnStreamGrad {
 /// sums them over the whole sequence.
 #[allow(clippy::too_many_arguments)]
 pub fn gdn_mixer_stream_bwd(
+    g: &Gpu,
+    ids: &GdnMixerIds,
+    shape: &GdnMixerShape,
+    w: &GdnMixerWeights,
+    gw: &GdnMixerGrads,
+    la: &GdnMixerActs,
+    d_gated: &DeviceBuffer,
+    n: u32,
+    d_next_state: Option<&DeviceBuffer>,
+) -> ((DeviceBuffer, DeviceBuffer, DeviceBuffer, DeviceBuffer), Option<GdnStreamGrad>) {
+    gdn_mixer_stream_bwd_with(GdnWyBackward::Reference, g, ids, shape, w, gw, la, d_gated, n, d_next_state)
+}
+
+/// [`gdn_mixer_stream_bwd`] with the chunked recurrence's local WY backward taken as `form` says
+/// ([`GdnWyBackward`]). Under [`GdnWyBackward::ReWy`] the fused tensor-core backward (which implements the reference
+/// algebra only) is never taken: the portable sequence runs [`crate::gdn::gdn_chunk_bwd_with`]'s residual-system
+/// pullback. `Reference` dispatches exactly what [`gdn_mixer_stream_bwd`] always has.
+#[allow(clippy::too_many_arguments)]
+pub fn gdn_mixer_stream_bwd_with(
+    form: GdnWyBackward,
     g: &Gpu,
     ids: &GdnMixerIds,
     shape: &GdnMixerShape,
@@ -1755,7 +1783,7 @@ pub fn gdn_mixer_stream_bwd(
     // heads and takes them back through the L2 normalisation: none of the permutes, the group sum or the
     // normalisation backward below runs. Declined (no opt-in, no tensor cores, another head width) leaves
     // every buffer untouched and the dispatch sequence it has always run follows.
-    let fused = (bwd_scratch.as_ref().d_state_hist.is_some() && tokens_prefix_offered(g, &ids.chunk, &gdn, group)).then(|| {
+    let fused = (form == GdnWyBackward::Reference && bwd_scratch.as_ref().d_state_hist.is_some() && tokens_prefix_offered(g, &ids.chunk, &gdn, group)).then(|| {
         let (d_query_cm, d_key_cm) = (g.storage(bhc * cw * dk), g.storage(bhc * cw * dk));
         let d_value = g.storage((n * value_dim) as u64);
         let (d_g_decay, d_beta) = (g.storage((n * nvh) as u64), g.storage((n * nvh) as u64));
@@ -1795,7 +1823,8 @@ pub fn gdn_mixer_stream_bwd(
             let d_value_cm = g.storage(bhc * cw * dv);
             let d_g_cm = g.storage(bhc * cw);
             let d_beta_cm = g.storage(bhc * cw);
-            let steps = gdn_chunk_bwd(
+            let steps = gdn_chunk_bwd_with(
+                form,
                 g,
                 &ids.chunk,
                 &ids.chunk_bwd,

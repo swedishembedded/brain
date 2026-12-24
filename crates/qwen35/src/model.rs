@@ -1013,6 +1013,8 @@ pub struct Qwen35 {
     /// Rows per chunk the MLP runs in on a recomputing training build, or
     /// `None` for the whole pass (see [`TrainOpts::mlp_rows`]).
     mlp_rows: Cell<Option<u32>>,
+    /// The algebra of every Gated-DeltaNet layer's local WY backward (see [`TrainOpts::gdn_wy_backward`]).
+    gdn_wy_backward: Cell<model::gdn::GdnWyBackward>,
     /// Head skipping is on ([`Self::enable_head_skipping`]).
     head_skip: Cell<bool>,
     /// The current batch's live LM-head chunks when head skipping is on and the batch leaves a chunk unsupervised.
@@ -1655,6 +1657,7 @@ impl Qwen35 {
         m.set_recompute(opts.saved.recomputes());
         m.gdn_segment_tokens.set(opts.gdn_segment_tokens);
         m.mlp_rows.set(opts.mlp_rows);
+        m.gdn_wy_backward.set(opts.gdn_wy_backward);
         if let Some(min_t) = opts.flash_min_t {
             m.flash_min_t.set(min_t);
         }
@@ -2139,6 +2142,7 @@ impl Qwen35 {
             flash_min_t: Cell::new(model::block::FlashGqaIds::MIN_TRAIN_T),
             gdn_segment_tokens: Cell::new(None),
             mlp_rows: Cell::new(None),
+            gdn_wy_backward: Cell::new(model::gdn::GdnWyBackward::Reference),
             head_skip: Cell::new(false),
             live: RefCell::new(None),
             mtp_input,
@@ -4318,6 +4322,7 @@ impl Qwen35 {
         let gdn = GdnShape { b: self.b, h: c.linear_num_value_heads, t: self.run_len(), dk: c.linear_key_head_dim, dv: c.linear_value_head_dim, chunk: self.run_chunk() };
         let layer = model::gdn_mixer::GdnLayerBwd {
             shape: model::gdn_mixer::GdnMixerShape { gdn, nkh: c.linear_num_key_heads, conv_kernel: c.linear_conv_kernel_dim, rms_eps: c.rms_eps, out_gate: model::gdn_mixer::GdnOutputGate::Silu },
+            wy_backward: self.gdn_wy_backward.get(),
             weights: model::gdn_mixer::GdnMixerWeights::by_leaf(|leaf| self.w(&p(leaf)), &self.ones_khd),
             grads: model::gdn_mixer::GdnMixerGrads::by_leaf(|leaf| self.trained_grad(&p(leaf))),
             acts: la,

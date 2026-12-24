@@ -2788,6 +2788,7 @@ impl Qwen35 {
         let gdn = GdnShape { b: self.b, h: c.linear_num_value_heads, t: self.t, dk: c.linear_key_head_dim, dv: c.linear_value_head_dim, chunk: self.chunk };
         let layer = model::gdn_mixer::GdnLayerBwd {
             shape: model::gdn_mixer::GdnMixerShape { gdn, nkh: c.linear_num_key_heads, conv_kernel: c.linear_conv_kernel_dim, rms_eps: c.rms_eps, out_gate: model::gdn_mixer::GdnOutputGate::Silu },
+            wy_backward: model::gdn::GdnWyBackward::Reference,
             weights: model::gdn_mixer::GdnMixerWeights::by_leaf(|leaf| self.w(&p(leaf)), &self.ones_khd),
             grads: model::gdn_mixer::GdnMixerGrads::by_leaf(|leaf| self.trained_grad(&p(leaf))),
             acts: la,

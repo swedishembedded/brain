@@ -72,6 +72,12 @@ pub struct TrainOpts {
     /// optimizer state on the host; the embedding, head and norms train in fp32 on the device as in any full
     /// fine-tune. Whole-model, no adapter, no multi-token head. `None` is the plain fp32 full fine-tune.
     pub resident: Option<model::resident_ft::ResidentPlan>,
+    /// The algebra of every Gated-DeltaNet layer's local WY backward ([`model::gdn::GdnWyBackward`]): the reference
+    /// (the default, what every build ran before the choice, and the only form the fused tensor-core backward
+    /// implements) or ReWY's residual-system pullback (arXiv 2611.01940; three local products instead of seven, the
+    /// same gradients in exact arithmetic, the portable sequence only). Whole-model training builds; the
+    /// layer-streamed LoRA path keeps the reference.
+    pub gdn_wy_backward: model::gdn::GdnWyBackward,
 }
 
 impl Default for TrainOpts {
@@ -86,6 +92,7 @@ impl Default for TrainOpts {
             gemm_precision: GemmPrecision::Auto,
             precision: model::TrainPrecision::default(),
             resident: None,
+            gdn_wy_backward: model::gdn::GdnWyBackward::Reference,
         }
     }
 }

@@ -66,7 +66,7 @@ pub(crate) fn backward(t: &DeviceTrainer, layer: usize, a: &GdnActs, x: &DeviceB
     t.g.submit(&[], &s);
     let grads = GdnMixerGrads::by_leaf(|leaf| t.grad(&name(layer, leaf)));
     let dx = t.g.storage(u64::from(rows) * t.text.hidden_size as u64);
-    let bwd = GdnLayerBwd { shape: shape(t, rows), weights: weights(t, layer, &norm), grads, acts: &a.acts, xn1: x, d_out: dout, d_xn1: &dx, d_model: t.text.hidden_size as u32, n: rows };
+    let bwd = GdnLayerBwd { shape: shape(t, rows), wy_backward: model::gdn::GdnWyBackward::Reference, weights: weights(t, layer, &norm), grads, acts: &a.acts, xn1: x, d_out: dout, d_xn1: &dx, d_model: t.text.hidden_size as u32, n: rows };
     gdn_layer_bwd(&t.g, &ids, &bwd, &mut |s, proj, req| t.lin_bwd(s, &name(layer, proj.weight()), req.x, req.d_out, req.m, Some((req.dx, req.accumulate))));
     dx
 }

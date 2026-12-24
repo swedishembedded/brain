@@ -63,7 +63,16 @@ against finite differences of the f64 oracle on the original shape, full square 
 sequences, a partial last chunk and gate/state boundaries (`model/tests/it/gdn_chunk_bwd.rs`), at the reference's
 1e-3 tolerance (measured worst 1e-6 absolute); five fewer dispatches (42 + 6 per chunk). Not applied: the paper's
 centred contractions, scalar-gate Gram elimination and `beta * dbeta = <P, R>`; the fused tensor-core backward
-implements the reference algebra only, and `gdn_mixer` still calls the reference.
+implements the reference algebra only. Selectable in a layer since 2026-12-23: `model::gdn_mixer::GdnLayerBwd::
+wy_backward` (and `gdn_mixer_bwd_with`, `gdn_mixer_stream_bwd_with`, `gdn_segment::gdn_mixer_seg_bwd_with`) takes the
+form; `Reference` dispatches exactly what the mixer always did (every other entry point and family passes it), `ReWy`
+never takes the fused tensor-core backward and runs `gdn_chunk_bwd_with`'s residual pullback. qwen35's whole-model
+training builds take it as `TrainOpts::gdn_wy_backward` (default `Reference`; the layer-streamed LoRA path keeps the
+reference). Test: `qwen35` `it::gdn_rewy` (the default build's gradients are the reference build's bit for bit; ReWY's
+every gradient within 1e-3 of its tensor's scale of the reference's and not identical to it, for the whole-sequence and
+the segmented layer paths; projections and embedding widened 8x so the intra-chunk terms reach the gradients above a
+binary32 step: at the tiny initialization both forms gave the same bits). Not a run option of `Pretrain` or the served
+actions yet.
 
 PT-B14 composable objectives (done 2026-12-22): `model::objectives` (spec, checks, scheduling, reports, the
 auxiliary heads and their AdamW) over `model::hostmath::objective` (per-position f64 loss and gradient of every term:
@@ -729,7 +738,7 @@ WP-10 accounting (B-037..B-041)
   throughput, and matrix optimizers under parameter sharding across NCCL ranks (B-028).
 - Native FP8 (Hopper) and NVFP4/MXFP4 (Blackwell) training GEMMs and their long-horizon qualification
   against the emulated reference (B-022, B-023); the P40 runs FP32 references only.
-- ReWY device kernels and end-to-end backward throughput (B-024).
+- ReWY device kernels (a tensor-core form of the residual pullback) and end-to-end backward throughput (B-024).
 - Packed-row varlen attention kernels; communication overlap with backward; multi-node pretraining,
   scaling efficiency and fabric qualification (B-029..B-036; `distributed-execution.md` C2, C7, C9).
 - MFU against measured device peaks; muP learning-rate transfer across widths; long-horizon quantized

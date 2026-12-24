@@ -45,6 +45,7 @@ mod fused_qkv;
 mod fused_qkvz;
 mod gdn_intermediate_trace;
 mod gdn_layer_boundary_trace;
+mod gdn_rewy;
 mod gdn_state_pool_real;
 mod generate_streaming;
 mod generate_streaming_mtp;

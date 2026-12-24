@@ -555,6 +555,7 @@ fn gdn_mixer_backward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, cfg: &Qwen35Con
     let gdn = GdnShape { b: 1, h: cfg.linear_num_value_heads, t: n, dk: cfg.linear_key_head_dim, dv: cfg.linear_value_head_dim, chunk: gdn_chunk_size(n) };
     let bwd = GdnLayerBwd {
         shape: GdnMixerShape { gdn, nkh: cfg.linear_num_key_heads, conv_kernel: cfg.linear_conv_kernel_dim, rms_eps: cfg.rms_eps, out_gate: model::gdn_mixer::GdnOutputGate::Silu },
+        wy_backward: model::gdn::GdnWyBackward::Reference,
         weights: GdnMixerWeights { conv1d_weight: &layer.conv1d_weight, a_log: &layer.a_log, dt_bias: &layer.dt_bias, norm_weight: &layer.norm_weight, ones_khd },
         grads: GdnMixerGrads::by_leaf(|_| None),
         acts,
