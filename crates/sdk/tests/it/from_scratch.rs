@@ -996,3 +996,33 @@ fn a_pretraining_run_starts_from_the_initial_moments_it_names() {
     assert!(e.contains("initial moments") && e.contains("optimizer"), "{e}");
     assert!(!dir.join("refused").exists(), "a refused run writes nothing");
 }
+
+/// A pretraining run under an emulated FP8 GEMM recipe (`train_precision` `gemm=`, PT-B21b) trains, lowers its loss,
+/// reports every linear's numerics as emulated in its outcome and report and trains other weights than the f32 run; a
+/// rule that asks the LM head for low precision is refused by name with the reason (the chunked head and the embedding
+/// gather run no emulated GEMM).
+#[brain_testutil::test]
+fn a_pretraining_run_trains_under_emulated_fp8_gemms_and_reports_them() {
+    let dir = TempDir::new("pretrain-emulated-gemm");
+    write_corpus(&dir.join("corpus.jsonl"), 200, 0);
+    // Every per-layer contraction axis is whole 32-value blocks: two key-value heads of 16 (the tiny config has one).
+    let mut config = tiny_config("qwen3").unwrap();
+    config["num_key_value_heads"] = serde_json::json!(2);
+    let made = ModelInit::new("qwen3").config(config).corpus(dir.join("corpus.jsonl")).vocab_size(256 + SPECIALS.len() + 120).special_tokens(SPECIALS).eos_token("<|im_end|>").chat_template(TEMPLATE).seed(7).out_dir(dir.join("base")).run().unwrap();
+    let run = |out: &str| Pretrain::from_pretrained(made.checkpoint.to_str().unwrap()).corpus(dir.join("corpus.jsonl")).steps(8).batch(2).block(32).lr(5e-3).seed(3).device(crate::chat_fixture::cpu()).out_dir(dir.join(out));
+    let fp8 = brain::TrainPrecision::parse("gemm=fwd:e4m3/dgrad:e5m2+sr/wgrad:e5m2+sr").unwrap();
+    let emulated = run("fp8").train_precision(fp8).run().unwrap();
+    assert_eq!(emulated.status, FineTuneStatus::Completed);
+    assert!(emulated.final_loss.is_some_and(|l| l < emulated.initial_loss), "{} -> {:?}", emulated.initial_loss, emulated.final_loss);
+    let lines = emulated.emulated_gemm.clone().expect("the numerics are reported");
+    assert!(lines.contains("blocks.1.mlp.down.weight: fwd e4m3") && lines.contains("emulated") && lines.contains("lm_head and tok embedding: f32 GEMMs"), "{lines}");
+    assert!(emulated.report()["emulated_gemm"].as_array().is_some_and(|l| !l.is_empty()), "{}", emulated.report());
+    assert_ne!(emulated.resolved["train_precision"], "fp32");
+    let plain = run("f32").run().unwrap();
+    assert!(plain.emulated_gemm.is_none());
+    assert_ne!(plain.weights_digest, emulated.weights_digest, "the emulated numerics change what is trained");
+
+    let head = brain::TrainPrecision::parse("gemm=fwd:e4m3,gemm@lm_head=fwd:e4m3").unwrap();
+    let e = run("head").train_precision(head).run().unwrap_err().to_string();
+    assert!(e.contains("lm_head.weight") && e.contains("gather") && e.contains("chunked cross-entropy"), "{e}");
+}

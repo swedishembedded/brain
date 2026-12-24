@@ -50,8 +50,14 @@ qwen3, both differ from f32, one seed one run, `gemm=off` bit-identical to the d
 numerics reach the outcome: `FitReport::emulated_gemm`, `ChatFullFineTuneOutcome::emulated_gemm` and its report's
 `emulated_gemm` lines (so the served `full_train` report), `PretrainOutcome::emulated_gemm` and the served `pretrain`
 report (`sdk/tests/it/from_scratch.rs::an_emulated_gemm_run_reports_its_numerics_in_the_outcome`). `Pretrain` reaches
-`gemm` through its `train_precision` (PT-B01) on the same path; no pretraining test runs `gemm` yet. Open: the LM
-head and embedding are not emulated.
+`gemm` through its `train_precision` (PT-B01) on the same path: `sdk it::from_scratch::
+a_pretraining_run_trains_under_emulated_fp8_gemms_and_reports_them` pretrains a tiny qwen3 (two key-value heads, so
+every contraction is whole 32-value blocks) eight steps under `gemm=fwd:e4m3/dgrad:e5m2+sr/wgrad:e5m2+sr`: the loss
+falls, `PretrainOutcome::emulated_gemm` and the report's `emulated_gemm` lines state each linear's numerics as emulated
+(and the head and embedding as f32 GEMMs), the weights differ from the f32 run's. The LM head and the embedding are a
+named refusal, not open work (decided 2026-12-23): the embedding is a row gather with no GEMM to emulate, and the head
+runs inside the chunked cross-entropy, whose fused logits, softmax and gradient passes the staged-operand seam does not
+reach; a `gemm@` rule asking either for low precision is refused with that reason (same test).
 
 PT-B22 ReWY (done 2026-12-22): `model::gdn::gdn_chunk_bwd_with(GdnWyBackward::ReWy, ..)` takes the local WY backward
 through the triangular residual system `(I - attn0) R = Vb - Kbd S` of arXiv 2611.01940 (paper read 2026-12-22):

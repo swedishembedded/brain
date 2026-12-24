@@ -4164,7 +4164,7 @@ impl Qwen {
         }
         for table in ["lm_head.weight", "tok.weight"] {
             if let Some((_, p)) = policy.rules.iter().find(|(m, p)| m.matches(table, usize::MAX) && !p.is_f32()) {
-                return Err(format!("qwen3: {table} runs f32 GEMMs (the chunked head and the embedding gather are not emulated); a rule asks {} for it", p.spec()));
+                return Err(format!("qwen3: {table} runs f32 GEMMs (the embedding is a row gather, no GEMM to emulate; the LM head runs inside the chunked cross-entropy, whose fused logits, softmax and gradient passes the emulation's staged-operand seam does not reach); a rule asks {} for it", p.spec()));
             }
         }
         let rows = (self.b * self.t) as usize;
