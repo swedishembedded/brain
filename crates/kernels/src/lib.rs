@@ -768,6 +768,14 @@ pub const HEAD_PACK: &str = include_str!("../wgsl/head_pack.wgsl");
 pub const HEAD_PACK_T: &str = include_str!("../wgsl/head_pack_t.wgsl");
 /// `wgsl/head_unpack.wgsl`
 pub const HEAD_UNPACK: &str = include_str!("../wgsl/head_unpack.wgsl");
+/// `wgsl/helix_mix.wgsl`
+pub const HELIX_MIX: &str = include_str!("../wgsl/helix_mix.wgsl");
+/// `wgsl/helix_mix_bwd.wgsl`
+pub const HELIX_MIX_BWD: &str = include_str!("../wgsl/helix_mix_bwd.wgsl");
+/// `wgsl/helix_update.wgsl`
+pub const HELIX_UPDATE: &str = include_str!("../wgsl/helix_update.wgsl");
+/// `wgsl/helix_update_bwd.wgsl`
+pub const HELIX_UPDATE_BWD: &str = include_str!("../wgsl/helix_update_bwd.wgsl");
 /// `wgsl/im2col.wgsl`
 pub const IM2COL: &str = include_str!("../wgsl/im2col.wgsl");
 /// `wgsl/im2col1d_at.wgsl`
@@ -2319,6 +2327,10 @@ pub const ALL: &[(&str, &str)] = &[
     ("head_pack", HEAD_PACK),
     ("head_pack_t", HEAD_PACK_T),
     ("head_unpack", HEAD_UNPACK),
+    ("helix_mix", HELIX_MIX),
+    ("helix_mix_bwd", HELIX_MIX_BWD),
+    ("helix_update", HELIX_UPDATE),
+    ("helix_update_bwd", HELIX_UPDATE_BWD),
     ("im2col", IM2COL),
     ("im2col1d_at", IM2COL1D_AT),
     ("im2col3d_at", IM2COL3D_AT),

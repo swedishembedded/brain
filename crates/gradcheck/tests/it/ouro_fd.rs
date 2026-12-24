@@ -9,7 +9,7 @@
 //! same forward are the only evidence that the one parameter set accumulated
 //! all of those uses.
 
-use gradcheck::{check_ouro, check_ouro_exit_entropy, check_ouro_forced, check_ouro_memory, check_ouro_mirrored, elementwise_check, Report};
+use gradcheck::{check_ouro, check_ouro_exit_entropy, check_ouro_forced, check_ouro_memory, check_ouro_mirrored, check_ouro_transitions, elementwise_check, Report};
 
 const ATOL: f32 = 4e-3;
 const RTOL: f32 = 8.0e-2;
@@ -107,5 +107,29 @@ fn ouro_cross_loop_memory_sends_gradient_to_the_earlier_passes() {
         report.print();
         let fails = report.failures(4e-4, 8e-2);
         assert!(fails.is_empty(), "{name}: {:?}", fails.iter().map(|c| (&c.param, c.abs_err, c.rel_err)).collect::<Vec<_>>());
+    }
+}
+
+/// HelixLoop loop transition blocks at every pass's exit (PT-B19, B-017): the whole graph directionally, then every
+/// block weight of the first and the last pass entry by entry (the first pass's block reaches the loss through two
+/// more passes and its own readouts, the last through the head alone) on encoder weights sharpened tenfold, at a
+/// 1e-2 step and 6e-5 absolute: at the drawn scale the entries' gradients sit at the f32 loss's resolution. Sharpened,
+/// they run to 4e-3 and the correct backward's worst entry measured 1.6e-5 (the loss resolves 1.2e-5 at that step).
+#[brain_testutil::test]
+fn ouro_transition_blocks_match_finite_differences() {
+    if brain_testutil::gpu_tests_skipped() {
+        return;
+    }
+    gate(check_ouro_transitions(7), "tiny ouro with loop transition blocks");
+    let cfg = ouro::OuroConfig { loop_transition_rank: Some(3), ..ouro::OuroConfig::tiny() };
+    let m = gradcheck::ouro::transition_model(cfg, 7, 10.0);
+    for pass in [0, 2] {
+        for t in ["w_s", "w_d", "w_q", "w_k", "w_v", "w_b", "r_g", "r_u"] {
+            let name = format!("transitions.{pass}.{t}.weight");
+            let report = elementwise_check(&m, &name, 1e-2);
+            report.print();
+            let fails = report.failures(6e-5, RTOL);
+            assert!(fails.is_empty(), "{name}: {:?}", fails.iter().map(|c| (&c.param, c.abs_err, c.rel_err)).collect::<Vec<_>>());
+        }
     }
 }

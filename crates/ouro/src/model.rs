@@ -128,6 +128,7 @@ pub fn pipelines() -> &'static [(&'static str, &'static str)] {
         ];
         model::ops::extend_kernel_list(&mut v, model::ops::kernel_list());
         model::ops::extend_kernel_list(&mut v, &extra);
+        model::ops::extend_kernel_list(&mut v, transitions::KERNELS);
         v
     })
 }
@@ -358,6 +359,9 @@ pub struct Ouro {
     memory: Option<LoopKv>,
     /// Auxiliary objective terms beside the exit-weighted loss (`Ouro::set_objectives_with`); `None` trains that loss.
     objectives: Option<RefCell<objectives::ObjectiveRun>>,
+    /// HelixLoop loop transition blocks at every pass's exit ([`OuroConfig::loop_transition_rank`]); `None` runs the
+    /// passes back to back as the released model does.
+    transitions: Option<transitions::Transitions>,
 }
 
 /// [`Ouro::read_last_attention`]'s tap: rotated queries and context `[n, q_dim]`, and per attended source (remembered
@@ -409,6 +413,7 @@ struct LoopKvGrad {
 }
 
 mod objectives;
+pub(crate) mod transitions;
 
 impl Ouro {
     /// Frozen-weight model over a checkpoint source (a brain checkpoint, an HF
@@ -599,6 +604,11 @@ impl Ouro {
                 })
             })
             .transpose()?;
+        let transitions = match cfg.transition_shape() {
+            None => None,
+            Some(_) if resident.is_some() => return Err("ouro: loop transition blocks are not implemented for a layer-streamed build".into()),
+            Some(shape) => Some(transitions::Transitions::new(&gpu, shape, b * t, passes as usize, train)?),
+        };
         let ce_grad_uniform = gpu.uniform_dynamic(4);
         let (lse, dsum) = (st(b as u64 * cfg.n_heads as u64 * t as u64), st(b as u64 * cfg.n_heads as u64 * t as u64));
         let ce_stats = st(2 * n);
@@ -641,6 +651,7 @@ impl Ouro {
             dgate: RefCell::new(Vec::new()),
             memory,
             objectives: None,
+            transitions,
         };
         m.trunk = m.trunk_steps();
         m.heads = (0..passes).map(|p| m.head_steps(p as usize)).collect();
@@ -792,8 +803,8 @@ impl Ouro {
                 self.res.round_trip(&self.gpu, &mut steps, i + 1);
                 pass.segment(&mut steps, Some(v.layer));
             }
-            let last = &self.res[self.pass_end(p)];
-            steps.push(block::rmsnorm_fwd(&self.gpu, &ids, last, self.ps.w("norm.weight"), &self.hs[p], d, n, cfg.norm_eps));
+            self.transition_steps(&mut steps, p);
+            steps.push(block::rmsnorm_fwd(&self.gpu, &ids, self.pass_output(p), self.ps.w("norm.weight"), &self.hs[p], d, n, cfg.norm_eps));
             // Exit gate: one linear over the model width, plus its bias.
             self.linear(&mut steps, &self.hs[p], "gate.weight", &self.gates[p], n, d, 1);
             steps.push(self.gpu.step(BIAS_ADD, &[&self.gates[p], self.ps.w("gate.bias")], &[n, 1], n));
@@ -878,8 +889,15 @@ impl Ouro {
         for p in (0..t).rev() {
             let end = self.pass_end(p);
             self.res.restore(&self.gpu, &mut steps, end);
-            let last = &self.res[end];
-            steps.extend(block::rmsnorm_bwd(&self.gpu, &ids, last, self.ps.w("norm.weight"), &g.dhs[p], &g.dres[end], &g.rms_inv, Some(self.ps.g("norm.weight")), d, n, cfg.norm_eps));
+            if self.transitions.is_some() {
+                if p == 0 {
+                    self.res.restore(&self.gpu, &mut steps, self.plan.pass(0)[0].index);
+                }
+                self.transition_bwd_steps(&mut steps, p, &g.dhs[p], &g.dres[end], &g.rms_inv);
+            } else {
+                let last = &self.res[end];
+                steps.extend(block::rmsnorm_bwd(&self.gpu, &ids, last, self.ps.w("norm.weight"), &g.dhs[p], &g.dres[end], &g.rms_inv, Some(self.ps.g("norm.weight")), d, n, cfg.norm_eps));
+            }
             for (l, visit) in self.plan.pass(p).iter().enumerate().rev() {
                 let i = visit.index;
                 let enters = l == 0 && p > 0;
@@ -899,6 +917,7 @@ impl Ouro {
             }
         }
 
+        self.transition_input_grad_steps(&mut steps, &g.dres[0]);
         steps.push(self.gpu.step(EMB_BWD, &[&self.tokens, &g.dres[0], self.ps.g("tok.weight")], &[n, d, v], v * d));
         pass.segment(&mut steps, None);
         pass
@@ -1132,6 +1151,17 @@ impl Ouro {
     }
 
     /// `[n, d]` final-normed hidden state of pass `pass`.
+    /// Pass `pass`'s stream after its loop transition block (`[n, d]`, before the final norm); `None` without blocks.
+    pub fn read_transition(&self, pass: usize) -> Option<Vec<f32>> {
+        self.transitions.as_ref().map(|tr| self.gpu.read(&tr.out[pass], self.rows() as usize * self.cfg.d_model as usize))
+    }
+
+    /// Pass `pass`'s input stream as the forward left it (`[n, d]`): the embedding for pass 0, the previous pass's
+    /// final-normed output after.
+    pub fn read_pass_input(&self, pass: usize) -> Vec<f32> {
+        self.gpu.read(self.pass_input(pass), self.rows() as usize * self.cfg.d_model as usize)
+    }
+
     pub fn read_hidden(&self, pass: usize) -> Vec<f32> {
         self.gpu.read(&self.hs[pass], self.rows() as usize * self.cfg.d_model as usize)
     }
@@ -1452,6 +1482,15 @@ impl model::Model for Ouro {
             let p = |s: &str| format!("blocks.{l}.{s}");
             for (name, out, inn) in [("attn.wq.weight", hq, d), ("attn.wk.weight", hkv, d), ("attn.wv.weight", hkv, d), ("attn.wo.weight", d, hq), ("mlp.gate.weight", ff, d), ("mlp.up.weight", ff, d), ("mlp.down.weight", d, ff)] {
                 matrices.push(model::roles::Matrix::hidden(p(name), out, inn));
+            }
+        }
+        if let Some(shape) = c.transition_shape() {
+            let (d, r) = (shape.d, shape.r);
+            for pass in 0..c.total_ut_steps as usize {
+                let p = |s: &str| format!("{}{s}.weight", OuroConfig::transition_prefix(pass));
+                for (name, out, inn) in [("w_s", r, d), ("w_d", r, d), ("w_q", r, d), ("w_k", r, r), ("w_v", r, r), ("w_b", r, r), ("r_g", d, r), ("r_u", d, r)] {
+                    matrices.push(model::roles::Matrix::hidden(p(name), out, inn));
+                }
             }
         }
         let names = model::roles::DecoderNames { embedding: "tok.weight", head: (!c.tie_embeddings).then_some("lm_head.weight"), tied: c.tie_embeddings };

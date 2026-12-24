@@ -111,7 +111,8 @@ impl ChatTrainer for OuroTrainer {
     /// A training run may force the first passes only ([`model::FitOpts::loop_passes`], [`Ouro::new_train_forced_with`]).
     const LOOP_FORCING: bool = true;
 
-    /// The loop arrangement and the cross-loop KV memory the checkpoint's configuration builds, and its loop count.
+    /// The loop arrangement, the cross-loop KV memory and any loop transition blocks the checkpoint's configuration
+    /// builds, and its loop count.
     fn build_options(open: &Path) -> Result<serde_json::Value, String> {
         let (cfg, _) = self::open(open)?;
         let arrangement = match cfg.loop_arrangement {
@@ -122,7 +123,12 @@ impl ChatTrainer for OuroTrainer {
             model::looped::LoopMemory::Own => "own",
             model::looped::LoopMemory::SameLayer => "same_layer",
         };
-        Ok(serde_json::json!({"total_ut_steps": cfg.total_ut_steps, "loop_arrangement": arrangement, "loop_memory": memory}))
+        let mut options = serde_json::json!({"total_ut_steps": cfg.total_ut_steps, "loop_arrangement": arrangement, "loop_memory": memory});
+        // Stated only when set, so a released configuration's options are unchanged.
+        if let Some(rank) = cfg.loop_transition_rank {
+            options["loop_transition_rank"] = serde_json::json!(rank);
+        }
+        Ok(options)
     }
 
     fn init_params(config: &serde_json::Value) -> Result<u64, String> {

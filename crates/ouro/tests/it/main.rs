@@ -16,6 +16,7 @@ mod grad_accumulation;
 mod hf_fixture;
 mod layer_streamed;
 mod loop_forcing;
+mod loop_transitions;
 mod optimizer_state;
 mod param_roles;
 mod parity;

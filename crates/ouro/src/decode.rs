@@ -72,6 +72,17 @@ pub struct Decode<'a> {
     scratch: Scratch,
     /// Pass selected by the last step.
     exit: Cell<u32>,
+    /// Loop transition blocks ([`OuroConfig::loop_transition_rank`]): the kernels, a one-token scratch, the embedding
+    /// kept for the first pass's block (the layers overwrite their ping-pong buffers), and the stream after the block.
+    transitions: Option<DecodeTransitions>,
+}
+
+struct DecodeTransitions {
+    shape: ::model::helix::Shape,
+    ids: model::transitions::Ids,
+    scratch: model::transitions::Scratch,
+    embedded: DeviceBuffer,
+    out: DeviceBuffer,
 }
 
 impl<'a> Decode<'a> {
@@ -118,7 +129,14 @@ impl<'a> Decode<'a> {
             scores: st(nh * ncap),
             probs: st(nh * ncap),
         };
-        Decode { gpu, ps, cfg, cap, plan, kv_k, kv_v, token, h, hs, gates, logits, scratch, exit: Cell::new(0) }
+        let transitions = cfg.transition_shape().map(|shape| DecodeTransitions {
+            shape,
+            ids: model::transitions::Ids::resolve(gpu).unwrap_or_else(|e| panic!("ouro: {e}")),
+            scratch: model::transitions::Scratch::new(gpu, shape, 1),
+            embedded: st(d),
+            out: st(d),
+        });
+        Decode { gpu, ps, cfg, cap, plan, kv_k, kv_v, token, h, hs, gates, logits, scratch, exit: Cell::new(0), transitions }
     }
 
     pub fn capacity(&self) -> u32 {
@@ -163,6 +181,10 @@ impl<'a> Decode<'a> {
         let t = self.plan.shape().passes;
 
         let mut steps = vec![gpu.step(model::EMBED_ID, &[&self.token, self.ps.w("tok.weight"), &self.h[0]], &[d, 1], d)];
+        if let Some(tr) = &self.transitions {
+            steps.push(gpu.step(model::EMBED_ID, &[&self.token, self.ps.w("tok.weight"), &tr.embedded], &[d, 1], d));
+        }
+        let linear = |st: &mut Vec<Step>, x: &DeviceBuffer, w: &str, y: &DeviceBuffer, m: u32, k: u32, n: u32| st.push(gpu.step(model::MATMUL_ID, &[x, self.ps.w(w), y], &[m, k, n], m * n));
         for p in 0..t {
             // Layer outputs ping-pong between two buffers. For pass 0 the first
             // input is the embedding buffer, so the first output must be the
@@ -192,6 +214,11 @@ impl<'a> Decode<'a> {
                 steps.push(block::rmsnorm_fwd(gpu, &ids, &s.mlp_out, self.ps.w(&pfx("ln2_2.weight")), &s.xn2_2, d, 1, cfg.norm_eps));
                 steps.push(gpu.step(model::ADD2_ID, &[&s.xmid, &s.xn2_2, out], &[d], d));
                 prev = out;
+            }
+            if let Some(tr) = &self.transitions {
+                let input = if p == 0 { &tr.embedded } else { &self.hs[p - 1] };
+                steps.extend(model::transitions::forward_steps(gpu, &ids, &tr.ids, &linear, &tr.scratch, tr.shape, p, input, prev, &tr.out));
+                prev = &tr.out;
             }
             steps.push(block::rmsnorm_fwd(gpu, &ids, prev, self.ps.w("norm.weight"), &self.hs[p], d, 1, cfg.norm_eps));
             steps.push(gpu.step(model::MATMUL_ID, &[&self.hs[p], self.ps.w("gate.weight"), &self.gates[p]], &[1, d, 1], 1));

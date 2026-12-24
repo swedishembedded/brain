@@ -58,6 +58,17 @@ training forward and backward and the full forward implement it (the earlier
 passes' key and value projections collect the later passes' gradient); the
 cached decode and the paged serving engine refuse such a checkpoint by name.
 
+HelixLoop loop transition blocks (`"loop_transition_rank": r` in
+`config.json`; absent is the released model) put a small learned block with
+its own parameters (`transitions.{pass}.*`, eight matrices of encoder width
+`r`) at every pass's exit: from the stream the pass read and the stream it
+ended on, it rescales the pass's increment by a bounded per-channel gain and
+adds a refinement, and the final norm, the exit gate, the head and the next
+pass read the result. The readouts start at zero, so a freshly initialized
+block leaves the model's function as it was. The training forward and
+backward, the full forward and the cached decode run the blocks; the paged
+serving engine and a layer-streamed build refuse such a checkpoint by name.
+
 Full fine-tuning of the released checkpoint does not fit one 24 GB card -
 weights, gradients and AdamW moments are four times its 10.7 GB of fp32
 weights - so a real run updates on the host tier; the gradients and the

@@ -1593,6 +1593,16 @@ pub fn kernel_cost(name: &str, params: Option<&[u32]>, threads: u32) -> Option<C
         }
         // dx = dy * s * (1 + x*(1-s)) — the same sigmoid plus the product rule.
         "silu_bwd" => f(8 * n0(), 12 * n0()),
+        // HelixLoop transition (`model::helix`). Mixer: two sigmoids (3 ops each), the SiLU's multiply, then 5 for the
+        // blend; reads q, k, v, z and writes o. params [total].
+        "helix_mix" => f(12 * n0(), 20 * n0()),
+        // Its backward: both sigmoids, the SiLU and its derivative, then the two selected gradients; reads d_o, q, v, z
+        // (and k for the second pair) and writes two. params [total, which].
+        "helix_mix_bwd" => f(18 * n0(), 28 * n0()),
+        // out = s + (1 + tanh(tg)) dlt + u: a tanh through one exp (6 ops) and 4; reads four and writes one. params [total].
+        "helix_update" => f(10 * n0(), 20 * n0()),
+        // d_tg = dout dlt (1 - t^2), d_dlt = dout (1 + t): the tanh and 5; reads three and writes two. params [total].
+        "helix_update_bwd" => f(11 * n0(), 20 * n0()),
         // params [total, c, inner]: out[i] *= scale[chan(i)].
         "scale_chan" => {
             let total = p(0)?;

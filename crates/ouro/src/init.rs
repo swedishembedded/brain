@@ -8,8 +8,9 @@
 
 //! Deterministic weight initialization for from-scratch configs and the gradient check, through the shared
 //! [`model::init_spec::InitSpec`]. Under the default spec norm gains are 1, the gate bias is 0 (so every pass
-//! starts with exit probability 1/2), residual-output projections are scaled by `1/sqrt(2L)`, and everything else
-//! is `Normal(0, 0.02)` - the same recipe the other decoders use.
+//! starts with exit probability 1/2), residual-output projections are scaled by `1/sqrt(2L)`, a loop transition
+//! block's readouts are zero (it starts as the identity), and everything else is `Normal(0, 0.02)` - the same recipe
+//! the other decoders use.
 
 use std::collections::HashMap;
 
@@ -38,6 +39,8 @@ pub fn init_decls(cfg: &OuroConfig) -> InitDecls {
             let role = match () {
                 _ if is_norm_gain(&name) => InitRole::Ones,
                 _ if name == "gate.bias" => InitRole::Zeros,
+                // A loop transition block's readouts start at zero, so the block starts as the identity.
+                _ if name.starts_with("transitions.") && model::helix::is_readout(&name) => InitRole::Zeros,
                 _ if is_residual_proj(&name) => InitRole::ResidualOut,
                 _ if name == "tok.weight" => InitRole::Embedding,
                 _ if name == "lm_head.weight" => InitRole::Head,

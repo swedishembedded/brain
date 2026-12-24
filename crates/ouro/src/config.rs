@@ -44,6 +44,11 @@ pub struct OuroConfig {
     /// [`LoopMemory::SameLayer`]). The training forward and backward and the full forward implement it; the cached
     /// decode and the paged engine refuse it by name.
     pub loop_memory: LoopMemory,
+    /// HelixLoop loop transition blocks ([`model::helix`]): `Some(r)` puts a block of encoder width `r` with its own
+    /// parameters (`transitions.{pass}.*`) at every pass's exit (`loop_transition_rank`, written only when set; the
+    /// released model has none). The training forward and backward, the full forward and the cached decode run it;
+    /// the paged engine refuses it by name.
+    pub loop_transition_rank: Option<u32>,
 }
 
 const CONFIG_KEYS: &[&str] = &[
@@ -80,6 +85,7 @@ impl OuroConfig {
             tie_embeddings: false,
             loop_arrangement: Arrangement::Repeat,
             loop_memory: LoopMemory::Own,
+            loop_transition_rank: None,
         }
     }
 
@@ -101,6 +107,7 @@ impl OuroConfig {
             tie_embeddings: false,
             loop_arrangement: Arrangement::Repeat,
             loop_memory: LoopMemory::Own,
+            loop_transition_rank: None,
         }
     }
 
@@ -153,6 +160,10 @@ impl OuroConfig {
                 Some(Some("same_layer")) => LoopMemory::SameLayer,
                 Some(other) => return Err(format!("ouro config: loop_memory {other:?} is not \"own\" or \"same_layer\"")),
             },
+            loop_transition_rank: match v.get("loop_transition_rank") {
+                None => None,
+                Some(r) => Some(r.as_u64().filter(|&r| r > 0 && r <= u64::from(u32::MAX)).ok_or_else(|| format!("ouro config: loop_transition_rank {r} is not a positive whole number"))? as u32),
+            },
         };
         cfg.validate()?;
         Ok(cfg)
@@ -187,7 +198,22 @@ impl OuroConfig {
     /// The visit plan: the whole stack looped `total_ut_steps` times (no prelude, no coda) in [`Self::loop_arrangement`],
     /// full causal attention in every layer. Every pass's visits own their KV slots.
     pub fn visit_plan(&self) -> Result<VisitPlan, String> {
-        Ok(VisitPlan::uniform(LoopShape::whole_stack(self.n_layers as usize, self.total_ut_steps as usize), Attention::Full).map_err(|e| format!("ouro config: {e}"))?.arranged(self.loop_arrangement).with_loop_memory(self.loop_memory))
+        Ok(VisitPlan::uniform(LoopShape::whole_stack(self.n_layers as usize, self.total_ut_steps as usize), Attention::Full)
+            .map_err(|e| format!("ouro config: {e}"))?
+            .arranged(self.loop_arrangement)
+            .with_loop_memory(self.loop_memory)
+            .with_transitions(self.loop_transition_rank.is_some()))
+    }
+
+    /// The shape of a loop transition block ([`Self::loop_transition_rank`]): the model width, the encoder width and
+    /// the norms' epsilon. `None` without transition blocks.
+    pub fn transition_shape(&self) -> Option<model::helix::Shape> {
+        self.loop_transition_rank.map(|r| model::helix::Shape { d: self.d_model as usize, r: r as usize, eps: f64::from(self.norm_eps) })
+    }
+
+    /// The prefix of pass `pass`'s transition block tensors.
+    pub fn transition_prefix(pass: usize) -> String {
+        format!("transitions.{pass}.")
     }
 
     /// The released config's own spelling, for a checkpoint card.
@@ -216,6 +242,9 @@ impl OuroConfig {
         }
         if self.loop_memory == LoopMemory::SameLayer {
             v["loop_memory"] = serde_json::json!("same_layer");
+        }
+        if let Some(r) = self.loop_transition_rank {
+            v["loop_transition_rank"] = serde_json::json!(r);
         }
         v
     }
@@ -253,6 +282,11 @@ impl OuroConfig {
         if !self.tie_embeddings {
             out.push(("lm_head.weight".to_string(), v * d));
         }
+        if let Some(shape) = self.transition_shape() {
+            for pass in 0..self.total_ut_steps as usize {
+                out.extend(model::helix::param_list(&Self::transition_prefix(pass), shape));
+            }
+        }
         out
     }
 }
@@ -281,6 +315,16 @@ mod tests {
         let mut bad = cfg.to_json();
         bad["loop_memory"] = serde_json::json!("everything");
         assert!(OuroConfig::from_json(&bad).unwrap_err().contains("loop_memory"));
+        assert!(cfg.to_json().get("loop_transition_rank").is_none(), "the released spelling is unchanged");
+        let helix = OuroConfig { loop_transition_rank: Some(3), ..cfg.clone() };
+        assert_eq!(OuroConfig::from_json(&helix.to_json()).unwrap(), helix);
+        assert_eq!(helix.visit_plan().unwrap().transitions().len(), 3, "a block at every pass's exit");
+        let extra = helix.param_list().len() - cfg.param_list().len();
+        assert_eq!(extra, 3 * 8, "eight tensors per pass");
+        assert!(helix.param_list().iter().any(|(n, c)| n == "transitions.2.r_u.weight" && *c == 16 * 3));
+        let mut bad = cfg.to_json();
+        bad["loop_transition_rank"] = serde_json::json!(0);
+        assert!(OuroConfig::from_json(&bad).unwrap_err().contains("loop_transition_rank"));
     }
 
     #[test]

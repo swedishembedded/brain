@@ -290,6 +290,9 @@ impl Engine {
         if plan.loop_memory() != ::model::looped::LoopMemory::Own {
             return Err("ouro: the paged engine has no cross-loop KV memory (loop_memory: same_layer): its attention reads each visit's own pages".into());
         }
+        if cfg.loop_transition_rank.is_some() {
+            return Err("ouro: the paged engine runs no loop transition blocks (loop_transition_rank): decode with the cached decode or score with the full forward".into());
+        }
         let k_pool = (0..plan.slots()).map(|_| gpu.storage(max_tokens as u64 * hkv)).collect();
         let v_pool = (0..plan.slots()).map(|_| gpu.storage(max_tokens as u64 * hkv)).collect();
         let mut ops = Ops::new(gpu.share())?;

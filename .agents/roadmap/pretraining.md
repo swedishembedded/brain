@@ -391,9 +391,28 @@ places a block at every core pass's exit (`VisitPlan::transitions`: pass, entry 
 keeps the blocks of the passes it runs; off by default, when the plan has none). Tests: `model` `helix::tests` (one
 channel worked in closed form for the forward and the update readout's gradient; zero readouts are the identity bit
 for bit; every gradient entry of the summary, the increment and all eight weights against f64 central differences;
-refusals), `looped::tests::transition_blocks_sit_at_every_pass_exit`. Open: Ouro's device graph running the blocks (its
-training forward and backward, a WGSL form of the block, its parameters in the checkpoint and the configuration), the
-serving engines; nothing trains them yet.
+refusals), `looped::tests::transition_blocks_sit_at_every_pass_exit`.
+
+PT-B19 HelixLoop blocks in Ouro's graph (done 2026-12-24): `OuroConfig::loop_transition_rank` (`config.json`
+`loop_transition_rank`, written only when set; the plan's `with_transitions`) adds `transitions.{pass}.{w_s,w_d,w_q,
+w_k,w_v,w_b,r_g,r_u}.weight` for every pass to `param_list`, drawn by the init (readouts zero, the rest hidden),
+declared hidden matrices in `param_roles`, and stated in `ChatTrainer::build_options` when set. The device form
+(`ouro::model::transitions`) is the host module's step for step: the pass reads `s` (the embedding for pass 0, the
+previous pass's normed output after: what its first layer reads) and ends on `h`; three gainless norms (the shared
+`rmsnorm` kernels over a gain of ones), the GEMMs through the model's linear, `silu`, and four new WGSL kernels
+(`helix_mix`, `helix_mix_bwd` writing two of its four gradients per dispatch for the 8-buffer limit, `helix_update`,
+`helix_update_bwd`, cost formulas registered). The final norm, the exit gate, the head and the next pass read the
+block's output. The backward recomputes the block and returns `dh = dD + dx` into the pass's last boundary and
+`ds = dout + ds_norm - dD` into the previous pass's `dhs` (pass 0's into the embedding's gradient after the first
+pass's layers). The training forward and backward, the full forward and the cached decode (`Decode`, which keeps the
+embedding for pass 0's block) run it; a released configuration dispatches exactly what it did. Refused by name: the
+paged engine (`Engine` build) and a layer-streamed build. Tests: `ouro` `it::loop_transitions` (with live readouts
+every pass's block output equals `model::helix::forward` in f64 on the read-back `s` and `h` within 1e-5 of its scale,
+and the final norm reads it; as drawn the loss and every pass's logits equal the released model's within rounding and
+AdamW then trains the readouts and lowers the loss; the cached decode equals the full forward at every position and
+pass; refusals), `it::param_roles::transition_blocks_*` (roles cover the trained tensors, Muon trains),
+`config::tests::tiny_round_trips_and_validates`, `gradcheck` `it::ouro_fd::ouro_transition_blocks_match_finite_differences`
+(directional over the whole graph, and every block weight of the first and last pass entry by entry, live readouts).
 
 PT-B19 qwen3 opts into HiRes (done 2026-12-23): `QwenConfig::hires` (outer width; inner = `d_model`; brain header
 `hires_outer_width`, written only when set; a `config.json` naming it is refused) widens the residual stream, the
@@ -862,8 +881,8 @@ WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
 
 WP-07 architecture (B-016..B-020)
 - PT-B19 (rest, see Status) HiRes and Ouro's memory in the serving engines (both are run options since 2026-12-23);
-  loop forcing as a `full_train` option; HelixLoop transition blocks in Ouro's device graph (the block is a
-  `model::helix` component and a plan option, not yet run by a family).
+  loop forcing as a `full_train` option; HelixLoop transition blocks in Ouro's paged engine (the cached decode runs
+  them) and a measured run showing what they buy.
 
 WP-09 distributed (B-025..B-035, CPU part)
 - PT-B23 (rest, see Status) expert parallelism beyond the CPU part (B-030): a multi-process job run with expert

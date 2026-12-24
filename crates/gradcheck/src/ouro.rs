@@ -50,6 +50,36 @@ pub fn check_ouro_memory(seed: u64, forced: Option<u32>) -> Report {
     check_ouro_built(ouro::OuroConfig { loop_memory: model::looped::LoopMemory::SameLayer, ..ouro::OuroConfig::tiny() }, seed, 0.0, forced)
 }
 
+/// [`check_ouro`] with HelixLoop loop transition blocks of encoder width 3 at every pass's exit
+/// ([`ouro::OuroConfig::loop_transition_rank`]), their readouts drawn non-zero (as drawn they are zero, which leaves
+/// every other block weight without gradient): each block's eight weights, the stream it reads and the stream it ends
+/// on all take gradient through the next pass and the readouts.
+pub fn check_ouro_transitions(seed: u64) -> Report {
+    let cfg = ouro::OuroConfig { loop_transition_rank: Some(3), ..ouro::OuroConfig::tiny() };
+    let model = transition_model(cfg, seed, 1.0);
+    directional_check(&model, 1e-3, 8, seed ^ 0x0_0A0)
+}
+
+/// The tiny Ouro with transition blocks of [`check_ouro_transitions`], its readouts drawn non-zero and the fixed batch
+/// set, for an entry-by-entry check of the blocks' weights. `sharpen` scales the blocks' encoder weights up from their
+/// drawn 0.02: at the drawn scale a block weight's gradient is about 1e-4, the resolution of an f32 loss differenced
+/// at a 1e-3 step, so an entry-by-entry check could not tell a wrong backward from rounding.
+pub fn transition_model(cfg: ouro::OuroConfig, seed: u64, sharpen: f32) -> ouro::model::Ouro {
+    let mut init = ouro::init::init_weights(&cfg, seed);
+    for (i, (name, w)) in init.iter_mut().filter(|(n, _)| n.starts_with("transitions.")).enumerate() {
+        if model::helix::is_readout(name) {
+            *w = data::rng::Lcg::new(seed ^ (0x5eed + i as u64)).vec(w.len()).into_iter().map(|x| x * 0.3).collect();
+        } else {
+            w.iter_mut().for_each(|x| *x *= sharpen);
+        }
+    }
+    let model = ouro::model::Ouro::new_train(cfg, 2, 4, &init);
+    let x: Vec<u32> = (0..8).map(|i| (i * 7 + 1) % 29).collect();
+    let y: Vec<u32> = (0..8).map(|i| (i * 7 + 2) % 29).collect();
+    model::Model::set_batch(&model, model::Batch::Lm { tokens: &x, targets: &y });
+    model
+}
+
 fn check_ouro_config(cfg: ouro::OuroConfig, seed: u64, beta: f32) -> Report {
     check_ouro_built(cfg, seed, beta, None)
 }
