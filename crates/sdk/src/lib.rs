@@ -272,6 +272,8 @@ pub use export::{GgufExport, GgufExported, QuantTier};
 #[cfg(feature = "study")]
 pub mod from_scratch;
 #[cfg(feature = "study")]
+mod text_corpus;
+#[cfg(feature = "study")]
 mod work_ledger;
 #[cfg(feature = "study")]
 pub use data::batch_source::Exhaustion;
@@ -290,6 +292,12 @@ pub mod tokenize_corpus;
 pub use tokenize_corpus::{DomainCount, TokenizeCorpus, TokenizedCorpus};
 #[cfg(feature = "study")]
 mod score_fit;
+#[cfg(feature = "study")]
+mod probe_fit;
+#[cfg(feature = "study")]
+pub mod mechanistic;
+#[cfg(feature = "study")]
+pub use mechanistic::{MechanisticProbing, MechanisticReport};
 #[cfg(feature = "study")]
 pub mod score_text;
 #[cfg(feature = "study")]

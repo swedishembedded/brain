@@ -60,6 +60,7 @@ pub mod job;
 pub mod observe;
 pub mod parallel;
 pub mod pretrain;
+pub mod probe;
 pub mod quota;
 pub mod request;
 pub mod resident;

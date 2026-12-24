@@ -756,7 +756,7 @@ train_body() { # train_body <extra params json fragment, with a leading comma or
 @test "training: it is offered like any model, with no param that names a path" {
   get_url openai /v1/capabilities
   [ "$STATUS" -eq 200 ]
-  jq -e '[.data[] | select(.model=="brain/train") | .action] | sort == ["check_dataset","detector_train","document_utility","edit","export","full_train","init_model","install_checkpoint","merge","pretrain","recognizer_edit","recognizer_eval","recognizer_train","score_text","serve_adapter","speech_sft","speech_surgery","timeline_calibrate","timeline_synthesize","timeline_train","tokenize_corpus","train","vision_eval","vision_merge","vision_pack","vision_score","withdraw_adapter"]' "$RESP"
+  jq -e '[.data[] | select(.model=="brain/train") | .action] | sort == ["check_dataset","detector_train","document_utility","edit","export","full_train","init_model","install_checkpoint","merge","pretrain","probe","recognizer_edit","recognizer_eval","recognizer_train","score_text","serve_adapter","speech_sft","speech_surgery","timeline_calibrate","timeline_synthesize","timeline_train","tokenize_corpus","train","vision_eval","vision_merge","vision_pack","vision_score","withdraw_adapter"]' "$RESP"
   jq -e '[.data[] | select(.model=="brain/train") | .params[].name] | all(. != "weights" and . != "out_dir" and . != "path" and . != "models_dir" and . != "save")' "$RESP"
 }
 
@@ -804,6 +804,10 @@ train_body() { # train_body <extra params json fragment, with a leading comma or
   [ "$STATUS" -eq 400 ]; grep -q "unknown field" "$RESP"
   post_json openai /v1/jobs '{"model":"brain/train","action":"score_text","params":{"base":"x/y","data":"{\"texts\":{\"digest\":\"../../etc/passwd\"}}"}}'
   [ "$STATUS" -eq 400 ]; grep -q "64 lowercase hexadecimal" "$RESP"
+  post_json openai /v1/jobs '{"model":"brain/train","action":"probe","params":{"base":"x/y","data":"{\"texts\":{\"path\":\"/etc/passwd\"}}"}}'
+  [ "$STATUS" -eq 400 ]; grep -q "unknown field" "$RESP"
+  post_json openai /v1/jobs '{"model":"brain/train","action":"probe","params":{"base":"x/y","data":"{\"texts\":{\"blob\":\"texts\"}}","induction_rows":1000}}'
+  [ "$STATUS" -eq 400 ]; grep -q "induction_rows" "$RESP"
   post_json openai /v1/jobs '{"model":"brain/train","action":"tokenize_corpus","params":{"base":"x/y","data":"{\"train\":{\"digest\":\"../../etc/passwd\"}}","out":"/tmp/evil"}}'
   [ "$STATUS" -eq 400 ]; grep -q "unknown param" "$RESP"
   post_json openai /v1/jobs "$(printf '{"model":"brain/train","action":"pretrain","params":{"base":"x/y","data":"{\\"train\\":{\\"digest\\":\\"%s\\"}}","checkpoint_at":"{\\"steps\\":[1],\\"path\\":\\"/tmp\\"}"}}' "$TRAIN_DIGEST")"

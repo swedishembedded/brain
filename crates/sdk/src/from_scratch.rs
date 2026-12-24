@@ -49,6 +49,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::text_corpus::read_text_corpus;
 use crate::finetune::{base_digest, digest, fit_opts, resolve_seed, Asked};
 use crate::full_finetune::{chat_entry, plan_before_load, FullLayout, FullRun};
 use crate::{CancelToken, Device, Error, FineTuneProgress, FineTuneStatus, Result};
@@ -68,30 +69,6 @@ pub const MAX_TEMPLATE_BYTES: usize = 64 * 1024;
 pub const DEFAULT_TOKENIZER_BYTES: u64 = 64 << 20;
 /// The separator a pretraining corpus's documents are followed by unless the run names one.
 pub const DEFAULT_SEPARATOR: &str = data::text_record::DEFAULT_SEPARATOR;
-
-/// The documents of the JSONL corpus at `path`, at most `max_bytes` of text when bounded (the document that crosses
-/// the bound is the last one read). A malformed line is refused naming it; an empty corpus is refused.
-pub(crate) fn read_text_corpus(path: &Path, max_bytes: Option<u64>) -> Result<Vec<String>> {
-    use std::io::BufRead;
-    let file = std::fs::File::open(path).map_err(|e| Error::Backend(format!("{}: {e}", path.display())))?;
-    let (mut docs, mut bytes) = (Vec::new(), 0u64);
-    for (at, line) in std::io::BufReader::new(file).lines().enumerate() {
-        let line = line.map_err(|e| Error::Backend(format!("{}: line {}: {e}", path.display(), at + 1)))?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let text = data::text_record::parse_line(&line).map_err(|e| Error::Backend(format!("{}: line {}: {e}", path.display(), at + 1)))?;
-        bytes += text.len() as u64;
-        docs.push(text);
-        if max_bytes.is_some_and(|max| bytes >= max) {
-            break;
-        }
-    }
-    if docs.is_empty() {
-        return Err(Error::Backend(format!("{}: holds no documents", path.display())));
-    }
-    Ok(docs)
-}
 
 /// A from-scratch model: vocabulary, chat format and random initialization. See the module doc.
 #[derive(Clone, Debug)]
@@ -515,6 +492,7 @@ pub struct Pretrain {
     teacher: Option<String>,
     ensemble: Vec<String>,
     utility: Option<UtilityProbeRequest>,
+    probes: Option<ProbeRequest>,
     seed: Option<u64>,
     out_dir: Option<PathBuf>,
     device: Device,
@@ -654,6 +632,14 @@ struct UtilityProbeRequest {
     sketch_dim: usize,
 }
 
+/// The mechanistic probe passes a pretraining run takes as it trains ([`Pretrain::probes`]).
+#[derive(Clone, Debug)]
+struct ProbeRequest {
+    every: u32,
+    texts: Option<PathBuf>,
+    induction_rows: u32,
+}
+
 /// What one pretraining run did.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PretrainOutcome {
@@ -718,6 +704,9 @@ pub struct PretrainOutcome {
     /// The utility measurements this call took ([`Pretrain::utility_probe`]): the steps completed at each, and each
     /// candidate document's loss and gradient utility against the target, with what the measurement cost.
     pub utility: Vec<(u32, crate::utility_fit::DocumentUtilityReport)>,
+    /// The mechanistic probe passes this call took ([`Pretrain::probes`]): the steps completed at each and what it
+    /// measured, with its cost.
+    pub probes: Vec<(u32, model::probes::ProbeReport)>,
     /// The checkpoints kept at the run's milestones, by step ([`Pretrain::checkpoint_at`]); empty without milestones.
     pub checkpoints: Vec<MilestoneCheckpoint>,
     /// What each segment this call trained did, by step, when the run is the PipeTempo experiment arm
@@ -847,6 +836,7 @@ impl Pretrain {
             teacher: None,
             ensemble: Vec::new(),
             utility: None,
+            probes: None,
             seed: None,
             out_dir: None,
             device: Device::default(),
@@ -884,8 +874,8 @@ impl Pretrain {
     /// schedule. The arm's state is saved at segment boundaries with the resume state, so a resumed run ends where the
     /// uninterrupted one does. Every setting it does not run (a selected optimizer or schedule, objective terms, a
     /// mixture, a data-parallel group, a precision other than fp32, evaluations, a budget, run control, a utility probe,
-    /// head skipping, loop forcing, an exit-entropy weight) is refused by name before anything is read. Part of the
-    /// run's resume identity.
+    /// mechanistic probes, head skipping, loop forcing, an exit-entropy weight) is refused by name before anything is
+    /// read. Part of the run's resume identity.
     pub fn pipetempo(mut self, stage_lr: crate::StageLr, clip: Option<f32>) -> Self {
         self.tempo = Some((stage_lr, clip));
         self
@@ -1154,6 +1144,15 @@ impl Pretrain {
     /// changes nothing the run trains with; its results and cost are in [`PretrainOutcome::utility`].
     pub fn utility_probe(mut self, candidates: impl Into<PathBuf>, target: impl Into<PathBuf>, every: u32, sketch_dim: usize) -> Self {
         self.utility = Some(UtilityProbeRequest { candidates: candidates.into(), target: target.into(), every, sketch_dim });
+        self
+    }
+    /// Take a mechanistic probe pass ([`crate::MechanisticProbing`]'s measurements) every `every` steps as the run
+    /// trains, the first before the first step and the last on the final weights when the cadence lands on the end:
+    /// over the first `block` positions of each text of the JSONL `texts` corpus (when given) and `induction_rows`
+    /// rows of the induction set drawn from the run's seed. The passes change nothing the run trains with; what they
+    /// measured and cost is in [`PretrainOutcome::probes`]. Off by default.
+    pub fn probes(mut self, every: u32, texts: Option<PathBuf>, induction_rows: u32) -> Self {
+        self.probes = Some(ProbeRequest { every, texts, induction_rows });
         self
     }
     /// The teacher a `distill` or `hidden_align` term reads: a checkpoint of the base's architecture (a file,
@@ -1548,6 +1547,17 @@ impl Pretrain {
             }
             None => None,
         };
+        opts.probes = match &self.probes {
+            Some(p) => {
+                if p.every == 0 || (p.texts.is_none() && p.induction_rows == 0) {
+                    return Err(Error::InvalidRequest("Pretrain: probes need every at least 1 and probe texts or induction rows".to_string()));
+                }
+                let texts = p.texts.as_deref().map(|path| read_text_corpus(path, None)).transpose()?.unwrap_or_default();
+                let set = crate::mechanistic::probe_set(&texts, &tok, separator_id, vocab, self.batch as usize, self.block as usize, p.induction_rows as usize, seed).map_err(|e| Error::InvalidRequest(format!("Pretrain: the probe set: {e}")))?;
+                Some(std::sync::Arc::new(model::probes::ProbeSchedule { every: p.every, set, opts: model::probes::ProbeOpts::default() }))
+            }
+            None => None,
+        };
         let base_digest = base_digest(open)?;
         let mut identity = serde_json::json!({
             "objective": "pretrain",
@@ -1668,6 +1678,7 @@ impl Pretrain {
             hardware,
             emulated_gemm: trained.report.emulated_gemm.clone(),
             utility: trained.report.utility.iter().map(|(step, r)| (*step, crate::utility_fit::DocumentUtilityReport::of(r.clone(), seed, self.block, self.batch))).collect(),
+            probes: trained.report.probes.clone(),
             checkpoints,
             tempo: segments,
         })

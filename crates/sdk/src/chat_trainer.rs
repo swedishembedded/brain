@@ -162,6 +162,9 @@ type UtilityFn = fn(&Path, &FitOpts, crate::utility_fit::UtilityJob) -> std::io:
 /// The per-token log-probabilities of batches of `(tokens, targets)` rows ([`crate::TextScoring`]) on the full-parameter
 /// build, one vector per batch.
 type ScoreTextsFn = fn(&Path, &FitOpts, &[(Vec<u32>, Vec<u32>)]) -> std::io::Result<Vec<Vec<f32>>>;
+/// A mechanistic probe pass ([`crate::MechanisticProbing`]) of a set on the full-parameter build, CKA against a
+/// reference sketch when one is given.
+type ProbeFn = fn(&Path, &FitOpts, &model::probes::ProbeSet, model::probes::ProbeOpts, Option<&model::probes::RepresentationSketch>) -> std::io::Result<(model::probes::ProbeReport, model::probes::RepresentationSketch)>;
 /// The top-K distributions the base with an adapter applied (its file, rank and alpha) gives a prepared dataset's
 /// train split, over a frozen base at a tier policy.
 type AdapterTeacherFn = fn(&Path, &Path, &FitOpts, usize, (&Path, u32, f32), &TierPolicy) -> std::io::Result<Vec<DistillExample>>;
@@ -267,6 +270,8 @@ pub(crate) struct ChatEntry {
     pub utility: UtilityFn,
     /// [`crate::TextScoring`]: every family with a full-parameter trainer that reads out per-token log-probabilities.
     pub score_texts: ScoreTextsFn,
+    /// [`crate::MechanisticProbing`]: every family with a full-parameter trainer whose model offers probe seams.
+    pub probe: ProbeFn,
     /// The same, with an adapter applied to the base: the teacher of a distillation from a trained policy.
     pub adapter_teacher: AdapterTeacherFn,
     /// A LoRA adapter distilled from teacher examples over a frozen base at a tier policy.
@@ -315,6 +320,7 @@ impl ChatEntry {
             teacher: teacher::<T>,
             utility: utility::<T>,
             score_texts: score_texts::<T>,
+            probe: probe::<T>,
             adapter_teacher: adapter_teacher::<T>,
             distill: distill::<T>,
             edit: edit::<T>,
@@ -465,6 +471,12 @@ fn score_texts<T: ChatTrainer>(base: &Path, opts: &FitOpts, batches: &[(Vec<u32>
     let mut fit = crate::score_fit::ScoreFit { batches, logprobs: Vec::new() };
     T::train_full(base, opts, OptimizerState::HostOffload, &mut fit)?;
     Ok(fit.logprobs)
+}
+
+fn probe<T: ChatTrainer>(base: &Path, opts: &FitOpts, set: &model::probes::ProbeSet, probe_opts: model::probes::ProbeOpts, reference: Option<&model::probes::RepresentationSketch>) -> std::io::Result<(model::probes::ProbeReport, model::probes::RepresentationSketch)> {
+    let mut fit = crate::probe_fit::ProbeFit { set, opts: probe_opts, reference, measured: None };
+    T::train_full(base, opts, OptimizerState::HostOffload, &mut fit)?;
+    fit.measured.ok_or_else(|| std::io::Error::other("the probe pass did not run"))
 }
 
 /// The teacher is the base with the adapter applied, the LoRA build over a frozen base at `tiers`; no step is taken.

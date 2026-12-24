@@ -19,7 +19,7 @@ use model::utility::UtilityOpts;
 pub use crate::utility_fit::{DocumentScore, DocumentUtilityReport, MAX_SKETCH_DIM};
 use crate::utility_fit::{pack_documents, UtilityJob};
 
-use crate::from_scratch::read_text_corpus;
+use crate::text_corpus::read_text_corpus;
 use crate::{Device, Error, Result};
 
 /// Per-document loss and gradient utility of a checkpoint. See the module doc.
