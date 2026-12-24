@@ -58,6 +58,16 @@ served API's defaults when not given) draws every request's tokens under them,
 each request from its own workload seed, and the artifact records them in the
 target's config. A target that cannot sample refuses the run.
 
+`--readers slow:<N>@<ms>,abandoned:<N>@<ms>[,output:<N>]` keeps antagonist
+streams open beside the measured requests of an `http:` target for the whole
+run, each reopened when it ends: slow readers take one body chunk per `ms`,
+abandoned ones take their first chunk, then nothing for `ms`, then hang up. The
+measured requests read as fast as the server writes, so comparing their latency
+and goodput with and without antagonists (or between two builds under the same
+ones) shows whether one client's reading speed reaches another's stream. The
+artifact records the readers in the target's config and what they did in its
+counters; a target without a stream a client reads refuses the flag.
+
 `qwen35:<gguf|hf-dir>[:kvf32|:kvbf16|:kvint8]` measures the released Qwen3.8-27B GGUF (or a HuggingFace directory such as `Qwen3.8-27B-FP8`, every tensor held as the release stores it)
 end to end through the shared scheduler. The engine is built by the same code
 `brain serve` runs, so weight tier, context, KV pool, prefix slots and

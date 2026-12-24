@@ -147,6 +147,11 @@ OPTIONS
                         unbounded (default) | depth:<N> | deadline:<ms>. Real
                         rejections are counted; SLO attainment covers admitted
                         work only.
+  --readers <spec>      keep antagonist stream readers open beside the measured requests
+                        (http: targets): slow:<N>@<ms> (one body chunk per ms),
+                        abandoned:<N>@<ms> (first chunk, then nothing for ms, then
+                        hang up), output:<N> (tokens each asks for, default 2048);
+                        e.g. slow:1@200,abandoned:1@10000. Recorded in the artifact.
   --smoke               shrink everything to seconds, for CI
   --seed <S>            workload seed (default: drawn at random and printed to stderr;
                         the artifact records it, and `perf gate` refuses a candidate
@@ -416,6 +421,7 @@ fn run(args: &[String]) {
     let mut max_batch: Option<u32> = None;
     // The request sampling fields; any one of them makes the run sampled, the rest keep their API defaults.
     let mut sampling: Option<perf::target::Sampling> = None;
+    let mut readers: Option<perf::readers::Readers> = None;
     let sample_flag = |args: &[String], i: &mut usize, flag: &str| -> f32 {
         let raw = val(args, i, flag);
         raw.parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0).unwrap_or_else(|| {
@@ -472,6 +478,13 @@ fn run(args: &[String]) {
             "--out" => out = Some(val(args, &mut i, "--out")),
             "--policy" => policy = val(args, &mut i, "--policy"),
             "--admission" => opt.admission = Some(val(args, &mut i, "--admission")),
+            "--readers" => {
+                let spec = val(args, &mut i, "--readers");
+                readers = Some(perf::readers::Readers::parse(&spec).unwrap_or_else(|e| {
+                    eprintln!("perf run: {e}");
+                    std::process::exit(2);
+                }));
+            }
             "--soak-seconds" => opt.soak_seconds = val(args, &mut i, "--soak-seconds").parse().unwrap_or(opt.soak_seconds),
             "--device-rate" => opt.device_rate = val(args, &mut i, "--device-rate").parse().ok(),
             "--smoke" => opt = opt.smoke(),
@@ -553,6 +566,12 @@ fn run(args: &[String]) {
     if let Some(sampling) = sampling {
         if !target.set_sampling(sampling) {
             eprintln!("perf run: --target {target_spec} cannot draw its tokens under {sampling:?}; drop the sampling flags to measure greedy decoding");
+            std::process::exit(2);
+        }
+    }
+    if let Some(readers) = &readers {
+        if !target.set_readers(readers) {
+            eprintln!("perf run: --target {target_spec} has no stream a client reads; --readers needs an http: target");
             std::process::exit(2);
         }
     }

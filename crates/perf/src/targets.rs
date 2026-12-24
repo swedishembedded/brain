@@ -1171,6 +1171,8 @@ pub struct HttpTarget {
     rx: std::sync::mpsc::Receiver<Emission>,
     inflight: std::collections::HashSet<ReqId>,
     next: ReqId,
+    /// The antagonist stream readers kept open beside the measured requests ([`PerfTarget::set_readers`]).
+    antagonists: Option<crate::readers::Antagonists>,
 }
 
 impl HttpTarget {
@@ -1184,7 +1186,7 @@ impl HttpTarget {
             .build()
             .expect("perf: build the HttpTarget background tokio runtime");
         let (tx, rx) = std::sync::mpsc::channel();
-        HttpTarget { rt, router, model: model.to_string(), key: key.to_string(), info, tx, rx, inflight: Default::default(), next: 1 }
+        HttpTarget { rt, router, model: model.to_string(), key: key.to_string(), info, tx, rx, inflight: Default::default(), next: 1, antagonists: None }
     }
 
     /// A deterministic synthetic system-prompt filler of approximately
@@ -1199,27 +1201,9 @@ impl HttpTarget {
         synthetic_prompt(n_tokens.max(1), shared, prefix_seed, seed, 4096).iter().map(|t| format!("tok{t}")).collect::<Vec<_>>().join(" ")
     }
 
-    /// The streaming chat-completion request for one [`PerfRequest`], byte-for-byte
-    /// reproducible from its seed. `temperature: 0` is greedy, which is what
-    /// makes [`HttpTarget::fidelity`]'s comparison meaningful at all.
+    /// [`streaming_chat_request`] for this target's model and key.
     fn chat_request(&self, req: &PerfRequest) -> axum::http::Request<axum::body::Body> {
-        let body = serde_json::json!({
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": HttpTarget::synth_system_prompt(req.input_artifacts, req.shared_prefix, req.prefix_seed, req.seed)},
-                {"role": "user", "content": "Continue the sequence."},
-            ],
-            "max_tokens": req.output_artifacts,
-            "temperature": 0,
-            "stream": true,
-        });
-        axum::http::Request::builder()
-            .method("POST")
-            .uri("/v1/chat/completions")
-            .header("content-type", "application/json")
-            .header("authorization", format!("Bearer {}", self.key))
-            .body(axum::body::Body::from(serde_json::to_vec(&body).expect("perf: serialize chat body")))
-            .expect("perf: build chat request")
+        streaming_chat_request(&self.model, &self.key, req)
     }
 
     /// Run the correctness probe's requests through the router and capture the
@@ -1299,6 +1283,23 @@ impl PerfTarget for HttpTarget {
         !self.inflight.is_empty()
     }
 
+    /// Antagonists ask the same route the measured requests do, with a short prompt and `readers.output` tokens,
+    /// each from its own seed.
+    fn set_readers(&mut self, readers: &crate::readers::Readers) -> bool {
+        let (model, key, output) = (self.model.clone(), self.key.clone(), readers.output);
+        let request = Arc::new(move |n: u64| {
+            let req = PerfRequest { input_artifacts: 64, output_artifacts: output, class: 0, seed: n, shared_prefix: 0, prefix_seed: 0 };
+            streaming_chat_request(&model, &key, &req)
+        });
+        self.antagonists = Some(crate::readers::start(&self.rt, self.router.clone(), readers, request));
+        self.info = self.info.clone().with("readers", readers.to_json());
+        true
+    }
+
+    fn counters(&self) -> Vec<(String, serde_json::Value)> {
+        self.antagonists.as_ref().map(|a| a.tally.counters()).unwrap_or_default()
+    }
+
     /// Sequential vs concurrent through the REAL served path - the same
     /// two-path idea [`PagedLlmTarget`] and [`ExecutorTarget`] use, applied to
     /// the layer they both skip by construction.
@@ -1313,6 +1314,8 @@ impl PerfTarget for HttpTarget {
     /// Determinism is measured rather than assumed; see [`two_path_verdict`].
     fn fidelity(&mut self) -> Option<crate::fidelity::Fidelity> {
         const REFERENCE: &str = "sequential-greedy-same-endpoint";
+        // The measurement is over: the antagonists stop so the probe compares the endpoint's own two paths.
+        self.antagonists = None;
         let reqs = fidelity_requests();
         let failed = |e: String| {
             Some(crate::fidelity::Fidelity::probe_failed(crate::fidelity::BYTE_GATE, REFERENCE, e))
@@ -1327,6 +1330,29 @@ impl PerfTarget for HttpTarget {
         };
         two_path_verdict(REFERENCE, sequential, concurrent, || self.probe(&reqs, false))
     }
+}
+
+/// The streaming chat-completion request for one [`PerfRequest`] to `model` under API key `key`, byte-for-byte
+/// reproducible from its seed. `temperature: 0` is greedy, which is what makes [`HttpTarget::fidelity`]'s comparison
+/// meaningful at all.
+fn streaming_chat_request(model: &str, key: &str, req: &PerfRequest) -> axum::http::Request<axum::body::Body> {
+    let body = serde_json::json!({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": HttpTarget::synth_system_prompt(req.input_artifacts, req.shared_prefix, req.prefix_seed, req.seed)},
+            {"role": "user", "content": "Continue the sequence."},
+        ],
+        "max_tokens": req.output_artifacts,
+        "temperature": 0,
+        "stream": true,
+    });
+    axum::http::Request::builder()
+        .method("POST")
+        .uri("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {key}"))
+        .body(axum::body::Body::from(serde_json::to_vec(&body).expect("perf: serialize chat body")))
+        .expect("perf: build chat request")
 }
 
 /// The generated-text fragments carried by one COMPLETE SSE frame, plus
@@ -1561,6 +1587,25 @@ mod http_tests {
         let art = crate::scenarios::run("serve", &mut t, "interactive", 2, &opt()).expect("run");
         assert!(art.valid);
         assert!(art.to_json()["correctness"]["passed"].is_null());
+    }
+
+    /// SPEC: a run with antagonist readers keeps them open beside the measured requests, says so in the target's
+    /// config, counts what they did, and stops them before the correctness probe; an engine target refuses them.
+    #[test]
+    fn http_target_keeps_antagonist_readers_open_and_reports_them() {
+        let mut t = target(Answer::Request);
+        let readers = crate::readers::Readers::parse("slow:1@20,abandoned:1@50,output:8").unwrap();
+        assert!(t.set_readers(&readers));
+        let art = crate::scenarios::run("serve", &mut t, "interactive", 2, &opt()).expect("run");
+        assert!(art.valid, "{:?}", art.invalid_reason);
+        let json = art.to_json();
+        assert_eq!(json["target"]["config"]["readers"], readers.to_json());
+        assert!(json["memory"]["antagonist_streams_opened"].as_u64().unwrap() >= 2, "{}", json["memory"]);
+        assert!(json["memory"]["antagonist_slow_chunks"].as_u64().unwrap() >= 1, "{}", json["memory"]);
+        assert!(t.antagonists.is_none(), "the probe ran without them");
+
+        let mut engine = crate::target::testing::FakeTarget::new(2, 1);
+        assert!(!engine.set_readers(&readers), "a target without a stream cannot honour readers");
     }
 
     /// A probe whose requests the server refuses has verified NOTHING, and

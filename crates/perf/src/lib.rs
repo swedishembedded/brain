@@ -58,6 +58,7 @@ pub mod env;
 pub mod fidelity;
 pub mod gate;
 pub mod metrics;
+pub mod readers;
 pub mod report;
 pub mod scenarios;
 pub mod schema;

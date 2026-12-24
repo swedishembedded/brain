@@ -195,6 +195,14 @@ pub trait PerfTarget {
         false
     }
 
+    /// Keep the antagonist stream readers of `readers` open beside the measured requests for the rest of the run, and
+    /// record them in [`Self::describe`]'s config and [`Self::counters`]. Returns `false` when this target has no
+    /// stream a client reads (it drives an engine in process): the run then refuses rather than measuring without
+    /// the antagonists it reports.
+    fn set_readers(&mut self, _readers: &crate::readers::Readers) -> bool {
+        false
+    }
+
     /// Self-verify: produce a correctness verdict for THIS configuration, or
     /// `None` when the target has no way to check itself. For a decoder the
     /// meaningful check is batched-vs-sequential greedy equality through the

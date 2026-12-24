@@ -35,6 +35,36 @@ Every host greedy pick above `data` is `model::hostmath::argmax_row` (first
 maximum, NaN least likely); `data::sample` keeps the same rule below `model`,
 and the samples (SDK facade only) keep their own.
 
+## Many concurrent clients on one P40 (Qwen3-1.7B, 2026-12-23)
+
+Measured with `brain perf run` on gpu0 of the two-P40 host (CUDA backend, release
+build, Qwen3-1.7B as stored: bf16 weights, int8 KV); gpu0 had 310 MiB of foreign
+memory, gpu1 21.5 GB (another session's server), the host was shared with other
+sessions' builds and browser runs. Formal comparisons go through the root
+`svenloop-tools perf compare` (interleaved A B A B, 3 repeats a side, its own
+host and gpu0 leases); a comparison it marks invalid for host load says so here.
+
+- Engine-direct sweep (`--target qwen:<dir> --workload interactive --output 128
+  --max-batch 64 --ladder 1,4,16,32,64`, 64 requests a level, exploratory, one
+  run): 17.4 / 54.0 / 77.2 / 81.4 / 127.9 output tok/s; TTFT p99 0.52 / 0.61 /
+  3.4 / 8.0 / 20.0 s; inter-token p99 222 / 281 / 695 / 1253 / 630 ms. No level
+  meets the `interactive` SLO, the host thread is mostly idle (1 m 48 s user CPU
+  in a 15 m 42 s run) and the card is busy: the engine is GPU-bound.
+- Where the card's time goes (nsys 2024.6 `--trace=cuda --cuda-graph-trace=node`,
+  `serve` at concurrency 16, 64 output tokens): of 38.8 s of kernel time,
+  `brain_matmul_gemv_w_bf16` (decode linears) is 71 % and
+  `brain_matmul_reg3_w_bf16` (prefill linears) 26 %; attention, norms and the
+  rest are under 3 % together. Per launch the GEMV moves its weights at 28-32
+  GB/s (q/k/v: 16.8 MB in 0.60 ms; gate/up: 50 MB in 1.76 ms; head: 622 MB in
+  19.6 ms), against the card's measured 226 GB/s, with about 10 rows a step:
+  even counted with a re-read per 4-row block it is under half the roof. This
+  is the largest lever on goodput for a bf16 checkpoint on Pascal (open,
+  `kernel-performance.md`'s gap list owns the candidate).
+- The served path (`--target http:qwen:<dir>:<tokenizer>`) measures what an
+  in-process engine target cannot: chat-template rendering, the stream scanner,
+  the bridge and the SSE stream. `--readers` keeps slow or abandoned readers
+  beside the measured requests.
+
 ## Needs a GPU run or hardware
 
 - Qwen3.8-27B-FP8: `--exact-decode` makes a repeated single request
