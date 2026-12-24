@@ -166,9 +166,29 @@ the queue; `a_quiet_caller_starts_ahead_of_a_loud_callers_queue` is red under ar
   flight when the worker was killed with SIGKILL each ended with an explicit error event 0.4 s later naming the lost
   worker, the card was quarantined until its probe passed, and the first fresh request was answered 7.4 s after the
   kill (a cold rebuild of the model in a new worker, 6 s of it); the next 4 requests ran as before.
-- Open (security): the prefix cache is keyed by adapter namespace and tokens, so callers of one server share cache hits;
-  a caller can learn by timing whether another sent a prompt. `--caller` isolates jobs and budgets, not the cache. A
-  per-caller KV namespace needs the namespace to stop doubling as the adapter's identity in the bank.
+- Closed (security, 2026-12-24): the prefix cache was keyed by adapter namespace and tokens, so a caller could learn by its
+  time to first token, its reply's `cached_tokens` or the wait of a request held for an in-flight prefill whether another
+  caller sent a prompt. KV reuse is now confined to a security domain (finding 660): `model::paged::KvScope` is a
+  `KvDomain` plus the adapter namespace, which stays the adapter's identity in the bank. The domain is the caller scope
+  the surface stamps (`Invocation::scope`, what fair-share tells callers apart by), interned per scheduler
+  (`Scheduler::domain_of`) and carried on the request (`Submission::domain`) and on the sequence's block table; an empty
+  scope, so a one-key server, the command line and D-Bus, is the one shared domain. Every cache keys by it: the block-chain
+  and snapshot caches, the ring, GGUF, looped and qwen4exp entry lists, the in-flight sharing hold, the swapped-out table
+  and the router's affinity chain. Pinned by `serve_prefix_domains.rs` (no adopted block was filled by another domain,
+  the same domain still hits, the default domain unchanged), `serve_inflight_prefix.rs` (no wait for another domain's
+  prefill), the conformance property `security_domains_never_share_kv` that every engine runs, and
+  `named_callers_never_share_cached_prompts_through_the_real_http_router`; each is red with every scope mapped to the
+  shared domain. Cost on one tenant, `throughput` with the `shared_prefix` workload on `qwen-synth:2x128x4x512` (CPU,
+  1024-token prompts, 8 new tokens, 32 requests, seed 7, host load average 3 to 4.5 on 48 cores, run under the host
+  lock), baseline `552fd60e15` against this change interleaved A B A B, 6 repeats a side: prefix hits 33264 of 34816
+  looked-up tokens and 64 cached blocks in every run of both builds, so the reuse benefit is identical; wall time median
+  4.92 s against 5.10 s (spread 4 %, ranges overlap, 4 of 6 pairs slower), output tokens a second median 52.0 against
+  50.2, time to first token p50 2.79 s against 2.85 s: indistinguishable at this repeat count. Open: under pool pressure
+  the caches still evict least recently used first whoever filled the block, so one domain's flood of long prompts pushes
+  another's cached prompts out (a slower recompute for the victim, nothing visible to the flooder); a per-domain bound
+  needs the eviction order of each cache kind (blocks, snapshots, engine lists) to share one accounting. The
+  server-wide `/metrics` and `/health` counters add up every caller and are unchanged. The router's own affinity
+  record (`apiserve::route`) is not scoped by caller: it only picks an upstream, whose cache is isolated.
 - Where the remaining wait is: with 64 slots all held by decoding aggressor requests, the engine's prefill is serial at
   about 500 prompt tokens a second (a cold 1226-token prompt: 2.4 s alone, 4900 tokens: 11.5 s), 15 % of the fp32 peak.
 
