@@ -161,7 +161,12 @@ Built (WP-05, `pt/optim`):
 - PT-B09/PT-B10 the matrix update interface `model::matopt::MatrixRule::update` (whole `[rows, cols]` weight,
   gradient, per-tensor `MatrixState`, `optim::rule::StepScalars`), beside the element-wise `Rule::update`, with
   versioned CPU references: `muon/1`, `hyperball/1` (MuonH, arXiv:2606.16899), `muon_gs/1` (arXiv:2610.37647),
-  `samuon/1` and `samuon_lite/1` (arXiv:2608.25990), `muon_nsr/1` and `muon_vs/1` (arXiv:2601.14603),
+  `samuon/1` and `samuon_lite/1` (arXiv:2608.25990), `muon_nsr/1` and `muon_vs/1` (arXiv:2601.14603: B-008's
+  Variance-Adaptive Muon, confirmed 2026-12-23 against the paper, "Variance-Adaptive Muon: Pre-Orthogonalization
+  Variance Modulation for Efficient Language Model Pretraining", Li, Fan and Li, v2 2026-09-01: its Algorithm 1 is
+  `matopt::muon::VarianceAdaptiveMuon` line for line, the centred variance EMA with the previous mean, both bias
+  corrections, `M~ = G + beta/(1 - beta) M^`, the NSR and VS gates before Newton-Schulz, `s_scale` after it, decoupled
+  weight decay; `eps` is a symbol in the algorithm, so it stays a required field; no second implementation written),
   `monarch_muon/1` (arXiv:2610.17429, the optimizer over one block-diagonal factor), `shampoo/1`, `soap/1`.
   `crates/model/tests/it/matopt.rs` holds the first, second and tenth update, a binding clip and a bit-exact
   save/resume of each against an independent f64 implementation in the test (own Newton-Schulz, Jacobi
