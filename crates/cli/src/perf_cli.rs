@@ -477,6 +477,7 @@ fn run(args: &[String]) {
             "--best-of" => opt.best_of = val(args, &mut i, "--best-of").parse().unwrap_or(opt.best_of),
             "--out" => out = Some(val(args, &mut i, "--out")),
             "--policy" => policy = val(args, &mut i, "--policy"),
+            "--aggressor" => opt.aggressor_concurrency = parse_flag(args, &mut i, "--aggressor"),
             "--admission" => opt.admission = Some(val(args, &mut i, "--admission")),
             "--readers" => {
                 let spec = val(args, &mut i, "--readers");
@@ -983,10 +984,19 @@ fn build_http_target(weights: &str, tokenizer: &str, model_id: &str, info: Targe
     }
     let exec = residency::Executor::start(vec![std::sync::Arc::new(resident)], budgets, residency::Policy::default());
 
-    const KEY: &str = "perf-http-target-key";
-    let state = apiserve::AppState::new(exec, KEY, apiserve::Provider::OpenAI);
+    // Each traffic class is a caller of its own, so a scenario that runs several tenants measures how the server
+    // treats callers, not one anonymous stream. No caller is capped below the edge's own ceiling.
+    const TENANTS: usize = 8;
+    let keys: Vec<String> = (0..TENANTS).map(|i| format!("perf-http-tenant-{i}-key")).collect();
+    let specs = keys
+        .iter()
+        .enumerate()
+        .map(|(i, key)| apiserve::CallerSpec { name: format!("tenant-{i}"), role: apiserve::Role::Inference, key: key.clone(), max_in_flight: usize::MAX })
+        .collect();
+    let callers = apiserve::Callers::new(specs)?;
+    let state = apiserve::AppState::new(exec, keys[0].clone(), apiserve::Provider::OpenAI).with_authenticator(std::sync::Arc::new(callers));
     let router = apiserve::router(state);
-    Ok(Box::new(perf::targets::HttpTarget::new(router, model_id, KEY, info)))
+    Ok(Box::new(perf::targets::HttpTarget::new(router, model_id, &keys[0], info).with_tenant_keys(keys)))
 }
 
 

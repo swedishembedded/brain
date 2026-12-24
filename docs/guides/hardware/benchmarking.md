@@ -68,6 +68,13 @@ ones) shows whether one client's reading speed reaches another's stream. The
 artifact records the readers in the target's config and what they did in its
 counters; a target without a stream a client reads refuses the flag.
 
+`tenants` (`--aggressor <N>`, with an `http:` target) runs two ordinary callers, a short-prompt one and a long-prompt
+one with two streams each, first alone and then beside one aggressive caller that keeps `N` streams open (default 96),
+every traffic class presenting its own caller's key. Each phase draws its own prompts, so none is answered from the
+prefix cache. The artifact reports each caller's first-token, inter-token and end-to-end latency in both phases and
+the ratio between them, how many of the aggressor's requests the server refused, and Jain fairness over the ordinary
+callers' request rates.
+
 `qwen35:<gguf|hf-dir>[:kvf32|:kvbf16|:kvint8]` measures the released Qwen3.8-27B GGUF (or a HuggingFace directory such as `Qwen3.8-27B-FP8`, every tensor held as the release stores it)
 end to end through the shared scheduler. The engine is built by the same code
 `brain serve` runs, so weight tier, context, KV pool, prefix slots and

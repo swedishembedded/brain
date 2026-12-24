@@ -1166,6 +1166,9 @@ pub struct HttpTarget {
     router: axum::Router,
     model: String,
     key: String,
+    /// One key per tenant: a request of class `c` is sent as caller `c % tenant_keys.len()`. Empty means every request
+    /// uses [`Self::key`].
+    tenant_keys: Vec<String>,
     info: TargetInfo,
     tx: std::sync::mpsc::Sender<Emission>,
     rx: std::sync::mpsc::Receiver<Emission>,
@@ -1186,7 +1189,19 @@ impl HttpTarget {
             .build()
             .expect("perf: build the HttpTarget background tokio runtime");
         let (tx, rx) = std::sync::mpsc::channel();
-        HttpTarget { rt, router, model: model.to_string(), key: key.to_string(), info, tx, rx, inflight: Default::default(), next: 1, antagonists: None }
+        HttpTarget { rt, router, model: model.to_string(), key: key.to_string(), tenant_keys: Vec::new(), info, tx, rx, inflight: Default::default(), next: 1, antagonists: None }
+    }
+
+    /// Send each traffic class as a caller of its own, with these keys (builder-style): the server tells the tenants of
+    /// a [`PerfRequest::class`] apart exactly as it tells its operator's declared callers apart.
+    pub fn with_tenant_keys(mut self, keys: Vec<String>) -> HttpTarget {
+        self.tenant_keys = keys;
+        self
+    }
+
+    /// The key a request of `class` presents.
+    fn key_for(&self, class: usize) -> &str {
+        self.tenant_keys.get(class % self.tenant_keys.len().max(1)).unwrap_or(&self.key)
     }
 
     /// A deterministic synthetic system-prompt filler of approximately
@@ -1203,7 +1218,7 @@ impl HttpTarget {
 
     /// [`streaming_chat_request`] for this target's model and key.
     fn chat_request(&self, req: &PerfRequest) -> axum::http::Request<axum::body::Body> {
-        streaming_chat_request(&self.model, &self.key, req)
+        streaming_chat_request(&self.model, self.key_for(req.class), req)
     }
 
     /// Run the correctness probe's requests through the router and capture the

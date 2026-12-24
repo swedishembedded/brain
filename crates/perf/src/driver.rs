@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use crate::metrics::ReqRecord;
 use crate::target::{Emission, EmissionKind, PerfTarget};
-use crate::workload::{Arrival, Workload};
+use crate::workload::{Arrival, Class, Workload};
 
 /// Result of one driver run: every request's timeline plus the measured wall
 /// clock. Wall time is taken from the **first measured submit** to the last
@@ -91,39 +91,10 @@ pub fn drive(target: &mut dyn PerfTarget, workload: &Workload) -> Run {
         for e in &emissions {
             let Some(&idx) = by_id.get(&e.id) else { continue };
             let rec = &mut records[idx];
-            match e.kind {
-                EmissionKind::Admitted => rec.admit = Some(e.at),
-                EmissionKind::Artifact => {
-                    if rec.first.is_none() {
-                        rec.first = Some(e.at);
-                    }
-                    rec.artifacts.push(e.at);
-                }
-                EmissionKind::Done => {
-                    rec.done = Some(e.at);
-                    in_flight = in_flight.saturating_sub(1);
-                    if !rec.warmup {
-                        measured_end = Some(e.at);
-                    }
-                }
-                EmissionKind::Failed => {
-                    rec.failed = true;
-                    rec.error = e.error.clone();
-                    rec.done = Some(e.at);
-                    in_flight = in_flight.saturating_sub(1);
-                    if !rec.warmup {
-                        measured_end = Some(e.at);
-                    }
-                }
-                EmissionKind::Rejected => {
-                    // Terminal, but neither completed nor failed: the request
-                    // never entered service. `done` stays None.
-                    rec.rejected = true;
-                    rec.error = e.error.clone();
-                    in_flight = in_flight.saturating_sub(1);
-                    if !rec.warmup {
-                        measured_end = Some(e.at);
-                    }
+            if apply_emission(rec, e) {
+                in_flight = in_flight.saturating_sub(1);
+                if !rec.warmup {
+                    measured_end = Some(e.at);
                 }
             }
         }
@@ -145,6 +116,105 @@ pub fn drive(target: &mut dyn PerfTarget, workload: &Workload) -> Run {
         (Some(a), Some(b)) => b.saturating_duration_since(a).as_secs_f64(),
         _ => run_start.elapsed().as_secs_f64(),
     };
+    Run { records, wall_s }
+}
+
+/// Fold one emission into its request's record. Returns whether it ended the request (done, failed or refused).
+fn apply_emission(rec: &mut ReqRecord, e: &Emission) -> bool {
+    match e.kind {
+        EmissionKind::Admitted => rec.admit = Some(e.at),
+        EmissionKind::Artifact => {
+            if rec.first.is_none() {
+                rec.first = Some(e.at);
+            }
+            rec.artifacts.push(e.at);
+        }
+        EmissionKind::Done => rec.done = Some(e.at),
+        EmissionKind::Failed => {
+            rec.failed = true;
+            rec.error = e.error.clone();
+            rec.done = Some(e.at);
+        }
+        // Terminal, but neither completed nor failed: the request never entered service. `done` stays None.
+        EmissionKind::Rejected => {
+            rec.rejected = true;
+            rec.error = e.error.clone();
+        }
+    }
+    matches!(e.kind, EmissionKind::Done | EmissionKind::Failed | EmissionKind::Rejected)
+}
+
+/// One tenant of a [`drive_tenants`] run: a caller with its own traffic shape that keeps `concurrency` requests in
+/// flight (a closed loop of its own).
+#[derive(Clone, Debug)]
+pub struct TenantLoad {
+    pub class: Class,
+    pub concurrency: usize,
+    /// How many requests the tenant sends. A `background` tenant sends at most this many, stopping earlier when every
+    /// other tenant has finished.
+    pub requests: usize,
+    /// A tenant that only supplies pressure: the run ends when every other tenant has finished its requests, and its
+    /// own unfinished requests are then waited for but not replaced.
+    pub background: bool,
+}
+
+/// Drive several tenants at once through one target, each in a closed loop of its own. A request's
+/// [`crate::target::PerfRequest::class`] is its tenant's index, so a target that tells callers apart serves each
+/// tenant as its own caller. Deterministic in `seed`.
+pub fn drive_tenants(target: &mut dyn PerfTarget, tenants: &[TenantLoad], seed: u64) -> Run {
+    let mut pending: Vec<std::collections::VecDeque<crate::target::PerfRequest>> = tenants
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let w = Workload {
+                name: t.class.name.clone(),
+                classes: vec![t.class.clone()],
+                arrival: Arrival::Saturated,
+                num_requests: t.requests,
+                warmup_requests: 0,
+                ignore_stop: true,
+                seed: seed.wrapping_add((i as u64) << 32),
+            };
+            w.requests().into_iter().map(|r| crate::target::PerfRequest { class: i, ..r }).collect()
+        })
+        .collect();
+    let mut in_flight = vec![0usize; tenants.len()];
+    let mut unfinished: Vec<usize> = tenants.iter().map(|t| t.requests).collect();
+    let mut records: Vec<ReqRecord> = Vec::new();
+    let mut by_id: HashMap<u64, usize> = HashMap::new();
+    let mut emissions: Vec<Emission> = Vec::new();
+    let started = Instant::now();
+    let mut measured_end: Option<Instant> = None;
+
+    loop {
+        let foreground_done = tenants.iter().zip(&unfinished).all(|(t, left)| t.background || *left == 0);
+        for (i, t) in tenants.iter().enumerate() {
+            while in_flight[i] < t.concurrency.max(1) && !(foreground_done && t.background) {
+                let Some(req) = pending[i].pop_front() else { break };
+                let now = Instant::now();
+                let id = target.submit(req.clone());
+                by_id.insert(id, records.len());
+                records.push(ReqRecord::new(id, i, req.input_artifacts, false, now));
+                in_flight[i] += 1;
+            }
+        }
+        emissions.clear();
+        let busy = target.step(&mut emissions);
+        for e in &emissions {
+            let Some(&idx) = by_id.get(&e.id) else { continue };
+            if apply_emission(&mut records[idx], e) {
+                let tenant = records[idx].class;
+                in_flight[tenant] = in_flight[tenant].saturating_sub(1);
+                unfinished[tenant] = unfinished[tenant].saturating_sub(1);
+                measured_end = Some(e.at);
+            }
+        }
+        let nothing_left = tenants.iter().enumerate().all(|(i, t)| in_flight[i] == 0 && (pending[i].is_empty() || (foreground_done && t.background)));
+        if nothing_left && !busy && !target.busy() {
+            break;
+        }
+    }
+    let wall_s = measured_end.map_or_else(|| started.elapsed().as_secs_f64(), |end| end.saturating_duration_since(started).as_secs_f64());
     Run { records, wall_s }
 }
 

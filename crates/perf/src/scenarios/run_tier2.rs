@@ -19,7 +19,7 @@ use crate::stats::r3;
 use crate::target::PerfTarget;
 use crate::workload::{Arrival, Class, Lengths, Slo, Workload};
 
-use super::{mixed, overload, soak, Options};
+use super::{mixed, overload, soak, tenants, Options};
 
 /// `mixed` — every traffic class through one engine at once, plus an isolated
 /// baseline per class so `normalised_slowdown` is real rather than asserted.
@@ -51,6 +51,52 @@ pub fn run_mixed(target: &mut dyn PerfTarget, concurrency: usize, opt: &Options)
     art.scheduling = fairness;
     art.per_class = Some(per_class);
     art.memory = memory_with(&target.counters());
+    Ok(art)
+}
+
+/// `tenants` — ordinary tenants alone, then beside one aggressive tenant.
+pub fn run_tenants(target: &mut dyn PerfTarget, opt: &Options) -> Result<Artifact, String> {
+    let mut art = Artifact::new("tenants", Env::capture(&opt.device), target.describe());
+    art.smoke = opt.smoke;
+    let shape = tenants::Shape { requests: opt.num_requests, aggressor_concurrency: opt.aggressor_concurrency, output: opt.output_override.unwrap_or(32) };
+
+    // Each phase draws its own prompts: a prompt an earlier phase sent would be answered from the prefix cache and
+    // make the later phase look faster than a caller's first request is.
+    let (warm_seed, alone_seed, loaded_seed) = (opt.seed ^ 0x57A2, opt.seed, opt.seed ^ 0x10AD);
+
+    // Warm the engine's graphs and pools so neither phase pays for them.
+    target.reset(true);
+    let mut ordinary = tenants::ordinary(&shape);
+    driver::drive_tenants(target, &tenants::loads(&ordinary), warm_seed);
+
+    target.reset(true);
+    let alone_run = driver::drive_tenants(target, &tenants::loads(&ordinary), alone_seed);
+    let mut alone = tenants::split(&alone_run.records, alone_run.wall_s, &ordinary);
+
+    ordinary.push(tenants::aggressor(&shape));
+    target.reset(true);
+    let run = driver::drive_tenants(target, &tenants::loads(&ordinary), loaded_seed);
+    let mut loaded = tenants::split(&run.records, run.wall_s, &ordinary);
+
+    let (blocks, scheduling) = tenants::to_json(&mut loaded, &mut alone);
+    let mut all = Summary::build(&run.records, run.wall_s, Slo::NONE);
+    art.workload = json!({
+        "name": "tenants",
+        "arrival": "closed_loop_per_tenant",
+        "ordinary_requests_per_tenant": shape.requests,
+        "aggressor_concurrency": shape.aggressor_concurrency,
+        "output_artifacts": shape.output,
+        "seed": opt.seed,
+    });
+    art.performance = all.to_json();
+    art.scheduling = scheduling;
+    art.per_class = Some(blocks);
+    art.memory = memory_with(&target.counters());
+    for f in loaded.iter().chain(alone.iter()).filter(|f| !f.aggressive) {
+        if let Some(why) = f.summary.nothing_completed() {
+            art.invalidate(&format!("tenant {}: {why}", f.name));
+        }
+    }
     Ok(art)
 }
 

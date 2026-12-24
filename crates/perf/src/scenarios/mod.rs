@@ -28,6 +28,7 @@ pub mod placement;
 pub mod residency;
 pub mod soak;
 pub mod startup;
+pub mod tenants;
 pub mod weights;
 
 use crate::driver;
@@ -79,6 +80,8 @@ pub struct Options {
     /// than unbounded was requested — a run that silently measured a different
     /// policy than it reports is the worst outcome.
     pub admission: Option<String>,
+    /// Streams the aggressive tenant of `tenants` keeps open.
+    pub aggressor_concurrency: usize,
 }
 
 impl Default for Options {
@@ -98,6 +101,7 @@ impl Default for Options {
             input_mix: Vec::new(),
             output_override: None,
             admission: None,
+            aggressor_concurrency: 96,
         }
     }
 }
@@ -143,6 +147,7 @@ pub const SCENARIOS: &[(&str, &str)] = &[
     ("startup", "cold and warm time-to-first-artifact — deployment and autoscaling cost"),
     // Tier 2 — what a single-model, single-GPU harness structurally cannot ask.
     ("mixed", "traffic classes together — per-class SLO goodput, slowdown, fairness"),
+    ("tenants", "one aggressive caller beside ordinary ones — per-tenant latency alone and under load, refusals"),
     ("overload", "offered load past capacity — admission, collapse, recovery"),
     ("cancel", "cancellation waste, block reclaim, and neighbour interference"),
     ("kvcache", "session lifecycle under KV pressure — hit rate, eviction regret"),
@@ -232,6 +237,7 @@ pub fn run(
     // fixed-workload path below.
     match scenario {
         "mixed" => return run_tier2::run_mixed(target, concurrency, opt),
+        "tenants" => return run_tier2::run_tenants(target, opt),
         "overload" => return run_tier2::run_overload(target, workload_name, opt),
         "soak" => return run_tier2::run_soak(target, workload_name, opt.soak_seconds, opt),
         "frontend" => return run_tier2::run_frontend(opt.device_rate, opt.num_requests * 8, opt),
@@ -395,7 +401,7 @@ pub fn render(art: &Artifact) -> String {
         "startup" => render_block(art, &["cold", "warm"]),
         "mixed" => render_mixed(art),
         "longctx" => longctx::render(art),
-        "overload" | "cancel" | "kvcache" | "residency" | "placement" | "faults" | "frontend"
+        "overload" | "tenants" | "cancel" | "kvcache" | "residency" | "placement" | "faults" | "frontend"
         | "soak" | "weights" | "weights-qwen35" => render_json_summary(art),
         _ => report::render(art),
     }
