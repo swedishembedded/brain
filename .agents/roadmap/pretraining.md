@@ -373,6 +373,23 @@ one cache buffer per attention, do not express; left refused by name, decided 20
 materialized attention (`S^2 t^2` scores), not the flash kernels. A from-scratch
 configuration option of a standard run since 2026-12-23 (below).
 
+PT-B19 HelixLoop loop transition blocks, B-017 (done 2026-12-23, component): `model::helix` (Xiao and Li,
+arXiv:2612.24497, read 2026-12-23), generic over `Fp`: per token, from the pass increment `D = h_r - h_{r-1}` and the
+summary `s` entering the pass, gainless RMS norms `s^`, `D^`, `x^ = rms(s + D)`, `e = SiLU(W_s s^ + W_d D^)`,
+`q = W_q x^`, `k, v = W_k e, W_v e`, `beta = sigmoid(W_b e)`, `o = beta SiLU(q) v + (1 - beta) k`, then
+`s_r = s + (1 + tanh(R_g o)) D + R_u o` (Eq. 2-3, Algorithm 1). The definition used where the paper leaves it open
+(also in the module docs): one block per pass (`m = 1`: a decoder without an Attention-Residual pool has one block per
+pass, so the revised stream and the summary coincide), `q` reads `x^` and `k, v, beta` read `e`, the low-rank skip
+`c_t` omitted and the readout reading `o` alone, readouts zero-initialized (the block starts as the identity, exactly),
+parameters per pass, no dynamic termination in the block (Ouro's exit gates decide). `VisitPlan::with_transitions`
+places a block at every core pass's exit (`VisitPlan::transitions`: pass, entry boundary, exit boundary; a forced plan
+keeps the blocks of the passes it runs; off by default, when the plan has none). Tests: `model` `helix::tests` (one
+channel worked in closed form for the forward and the update readout's gradient; zero readouts are the identity bit
+for bit; every gradient entry of the summary, the increment and all eight weights against f64 central differences;
+refusals), `looped::tests::transition_blocks_sit_at_every_pass_exit`. Open: Ouro's device graph running the blocks (its
+training forward and backward, a WGSL form of the block, its parameters in the checkpoint and the configuration), the
+serving engines; nothing trains them yet.
+
 PT-B19 qwen3 opts into HiRes (done 2026-12-23): `QwenConfig::hires` (outer width; inner = `d_model`; brain header
 `hires_outer_width`, written only when set; a `config.json` naming it is refused) widens the residual stream, the
 embedding, the final norm and the head (`residual_width`); every layer adds `blocks.L.hires_{attn,mlp}.{read_norm,read,
@@ -749,7 +766,8 @@ WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
 
 WP-07 architecture (B-016..B-020)
 - PT-B19 (rest, see Status) HiRes and Ouro's memory in the serving engines (both are run options since 2026-12-23);
-  loop forcing as a `full_train` option.
+  loop forcing as a `full_train` option; HelixLoop transition blocks in Ouro's device graph (the block is a
+  `model::helix` component and a plan option, not yet run by a family).
 
 WP-09 distributed (B-025..B-035, CPU part)
 - PT-B23 (rest, see Status) a served reshard of a multi-server `job` and of `full_train`.

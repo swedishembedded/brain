@@ -25,7 +25,8 @@
 //! A whole-stack loop (every layer looped) is a plan with no prelude and no coda; a prelude/core/coda model is the
 //! general case. [`VisitPlan::arranged`] runs the core U-shaped ([`Arrangement::Mirror`]), [`VisitPlan::with_loop_memory`]
 //! lets a core visit attend to its layer's earlier passes ([`LoopMemory::SameLayer`], cross-loop KV memory) and
-//! [`VisitPlan::forced`] is the plan cut to fewer passes (loop forcing). What a model does between passes (re-injecting an input, a norm and a readout per pass, messages
+//! [`VisitPlan::forced`] is the plan cut to fewer passes (loop forcing); [`VisitPlan::with_transitions`] puts a HelixLoop
+//! loop transition block at every pass's exit ([`Transition`], [`crate::helix`]). What a model does between passes (re-injecting an input, a norm and a readout per pass, messages
 //! from the previous pass) is the model's: the plan says where a pass starts and ends ([`VisitPlan::pass`]).
 
 use std::ops::Range;
@@ -124,6 +125,17 @@ pub struct VisitPlan {
     visits: Vec<Visit>,
     slots: usize,
     memory: LoopMemory,
+    transitions: bool,
+}
+
+/// A loop transition block at a core pass's exit ([`VisitPlan::with_transitions`], [`crate::helix`]): the block of
+/// `pass` reads the summary at boundary `entry` (the stream entering the pass) and the pass's increment (boundary
+/// `exit` minus boundary `entry`), and its output replaces the stream at boundary `exit`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Transition {
+    pub pass: usize,
+    pub entry: usize,
+    pub exit: usize,
 }
 
 impl VisitPlan {
@@ -155,7 +167,7 @@ impl VisitPlan {
             push(layer, Segment::Coda, 0)?;
         }
         let slots = visits.len();
-        Ok(VisitPlan { shape, visits, slots, memory: LoopMemory::Own })
+        Ok(VisitPlan { shape, visits, slots, memory: LoopMemory::Own, transitions: false })
     }
 
     /// The core visits in `arrangement`: [`Arrangement::Mirror`] reverses the layer order of every odd pass (each
@@ -178,6 +190,29 @@ impl VisitPlan {
 
     pub fn loop_memory(&self) -> LoopMemory {
         self.memory
+    }
+
+    /// HelixLoop loop transition blocks: a learned block with its own parameters at every core pass's exit
+    /// ([`Self::transitions`], [`crate::helix`]). Off by default, when the plan has none.
+    pub fn with_transitions(mut self, on: bool) -> VisitPlan {
+        self.transitions = on;
+        self
+    }
+
+    /// The transition blocks the plan runs, one per core pass in forward order (none unless
+    /// [`Self::with_transitions`]): pass `r`'s block reads boundaries `entry` (the first visit of the pass) and `exit`
+    /// (after its last visit) and writes `exit`.
+    pub fn transitions(&self) -> Vec<Transition> {
+        if !self.transitions {
+            return Vec::new();
+        }
+        (0..self.shape.passes)
+            .map(|pass| {
+                let visits = self.pass(pass);
+                let (first, last) = (visits.first().expect("a pass has core visits"), visits.last().expect("a pass has core visits"));
+                Transition { pass, entry: first.index, exit: last.index + 1 }
+            })
+            .collect()
     }
 
     /// The slots whose keys and values visit `index` reads besides its own, in forward order: under
@@ -218,7 +253,7 @@ impl VisitPlan {
                 slots - 1
             });
         }
-        Ok(VisitPlan { shape, visits, slots, memory: self.memory })
+        Ok(VisitPlan { shape, visits, slots, memory: self.memory, transitions: self.transitions })
     }
 
     /// [`VisitPlan::new`] with every layer running `attention`.
@@ -387,6 +422,20 @@ mod tests {
         // A shared-slot plan forced to fewer passes keeps the shared slots it still uses.
         let shared = VisitPlan::uniform(shape, Attention::Full).unwrap().share_core_slots(3).unwrap().forced(2).unwrap();
         assert_eq!(shared.visits().iter().map(|v| v.slot).collect::<Vec<_>>(), [0, 1, 2, 3, 1, 2, 3, 4]);
+    }
+
+    /// Spec (HelixLoop): with transition blocks every core pass has one at its exit, reading the boundary the pass
+    /// started from and writing the one it ended at; a forced plan keeps the blocks of the passes it runs; a plan
+    /// without them has none.
+    #[test]
+    fn transition_blocks_sit_at_every_pass_exit() {
+        let shape = LoopShape { prelude: 1, core: 2, coda: 1, passes: 3 };
+        let plan = VisitPlan::uniform(shape, Attention::Full).unwrap().with_transitions(true);
+        let at = |p: &VisitPlan| p.transitions().iter().map(|t| (t.pass, t.entry, t.exit)).collect::<Vec<_>>();
+        assert_eq!(at(&plan), [(0, 1, 3), (1, 3, 5), (2, 5, 7)]);
+        assert_eq!(at(&plan.forced(2).unwrap()), [(0, 1, 3), (1, 3, 5)]);
+        assert!(VisitPlan::uniform(shape, Attention::Full).unwrap().transitions().is_empty());
+        assert_eq!(at(&VisitPlan::uniform(LoopShape::whole_stack(2, 2), Attention::Full).unwrap().with_transitions(true)), [(0, 0, 2), (1, 2, 4)]);
     }
 
     #[test]

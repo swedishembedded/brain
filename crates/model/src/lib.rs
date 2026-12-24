@@ -78,6 +78,7 @@ pub mod half;
 pub mod editing;
 pub mod engram;
 pub mod eigen;
+pub mod helix;
 pub mod hires;
 pub mod hostmath;
 pub mod matopt;
