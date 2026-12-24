@@ -153,14 +153,15 @@ impl Spread {
     }
 
     /// The layout a resumable run keeps in its record ([`crate::runs::Layout`]): the group's ranks, this server's,
-    /// and the `sharding` the request names (or its plan does) for a run that trains as ranks.
+    /// the `sharding` the request names (or its plan does) for a run that trains as ranks, and a job's plan identity.
     pub fn layout(&self, sharding: Option<brain::Sharding>) -> crate::runs::Layout {
         let ranks = match &self.job {
             Some(job) => job.ranks(self.cards),
             None => 0..self.cards as usize,
         };
         let sharding = sharding.filter(|_| self.ranked()).and_then(|s| serde_json::to_value(s).ok()).and_then(|v| v.as_str().map(str::to_string));
-        crate::runs::Layout { world_size: self.world(), ranks: [ranks.start, ranks.end], sharding }
+        let plan = self.job.as_ref().map(|job| job.plan.identity());
+        crate::runs::Layout { world_size: self.world(), ranks: [ranks.start, ranks.end], sharding, plan }
     }
 
     /// The sharding `action` names (`named`, by its wire name) or its job's plan does: a job's servers all shard as

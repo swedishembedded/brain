@@ -691,11 +691,10 @@ pub fn run(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], progre
         // them. Rank 0 writes where the run does, this server's other ranks each in a directory of their own; a
         // resumable run's state path is the run's for every rank (the trainer keeps each rank's state apart beside it).
         let seed = resumable.as_ref().map(crate::runs::Run::seed).or(p.seed).unwrap_or_else(brain::random_seed);
-        // A run resharded onto this count of cards continues the previous layout's committed state.
-        let reshard = resumable.as_ref().and_then(crate::runs::Run::reshard);
+        // A run resharded onto this layout continues the previous layout's committed state (and its job plan).
         let rank = |i: usize, rank: brain::DataParallel, frames: Option<std::sync::mpsc::Sender<Progress>>| {
-            let rank = match &reshard {
-                Some((state, world)) => rank.reshard_from(state, *world, None).map_err(trainer_failure)?,
+            let rank = match &resumable {
+                Some(run) => run.reshard_rank(rank).map_err(trainer_failure)?,
                 None => rank,
             };
             let dir = if i == 0 { out_dir.clone() } else { work.path().join(format!("rank-{i}")) };

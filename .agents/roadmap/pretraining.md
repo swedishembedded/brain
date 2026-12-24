@@ -645,7 +645,7 @@ Done (WP-02 token data, data part of WP-09):
   identity, handed to the restart) makes a restart at another world size a deliberate reshard. While the new world has
   no generation of its own, `Generations::resharded` finds the previous run's newest generation of the same job at that
   world and plan (rank 0's manifest, broadcast), each new rank verifies the file of the previous rank it continues
-  (`rank % world`), the state's identity is checked with the previous world in it, a ZeRO state is read from every
+  (`jobfault::reshard_source`, contiguous blocks since 2026-12-24), the state's identity is checked with the previous world in it, a ZeRO state is read from every
   previous rank's off-device directory (`ZeroOptimizer::restore_from`), and the stream continues from its one global
   position in the new world (the exposure ledger then starts incomplete). Without a reshard a state of another world is
   refused as before; a reshard naming a world or plan with no generation is refused by name, never started over; a
@@ -668,8 +668,8 @@ Done (WP-02 token data, data part of WP-09):
   `it::pretrain_research::a_resumable_pretraining_run_reshards_onto_another_count_of_cards` (a run opened on 2 cards and
   resubmitted on 3 is handed to the ranks' reshard, which refuses by name with nothing committed; another sharding refused;
   the served continuation itself is not tested deterministically: a multi-card run's cancellation lands after a step its
-  frames do not pace). Open: a multi-server `job` changing its world (the record keeps no previous plan
-  identity), and `full_train` resharding (its trainer takes the reshard; its served action does not open runs that way).
+  frames do not pace). A multi-server `job` changing its world and `full_train` resharding: built 2026-12-24 (B-034,
+  below).
 - PT-B23 data-parallel equivalence and failure injection for a pretraining step (2026-12-23): two ranks, each
   training one record (1 and 5 supervised positions) and weighted by its supervised positions in the reduction (the
   fit loop's `reduce_grads_weighted`), apply the gradient one model training both records applies, within 1e-4
@@ -679,6 +679,14 @@ Done (WP-02 token data, data part of WP-09):
   applying an unagreed step, the newest committed generation is the step before with equal, verifying files on both
   ranks, and the restarted job ends on the uninterrupted run's weights bit for bit (`qwen3`
   `it::pretrain_faults`, the shared `conformance_faults` harness).
+- PT-B23 served reshard of `full_train` and of a multi-server job (B-034, 2026-12-24): `full_train` opens its run
+  through `runs::open_resharding` and hands each rank `Run::reshard_rank`. A record's `Layout` keeps the job plan
+  identity its ranks were launched with (`plan`, absent for cards alone and in older records) and `ReshardedFrom`
+  the previous one, handed to the ranks with the previous state. `job` joins `cards` as a layout parameter: a server
+  of a multi-server job reshards when every rank it now runs continues a previous rank it ran
+  (`jobfault::reshard_source`, contiguous blocks `rank * previous / world`, which `Generations::resharded` uses too);
+  a sharded optimizer only on a server that ran every rank. Test: `trainjob` lib
+  `runs::tests::a_multi_server_job_changes_size_keeping_the_previous_plan_identity`.
 - PT-B25 pipeline schedules on local stages (2026-12-23): `model::pipesched` holds the schedules as data (GPipe;
   1F1B with `S - 1 - i` warm-up forwards, at most `S - i` micro-batches in flight), `simulate` (the timeline under
   per-stage op costs: makespan, busy and idle per stage, the bubble; equal costs give `(m + S - 1)(f + b)` and
@@ -775,7 +783,10 @@ WP-07 architecture (B-016..B-020)
   `model::helix` component and a plan option, not yet run by a family).
 
 WP-09 distributed (B-025..B-035, CPU part)
-- PT-B23 (rest, see Status) a served reshard of a multi-server `job` and of `full_train`.
+- PT-B23 (rest, see Status) qwen35moe's trainer running its routed experts expert-parallel over a `Grid`'s ep
+  sub-group (`moe_ep_fwd_train`/`moe_ep_bwd` exist and are exact on in-process ranks; the family's training graph
+  does not call them, and neither `Pretrain` nor `DataParallel` carries a `Grid`); a served end-to-end multi-server
+  resize run (the record and the ranks' reshard are tested, two real servers are not).
 
 WP-10 accounting (B-037..B-041)
 

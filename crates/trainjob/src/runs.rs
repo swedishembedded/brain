@@ -31,9 +31,14 @@
 //! ranks and sharding), so a resubmission on another layout is refused with both layouts' numbers: each rank's state
 //! is its own shard of the stream and of the optimizer, and resumes only on the layout that saved it.
 //!
-//! **Resharding** ([`open_resharding`], `pretrain`): a resubmission that differs from the record only in its `cards`,
-//! on one server, from two or more ranks to two or more, at the same `sharding` the request names (replicated or a
-//! sharded optimizer, not sharded parameters), continues the run as a deliberate reshard: the record takes the new
+//! **Resharding** ([`open_resharding`], `pretrain`, `full_train`): a resubmission that differs from the record only in
+//! its `cards` and `job`, from two or more ranks to two or more, at the same `sharding` the request names (replicated
+//! or a sharded optimizer, not sharded parameters), where every rank this server now runs continues a previous rank
+//! this server ran (`model::jobfault::reshard_source`: the ranks split into contiguous blocks), continues the run as a
+//! deliberate reshard. On one server that is any change of its card count; a server of a multi-server `job` keeps its
+//! share of the job's ranks (two servers of one rank each to two of two ranks each), and since it holds only its own
+//! previous ranks' state, only a replicated run reshards there. The record keeps the job plan its ranks were launched
+//! with ([`Layout::plan`]) and hands the previous one to the trainer's ranks with the previous state. The record takes the new
 //! layout and request identity, the run keeps its state at a new path (`state-r<N>.safetensors`), and the trainer reads
 //! the newest generation the layout that last committed one holds as one logical state and continues it at the new
 //! world size ([`Run::reshard`], `brain::DataParallel::reshard_from`) until the new layout commits a generation of its
@@ -107,12 +112,16 @@ pub struct Layout {
     pub ranks: [usize; 2],
     /// What the ranks shard, as the request names it (or its job plan does); `None` where the server chooses.
     pub sharding: Option<String>,
+    /// The identity of the job plan the ranks were launched with (`brain::JobPlan::identity`), for this server's part of
+    /// a multi-server `job`; absent for a run on this server's cards alone, and from a record written before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
 }
 
 impl Layout {
     /// A run on one card, not data-parallel.
     pub fn single() -> Layout {
-        Layout { world_size: 1, ranks: [0, 1], sharding: None }
+        Layout { world_size: 1, ranks: [0, 1], sharding: None, plan: None }
     }
 }
 
@@ -158,12 +167,24 @@ pub struct Record {
     pub resharded_from: Option<ReshardedFrom>,
 }
 
-/// The state path and world of the layout a resharded run continues ([`Record::resharded_from`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The state path, world and job plan of the layout a resharded run continues ([`Record::resharded_from`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReshardedFrom {
     pub state: u32,
     pub world: usize,
+    /// The identity of the plan that layout's ranks were launched with ([`Layout::plan`]); absent for cards alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+}
+
+/// What a resharded run's ranks continue ([`Run::reshard`]): the previous layout's state path, its world size and the
+/// job plan its ranks were launched with (`None` for ranks on one server's cards alone).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviousLayout {
+    pub state: PathBuf,
+    pub world: usize,
+    pub plan: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -188,7 +209,7 @@ fn committed_generation(state: &Path) -> bool {
 
 /// The params of a request that lay the run out on this server, which a reshard may change: not part of the identity
 /// a reshard compares ([`Record::across_layouts`]).
-const LAYOUT_PARAMS: [&str; 1] = ["cards"];
+const LAYOUT_PARAMS: [&str; 2] = ["cards", "job"];
 
 /// The identity of the run `inv` of `action` asks for, less the params that only lay it out ([`LAYOUT_PARAMS`]).
 pub fn identity_across_layouts(action: &str, inv: &Invocation) -> Digest {
@@ -201,14 +222,21 @@ pub fn identity_across_layouts(action: &str, inv: &Invocation) -> Digest {
     identity(action, &inv)
 }
 
-/// Whether a run that began on `began` continues on `layout` as a deliberate reshard: both on this server alone, each
-/// two or more ranks, the same sharding named by the request (one the server chose could differ between the worlds),
-/// which is not of the parameters (a reshard reads replicated or optimizer-sharded state), and only the world size
-/// changed.
+/// Whether a run that began on `began` continues on `layout` as a deliberate reshard: each two or more ranks of
+/// another world size, the same sharding named by the request (one the server chose could differ between the worlds),
+/// which is not of the parameters (a reshard reads replicated or optimizer-sharded state), and every rank this server
+/// now runs continuing a previous rank it ran ([`model::jobfault::reshard_source`]). A sharded optimizer's state is
+/// read from every previous rank, so a sharded run reshards only on a server that ran all of them.
 fn reshardable(began: &Layout, layout: &Layout) -> bool {
-    let whole = |l: &Layout| l.world_size >= 2 && l.ranks == [0, l.world_size];
-    let sharding = began.sharding.as_deref().filter(|s| *s != "parameters");
-    whole(began) && whole(layout) && began.world_size != layout.world_size && sharding.is_some() && sharding == layout.sharding.as_deref()
+    let ranked = |l: &Layout| l.world_size >= 2 && l.ranks[0] < l.ranks[1] && l.ranks[1] <= l.world_size;
+    let Some(sharding) = began.sharding.as_deref().filter(|s| *s != "parameters") else { return false };
+    if !(ranked(began) && ranked(layout) && began.world_size != layout.world_size && Some(sharding) == layout.sharding.as_deref()) {
+        return false;
+    }
+    let held = |previous: usize| (began.ranks[0]..began.ranks[1]).contains(&previous);
+    let continues_its_own = (layout.ranks[0]..layout.ranks[1]).all(|r| held(model::jobfault::reshard_source(r, layout.world_size, began.world_size)));
+    let holds_every_rank = began.ranks == [0, began.world_size];
+    continues_its_own && (sharding == "replicated" || holds_every_rank)
 }
 
 /// A run of a key this job holds the lock of.
@@ -294,14 +322,14 @@ fn open_with(store: &ArtifactStore, action: &str, key: &str, identity: &Digest, 
             if let Some(began) = record.layout.clone().filter(|began| record.action == action && began != layout) {
                 let same_run = across_layouts.is_some_and(|d| record.across_layouts.as_deref() == Some(d.hex().as_str()));
                 if !(same_run && record.status == Status::Running && reshardable(&began, layout)) {
-                    return Err(refuse(key, format!("its run began on {began}, and this request asks {layout}: a run resumes only on the layout it began on (each rank's saved state is its own shard), or reshards from one server's two or more ranks to another count at the same sharding; submit it on that layout, or under a new key")));
+                    return Err(refuse(key, format!("its run began on {began}, and this request asks {layout}: a run resumes only on the layout it began on (each rank's saved state is its own shard), or reshards from two or more ranks to another count at the same sharding when every rank this server runs continues a rank it ran (a sharded optimizer only on a server that ran every rank); submit it on that layout, or under a new key")));
                 }
                 // A deliberate reshard: the run continues at the new world size from the state the layout that last
                 // committed one holds. A layout that committed nothing (a reshard that failed before its first commit)
                 // hands on the state it was continuing, so no committed state is ever left behind.
-                let last = match record.resharded_from {
+                let last = match record.resharded_from.clone() {
                     Some(previous) if !committed_generation(&state_path_in(&dir, record.state)) => previous,
-                    _ => ReshardedFrom { state: record.state, world: began.world_size },
+                    _ => ReshardedFrom { state: record.state, world: began.world_size, plan: began.plan.clone() },
                 };
                 if last.world == layout.world_size {
                     // Back on the world that committed it: a plain resume of that state.
@@ -372,10 +400,19 @@ impl Run {
         state_path_in(&self.dir, self.record.state)
     }
 
-    /// The previous layout's state path and world size when the run was resharded onto its current layout: what the
-    /// trainer's ranks continue (`brain::DataParallel::reshard_from`) until this layout commits a generation of its own.
-    pub fn reshard(&self) -> Option<(PathBuf, usize)> {
-        self.record.resharded_from.map(|from| (state_path_in(&self.dir, from.state), from.world))
+    /// The previous layout's state path, world size and job plan when the run was resharded onto its current layout:
+    /// what the trainer's ranks continue (`brain::DataParallel::reshard_from`) until this layout commits a generation of
+    /// its own.
+    pub fn reshard(&self) -> Option<PreviousLayout> {
+        self.record.resharded_from.as_ref().map(|from| PreviousLayout { state: state_path_in(&self.dir, from.state), world: from.world, plan: from.plan.clone() })
+    }
+
+    /// The ranks of this server as [`Self::reshard`] hands them on: each in-process or launched rank continuing the
+    /// previous layout, given the previous job plan when there was one (parsed back from the identity the record kept).
+    pub fn reshard_rank(&self, rank: brain::DataParallel) -> brain::Result<brain::DataParallel> {
+        let Some(previous) = self.reshard() else { return Ok(rank) };
+        let plan = previous.plan.as_deref().map(serde_json::from_str::<brain::JobPlan>).transpose().map_err(|e| brain::Error::InvalidRequest(refuse(&self.record.key, format!("its record names a previous job plan that cannot be read ({e})"))))?;
+        rank.reshard_from(&previous.state, previous.world, plan.as_ref())
     }
 
     /// Where a pretraining run keeps the checkpoint of each milestone (`checkpoint_at`) until it is published, so a
@@ -509,9 +546,9 @@ mod tests {
     fn a_run_is_refused_on_another_layout_with_both_layouts() {
         let (_dir, store) = store();
         let id = digest_of(b"run-a");
-        let two = Layout { world_size: 2, ranks: [0, 2], sharding: Some("gradients".into()) };
+        let two = Layout { world_size: 2, ranks: [0, 2], sharding: Some("gradients".into()), plan: None };
         drop(open(&store, "full_train", "k", &id, Some(7), &two).unwrap());
-        let four = Layout { world_size: 4, ranks: [0, 4], sharding: Some("gradients".into()) };
+        let four = Layout { world_size: 4, ranks: [0, 4], sharding: Some("gradients".into()), plan: None };
         let refused = open(&store, "full_train", "k", &digest_of(b"run-a on 4"), Some(7), &four).err().unwrap();
         assert!(refused.contains("began on 2 rank(s), ranks 0..2 on this server, sharding gradients") && refused.contains("asks 4 rank(s), ranks 0..4"), "{refused}");
         let replicated = Layout { sharding: Some("replicated".into()), ..two.clone() };
@@ -526,7 +563,8 @@ mod tests {
     #[test]
     fn a_resharding_run_continues_on_another_count_of_cards_from_the_state_it_committed() {
         let (_dir, store) = store();
-        let replicated = |world: usize| Layout { world_size: world, ranks: [0, world], sharding: Some("replicated".into()) };
+        let replicated = |world: usize| Layout { world_size: world, ranks: [0, world], sharding: Some("replicated".into()), plan: None };
+        let from = |state: &Path, world: usize| Some(PreviousLayout { state: state.to_path_buf(), world, plan: None });
         let (on2, on3, across) = (digest_of(b"run on 2"), digest_of(b"run on 3"), digest_of(b"run"));
         let Opened::Run(run) = open_resharding(&store, "pretrain", "k", &on2, &across, Some(7), &replicated(2)).unwrap() else { panic!("a fresh run") };
         let first = run.state_path();
@@ -538,17 +576,17 @@ mod tests {
         assert!(open_resharding(&store, "pretrain", "k", &on3, &across, Some(7), &sharded).err().unwrap().contains("began on 2"));
         assert!(open(&store, "pretrain", "k", &on3, Some(7), &replicated(3)).err().unwrap().contains("began on 2"), "an action that does not reshard");
         let Opened::Run(run) = open_resharding(&store, "pretrain", "k", &on3, &across, Some(7), &replicated(3)).unwrap() else { panic!("the resharded run") };
-        assert_eq!((run.state_path().file_name().unwrap(), run.reshard()), (std::ffi::OsStr::new("state-r1.safetensors"), Some((first.clone(), 2))));
+        assert_eq!((run.state_path().file_name().unwrap(), run.reshard()), (std::ffi::OsStr::new("state-r1.safetensors"), from(&first, 2)));
         assert_eq!(run.seed(), 7);
         drop(run);
         let Opened::Run(run) = open_resharding(&store, "pretrain", "k", &on3, &across, Some(7), &replicated(3)).unwrap() else { panic!("resubmitted on the new layout") };
-        assert_eq!(run.reshard(), Some((first.clone(), 2)), "the previous layout is handed on until the run completes");
+        assert_eq!(run.reshard(), from(&first, 2), "the previous layout is handed on until the run completes");
         drop(run);
         // Three ranks committed nothing: a reshard onto four continues the two ranks' state, and one back onto two is a
         // plain resume of it, never a start over.
         let on4 = digest_of(b"run on 4");
         let Opened::Run(run) = open_resharding(&store, "pretrain", "k", &on4, &across, Some(7), &replicated(4)).unwrap() else { panic!("onto four") };
-        assert_eq!((run.state_path().file_name().unwrap(), run.reshard()), (std::ffi::OsStr::new("state-r2.safetensors"), Some((first.clone(), 2))));
+        assert_eq!((run.state_path().file_name().unwrap(), run.reshard()), (std::ffi::OsStr::new("state-r2.safetensors"), from(&first, 2)));
         drop(run);
         let Opened::Run(run) = open_resharding(&store, "pretrain", "k", &on2, &across, Some(7), &replicated(2)).unwrap() else { panic!("back onto two") };
         assert_eq!((run.state_path(), run.reshard()), (first.clone(), None));
@@ -562,10 +600,38 @@ mod tests {
         std::fs::write(generations.join("commit-00000004.json"), b"{}").unwrap();
         drop(run);
         let Opened::Run(run) = open_resharding(&store, "pretrain", "k", &on4, &across, Some(7), &replicated(4)).unwrap() else { panic!("onto four from three") };
-        assert_eq!(run.reshard(), Some((three, 3)), "the layout that committed is the one continued");
+        assert_eq!(run.reshard(), from(&three, 3), "the layout that committed is the one continued");
         run.complete(&json!({"status": "completed"})).unwrap();
         assert!(!generations.exists() && !first.exists(), "every layout's state is removed once the run completes");
         let legacy = Record { across_layouts: None, ..serde_json::from_slice(&std::fs::read(store.root().join(RUNS_DIR).join(digest_of(b"k").hex()).join("run.json")).unwrap()).unwrap() };
         assert!(serde_json::to_value(&legacy).unwrap().get("across_layouts").is_none(), "absent when unknown, as in a record written before it");
+    }
+
+    /// B-034: a server's part of a multi-server `job` changes size as a reshard when every rank it now runs continues
+    /// a previous rank it ran (two servers of one rank each to two of two ranks each: this server's ranks 0, 1 continue
+    /// its rank 0, the other server's 2, 3 its rank 1). The record keeps the plan each layout was launched with and
+    /// hands the previous plan to the ranks; a layout whose ranks would continue another server's ranks, and a sharded
+    /// optimizer this server held only part of, are refused.
+    #[test]
+    fn a_multi_server_job_changes_size_keeping_the_previous_plan_identity() {
+        let (_dir, store) = store();
+        let job = |world: usize, ranks: [usize; 2], sharding: &str| Layout { world_size: world, ranks, sharding: Some(sharding.into()), plan: Some(format!("{{\"job\":\"j\",\"world_size\":{world}}}")) };
+        let (on2, on4, across) = (digest_of(b"job of 2"), digest_of(b"job of 4"), digest_of(b"job"));
+        for (key, began, now) in [("first", [0, 1], [0, 2]), ("second", [1, 2], [2, 4])] {
+            let Opened::Run(run) = open_resharding(&store, "pretrain", key, &on2, &across, Some(7), &job(2, began, "replicated")).unwrap() else { panic!("a fresh run") };
+            let first = run.state_path();
+            drop(run);
+            let Opened::Run(run) = open_resharding(&store, "pretrain", key, &on4, &across, Some(7), &job(4, now, "replicated")).unwrap() else { panic!("{key}: the job of four reshards") };
+            assert_eq!(run.reshard(), Some(PreviousLayout { state: first, world: 2, plan: job(2, began, "replicated").plan }), "{key}: the previous plan is handed on");
+            drop(run);
+            let record: Record = serde_json::from_slice(&std::fs::read(store.root().join(RUNS_DIR).join(digest_of(key.as_bytes()).hex()).join("run.json")).unwrap()).unwrap();
+            assert_eq!((record.layout, record.resharded_from.and_then(|f| f.plan)), (Some(job(4, now, "replicated")), job(2, began, "replicated").plan), "{key}: the record keeps both plans");
+        }
+        // The second server running ranks 0, 1 of four would continue the first server's rank 0.
+        drop(open_resharding(&store, "pretrain", "crossed", &on2, &across, Some(7), &job(2, [1, 2], "replicated")).unwrap());
+        assert!(open_resharding(&store, "pretrain", "crossed", &on4, &across, Some(7), &job(4, [0, 2], "replicated")).err().unwrap().contains("began on 2"));
+        // A sharded optimizer is read from every previous rank, and this server held one of two.
+        drop(open_resharding(&store, "pretrain", "sharded", &on2, &across, Some(7), &job(2, [0, 1], "optimizer")).unwrap());
+        assert!(open_resharding(&store, "pretrain", "sharded", &on4, &across, Some(7), &job(4, [0, 2], "optimizer")).err().unwrap().contains("began on 2"));
     }
 }

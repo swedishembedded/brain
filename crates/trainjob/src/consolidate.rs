@@ -97,7 +97,7 @@ pub(crate) fn open_run(env: &JobEnv, action: &str, key: Option<&str>, inv: &Invo
     crate::runs::open(store, action, key, &crate::runs::identity(action, inv), seed, layout).map(Some).map_err(|e| format!("{action}: {e}"))
 }
 
-/// [`open_run`] for an action whose ranks continue a run resharded onto another count of this server's cards
+/// [`open_run`] for an action whose ranks continue a run resharded onto another layout
 /// ([`crate::runs::open_resharding`], [`crate::runs::Run::reshard`]).
 pub(crate) fn open_run_resharding(env: &JobEnv, action: &str, key: Option<&str>, inv: &Invocation, seed: Option<u64>, layout: &crate::runs::Layout) -> Result<Option<crate::runs::Opened>, String> {
     let Some(key) = key else { return Ok(None) };
@@ -126,7 +126,7 @@ pub fn full_spec() -> ActionSpec {
         .param(ParamSpec::new("grad_accum", ParamType::Int, "records averaged into one optimiser step").default(json!(1)).min(1.0).max(4096.0).step(1.0))
         .param(ParamSpec::new("strict_updates", ParamType::Bool, "abort at the first optimiser step whose loss or gradient is not finite (off: such a step is skipped)").default(json!(false)))
         .param(ParamSpec::new("seed", ParamType::Int, "seed of the batch order (random when omitted; the report carries the one used)").min(0.0))
-        .param(crate::parallel::cards_param("one rank of the run, sharded as `sharding` says", "every full fine-tune; a resumable run resumes on the cards and sharding it began on"))
+        .param(crate::parallel::cards_param("one rank of the run, sharded as `sharding` says", "every full fine-tune; a resumable run resumes on the cards and sharding it began on, or, resubmitted with another count of two or more ranks and the same `sharding` named (replicated or optimizer), continues as a deliberate reshard from the state its earlier layout committed"))
         .param(crate::parallel::job_param("its sharding is the run's", ""))
         .param(crate::parallel::sharding_param())
         .param(ParamSpec::new("max_block", ParamType::Int, "the longest training row in tokens: the memory reserved for the run is sized to it, and a longer record is refused by name").default(json!(8192)).min(64.0).max(1_048_576.0).step(1.0))
@@ -506,7 +506,7 @@ pub fn run_full(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], p
         outcome.outputs = validation_report(p, &checked, &sharded);
         return Ok(outcome);
     }
-    let run = match open_run(env, FULL_ACTION, p.resume_key.as_deref(), inv, p.seed, &request.spread.layout(request.sharding))? {
+    let run = match open_run_resharding(env, FULL_ACTION, p.resume_key.as_deref(), inv, p.seed, &request.spread.layout(request.sharding))? {
         Some(crate::runs::Opened::Completed(mut result)) => {
             result["resume"] = crate::runs::completed_report(p.resume_key.as_deref().unwrap_or_default());
             let mut outcome = Outcome::new();
@@ -552,6 +552,11 @@ pub fn run_full(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], p
         // beside it, in numbered generations the ranks agree on.
         let seed = run.as_ref().map(crate::runs::Run::seed).or(p.seed).unwrap_or_else(brain::random_seed);
         let rank = |i: usize, rank: brain::DataParallel, frames: Option<std::sync::mpsc::Sender<Progress>>| {
+            // A run resharded onto this layout continues the previous layout's committed state (and its job plan).
+            let rank = match &run {
+                Some(run) => run.reshard_rank(rank).map_err(trainer_failure)?,
+                None => rank,
+            };
             let dir = if i == 0 { out_dir.clone() } else { work.path().join(format!("rank-{i}")) };
             let outcome = ft.clone().out_dir(dir).seed(seed).data_parallel(rank).run_with(&inv.cancel, |step| {
                 if let Some(frames) = &frames {

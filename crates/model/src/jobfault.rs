@@ -300,7 +300,7 @@ impl Generations {
 
     /// The newest generation a previous run of this job committed at another world size, for a restart that reshards
     /// it ([`Reshard`]): rank 0 reads that run's job manifest in `from.generations` (sent to every rank over
-    /// `collective`), and each rank verifies the file of the previous rank it continues, `rank % from.world`, against
+    /// `collective`), and each rank verifies the file of the previous rank it continues ([`reshard_source`]) against
     /// that rank's own manifest. Answers the step, this rank's state file of it, and every previous rank's state file of
     /// it in rank order (their off-device state is read as one logical state). Every rank calls it.
     ///
@@ -332,7 +332,7 @@ impl Generations {
         };
         let rank_dir = |r: usize| from.generations.join(format!("rank{r}"));
         let file = |r: usize| rank_dir(r).join(format!("gen{step:08}.state"));
-        let source = self.rank % from.world;
+        let source = reshard_source(self.rank, self.world, from.world);
         let mine = committed(&rank_dir(source))?.into_iter().find(|c| c.step == step && c.compatible_with(&self.job, from.plan, from.world));
         let mine = mine.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("previous rank {source} has no manifest of committed generation {step} in {}", rank_dir(source).display())))?;
         mine.verify(&rank_dir(source)).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("previous rank {source}, generation {step}: {e}")))?;
@@ -377,6 +377,15 @@ impl Generations {
             }
         }
     }
+}
+
+/// The previous rank whose state rank `rank` of a world of `world` continues when it reshards a run of `previous`
+/// ranks: the ranks are split into contiguous blocks (`rank * previous / world`), so the ranks a server runs, a
+/// contiguous range, continue previous ranks that server ran too when the server kept its share of the job (2 -> 4
+/// ranks over two servers: 0, 1 continue 0 and 2, 3 continue 1). Rank 0 always continues rank 0, whose server holds
+/// the job's manifest.
+pub fn reshard_source(rank: usize, world: usize, previous: usize) -> usize {
+    rank * previous / world.max(1)
 }
 
 #[cfg(test)]
