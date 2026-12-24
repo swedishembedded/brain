@@ -172,6 +172,32 @@ the queue; `a_quiet_caller_starts_ahead_of_a_loud_callers_queue` is red under ar
 - Where the remaining wait is: with 64 slots all held by decoding aggressor requests, the engine's prefill is serial at
   about 500 prompt tokens a second (a cold 1226-token prompt: 2.4 s alone, 4900 tokens: 11.5 s), 15 % of the fp32 peak.
 
+## Overload, mixed callers and faults over HTTP (Qwen3-1.7B, 2026-12-24)
+
+One exploratory run of each scenario (`brain perf run <scenario> --target http:qwen:<dir>:<tokenizer>`, 32-word prompts
+and 32 tokens unless said, gpu0, CUDA, release build; gpu0 held 310-331 MiB for another process and the host was shared
+with other sessions' runs), before the changes above except where a figure names one.
+
+- `sweep` (64 requests a level, 1 / 4 / 16 / 32 / 64 streams): 1.1, 3.3, 3.3, 3.3, 3.3 requests a second, time to first
+  token p99 0.48, 0.53, 1.8, 6.3, 15.3 s, inter-token p99 66, 261, 586, 543, 543 ms. Throughput is flat from 4 streams
+  up: prompt reading is the capacity (see the prefill entry above), the rest of the curve is queueing.
+- `mixed` (16 streams, the four default classes scaled to 32-token replies): slowdown against each class alone 13.2x
+  (interactive), 4.5x (rag), 16.0x (agent), 17.4x (batch); Jain fairness over goodput 0.25, no class inside its
+  contract. With one caller per class the `tenants` scenario above is the isolation measurement.
+- `overload` (capacity 1.31 requests a second, offered 0.5 to 4 times that, 64 requests a rung): nothing refused at any
+  rung, queue time p99 0.3 s rising to 5.0 s at 4x, and no goodput at any rung because the 50 ms inter-token contract
+  of `interactive` is missed at half capacity already. The queue is bounded by the edge (`edge_concurrency`, 256 here: past
+  it a request is refused with 503) and by the admit deadline (429); a rung of 64 requests never reached either, so
+  the explicit refusal under sustained overload was not exercised in this run.
+- `soak` (198 s, 8 samples): host resident memory 436.7 to 437.1 MB, no errors, time to first token p99 about 1.0-1.1 s
+  after the first sample (which pays the warm-up); too short for an hourly trend (600 s needed).
+- `cancel` (engine direct, synthetic weights of the 1.7B shape): 3 cancellations at the queued, prefill and decode stages
+  left 0 leaked blocks and no neighbour harmed; the HTTP disconnect path, which this scenario cannot reach, is the
+  cancellation entry above (found and fixed). `kvcache` on the same target reports a 6-block usable pool and 1200 stalls,
+  which describes that scenario's pool sizing and not the server's.
+- `frontend`: the host stage that costs most is tokenising, 165 us a request of 257 tokens; the host needs well under one
+  core per saturated card.
+
 ## Needs a GPU run or hardware
 
 - Qwen3.8-27B-FP8: `--exact-decode` makes a repeated single request
