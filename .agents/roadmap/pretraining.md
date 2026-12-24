@@ -564,6 +564,15 @@ Served contract, integration pass (2026-12-23, `pt/served`):
   `Pretrain::utility_probe`; the report's `utility` lists each measurement with its step. Bounded at 256 candidates
   and 8 measurements. Test `trainjob` `it::pretrain::a_utility_probe_measures_the_candidates_as_the_run_trains`
   (steps 0, 2, 4; the probed run's weights equal the unprobed run's; refusals).
+- PT-B29 mechanistic probes (S-021, 2026-12-24): `model::probes` holds the measurements as host math with documented
+  definitions and f64 oracle tests (induction-head score on a repeated random sequence, attention entropy and pattern
+  summaries per layer and head, layer-wise logit-lens loss, linear CKA, activation mean/std/kurtosis/dead fraction,
+  weight spectra with stable and effective rank, per-layer gradient norms, expert utilization). qwen3 offers the
+  captures through `Model::probe_seams` in an eval pass only; the training path is untouched. SDK
+  `MechanisticProbing`, served `probe` (at most 64 texts, 64 induction rows, 1024 positions; refused by name past a
+  bound) and `pretrain` `probes` (`{every, induction_rows}`, at most 8 passes, off by default; the report's `probes`
+  lists each pass with its step and cost). Tests: `model` `probes::tests::*`, `qwen3` `it::probes`, `trainjob`
+  `it::probe`, `api_conformance.bats` (door refusals). Open: seams for the other families; a GPU run of the probe.
 - PT-B14 ensemble teacher (2026-12-23): `hostmath::objective::ensemble_logits` (`tau log(mean_m softmax(z_m /
   tau))`, a log-sum-exp over members, whose softmax at `tau` is exactly the members' mean) stands for the teacher's
   logits in every distillation form when `TeacherOutputs::members` is non-empty; `ObjectiveSpec::check_ensemble`

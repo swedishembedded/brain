@@ -244,8 +244,11 @@ Training is a model of the same server, so every item above applies to it; these
       a manifest of published files, each fetched by digest and verified, its tokenizer checked against the base's;
       `mixture`, `checkpoint_at`, `utility` and the `init` document are bounded JSON with unknown fields refused;
       `utility` measures at most 256 candidates at most 8 times a run, its blobs only `utility_candidates` and
-      `utility_target`. Tests
-      `trainjob` `it::score_text`, `it::pretrain::{milestone_checkpoints_*, a_tokenized_corpus_*}`.
+      `utility_target`; `probe` takes at most 64 probe texts (refused by name, never cut), 64 induction rows, rows of
+      at most 1024 positions and CKA over at most 1024 positions, its `reference` a model of the store like `base`, and
+      the served `pretrain`'s `probes` (bounded JSON, unknown fields refused) takes at most 8 passes over at most the
+      first 64 held-out texts. Tests
+      `trainjob` `it::score_text`, `it::probe`, `it::pretrain::{milestone_checkpoints_*, a_tokenized_corpus_*}`.
 - [ ] A running job's control input (`POST /v1/jobs/{id}/control`, D-Bus `Input`) reaches only the caller's own job
       through the same owner-scoped inbox as `records`/`finish` (another caller's id is a 404), is bounded (16 KiB, unknown
       fields refused, values checked before the run sees them) and changes only what `brain::ControlUpdate` names.

@@ -27,6 +27,7 @@ mod export;
 mod http;
 mod pretrain;
 mod pretrain_research;
+mod probe;
 mod resume;
 mod run;
 mod score_text;

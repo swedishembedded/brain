@@ -82,6 +82,7 @@ pub fn spec() -> ActionSpec {
         .param(ParamSpec::new("validate_only", ParamType::Bool, "check the request against the base and its architecture's trainer (train_precision, stages of the plan, lr, warmup, block against the model's positions, the separator, exit_entropy, arch, cards and sharding, the memory each card needs) and answer with what the run would train with, without training: host work that takes no card. A setting the run would refuse is refused the same way, at submission").default(json!(false)))
         .input(BlobSpec::new("dataset", Media::Bytes, "the training corpus (JSONL)"))
         .input(BlobSpec::new("held_out", Media::Bytes, "the held-out corpus (JSONL)"))
+        .param(ParamSpec::new("probes", ParamType::Str, "JSON document of mechanistic probe passes taken as the run trains: {\"every\": N, \"induction_rows\"?: R}: every N steps (before the first, and on the final weights when the cadence lands on the end) the probe action's measurements over the first block positions of the first 64 held-out texts (when data names held_out) and R rows of the induction set (default 4) drawn from the run's seed; the report's probes lists each pass with its step and cost. At most 8 passes; changes nothing the run trains with"))
         .input(BlobSpec::new("utility_candidates", Media::Bytes, "the utility probe's candidate documents (JSONL)"))
         .input(BlobSpec::new("utility_target", Media::Bytes, "the utility probe's target corpus (JSONL)"))
         .input(BlobSpec::new("initial_moments", Media::Bytes, "the moments file a fresh run starts its AdamW state from (safetensors)"))
@@ -135,6 +136,7 @@ pub struct Params {
     pub stages: Option<u32>,
     pub pipetempo: Option<String>,
     pub utility: Option<String>,
+    pub probes: Option<String>,
     pub validate_only: bool,
 }
 
@@ -250,6 +252,39 @@ fn default_sketch_dim() -> usize {
     1024
 }
 
+/// The mechanistic probe passes a request asks for ([`brain::Pretrain::probes`]): cadence and induction rows.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbesDoc {
+    pub every: u32,
+    #[serde(default = "default_induction_rows")]
+    pub induction_rows: u32,
+}
+
+fn default_induction_rows() -> u32 {
+    4
+}
+
+/// The `probes` document `text` of a run of `steps` steps over a held-out corpus or none, checked: bounded, no unknown
+/// field, at most [`MAX_UTILITY_PROBES`] passes, something to probe.
+fn probes_of(text: Option<&str>, steps: u32, held_out: bool) -> Result<Option<ProbesDoc>, String> {
+    let Some(text) = text else { return Ok(None) };
+    if text.len() > crate::request::MAX_DATA_DOCUMENT_BYTES {
+        return Err(format!("{ACTION}: probes: the document is {} bytes; at most {} are accepted", text.len(), crate::request::MAX_DATA_DOCUMENT_BYTES));
+    }
+    let doc: ProbesDoc = serde_json::from_str(text).map_err(|e| format!("{ACTION}: probes: {e}"))?;
+    if doc.every == 0 || steps / doc.every + 1 > MAX_UTILITY_PROBES {
+        return Err(format!("{ACTION}: probes.every {} must be at least 1 and take at most {MAX_UTILITY_PROBES} passes of a run of {steps} steps", doc.every));
+    }
+    if doc.induction_rows > crate::probe::MAX_INDUCTION_ROWS {
+        return Err(format!("{ACTION}: probes.induction_rows must be at most {}", crate::probe::MAX_INDUCTION_ROWS));
+    }
+    if !held_out && doc.induction_rows == 0 {
+        return Err(format!("{ACTION}: probes have nothing to probe: data names no held_out corpus and induction_rows is 0"));
+    }
+    Ok(Some(doc))
+}
+
 /// A utility probe a request asks for: where its candidates and target come from, its cadence and sketch.
 #[derive(Debug)]
 pub struct UtilityProbe {
@@ -290,6 +325,26 @@ fn utility_of(text: Option<&str>, steps: u32, inv: &Invocation) -> Result<Option
         return Err(format!("{ACTION}: utility.sketch_dim must be 1 to {}", brain::document_utility::MAX_SKETCH_DIM));
     }
     Ok(Some(probe))
+}
+
+/// The first `count` non-blank lines of the JSONL file `from`, written to `to`.
+fn first_lines(from: &std::path::Path, to: &std::path::Path, count: usize) -> Result<(), String> {
+    use std::io::BufRead;
+    let file = std::fs::File::open(from).map_err(|e| format!("{ACTION}: reading the held-out corpus: {e}"))?;
+    let (mut kept, mut taken) = (String::new(), 0usize);
+    for line in std::io::BufReader::new(file).lines() {
+        let line = line.map_err(|e| format!("{ACTION}: reading the held-out corpus: {e}"))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        if taken == count {
+            break;
+        }
+        kept.push_str(&line);
+        kept.push('\n');
+        taken += 1;
+    }
+    std::fs::write(to, kept).map_err(|e| format!("{ACTION}: writing the probe texts: {e}"))
 }
 
 /// The `initial_moments` document `text`, checked: bounded, no unknown field, a digest or the action's own attached
@@ -356,6 +411,8 @@ pub struct Request {
     pub mixture: Option<DomainWeights>,
     /// The utility probe measured as the run trains.
     pub utility: Option<UtilityProbe>,
+    /// The mechanistic probe passes taken as the run trains.
+    pub probes: Option<ProbesDoc>,
     /// The further teachers of a distillation ensemble, by name.
     pub ensemble: Vec<String>,
     /// The moments file a fresh run starts its AdamW state from.
@@ -410,6 +467,7 @@ impl Request {
         let spread = crate::parallel::Spread::parse(ACTION, params.cards, params.job.as_deref(), params.seed, true)?;
         let sharding = spread.sharding(ACTION, params.sharding.as_deref())?;
         let utility = utility_of(params.utility.as_deref(), params.steps, inv)?;
+        let probes = probes_of(params.probes.as_deref(), params.steps, data.held_out.is_some())?;
         let initial_moments = initial_moments_of(&params, inv)?;
         let probe_blobs: Vec<&str> = utility.iter().flat_map(|u| u.sources()).chain(initial_moments.iter()).filter_map(|s| if let Source::Blob(n) = s { Some(n.as_str()) } else { None }).collect();
         crate::request::check_attached_also(&data, &probe_blobs, inv)?;
@@ -437,7 +495,7 @@ impl Request {
         let document = |name: &str, text: &str| serde_json::from_str::<serde_json::Value>(text).map_err(|e| format!("{ACTION}: {name} is not a JSON document: {e}"));
         let optimizer = params.optimizer.as_deref().map(|t| document("optimizer", t).and_then(|v| brain::OptimizerSpec::from_json(&v).map_err(|e| format!("{ACTION}: {e}")))).transpose()?;
         let schedule = params.schedule.as_deref().map(|t| document("schedule", t).and_then(|v| brain::Schedule::from_json(&v).map_err(|e| format!("{ACTION}: {e}")))).transpose()?;
-        Ok(Request { params, data, objectives, optimizer, schedule, spread, sharding, checkpoint_at, mixture, utility, ensemble, initial_moments })
+        Ok(Request { params, data, objectives, optimizer, schedule, spread, sharding, checkpoint_at, mixture, utility, probes, ensemble, initial_moments })
     }
 
     /// The teacher and the ensemble's further teachers, resolved in the model store.
@@ -560,6 +618,7 @@ pub fn plan(env: &JobEnv, request: &Request, base_dir: &std::path::Path) -> Resu
 fn served_resolved(p: &Params, mut resolved: serde_json::Value) -> serde_json::Value {
     resolved["base"] = json!(p.base);
     resolved["teacher"] = json!(p.teacher);
+    resolved["probes"] = p.probes.as_deref().and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok()).unwrap_or(serde_json::Value::Null);
     resolved["utility"] = p.utility.as_deref().and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok()).unwrap_or(serde_json::Value::Null);
     resolved["ensemble_teachers"] = p.ensemble_teachers.as_deref().and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok()).unwrap_or_else(|| json!([]));
     resolved["cards"] = json!(p.cards);
@@ -674,6 +733,18 @@ pub fn run(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], progre
         }
         run = run.utility_probe(candidates, target, probe.every, probe.sketch_dim);
     }
+    if let Some(probes) = &request.probes {
+        // The first texts of the held-out corpus, bounded as the probe action bounds its probe set.
+        let texts = match &staged.held_out {
+            Some(held_out) => {
+                let path = work.path().join("probe-texts.jsonl");
+                first_lines(held_out, &path, crate::probe::MAX_TEXTS)?;
+                Some(path)
+            }
+            None => None,
+        };
+        run = run.probes(probes.every, texts, probes.induction_rows);
+    }
     if let Some(source) = &request.initial_moments {
         let moments = work.path().join("initial-moments.safetensors");
         job::bring(source, &inv.blobs, env.store.as_ref(), work.staging(), &moments)?;
@@ -735,6 +806,7 @@ pub fn run(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], progre
         }
         entry
     }).collect());
+    report["probes"] = serde_json::Value::Array(outcome.probes.iter().map(|(step, measured)| json!({"step": step, "probe": measured})).collect());
     let resumed = resumable.as_ref().is_some_and(|r| r.resumed);
     report["checkpoints"] = serde_json::Value::Array(outcome.checkpoints.iter().map(|kept| publish_milestone(env, kept, p.install_as.as_deref(), resumed)).collect::<Result<_, _>>()?);
     let mut result = checkpoint_outcome_of(env, &checkpoint, p.install_as.as_deref(), report, resumable.map(|r| (r, outcome.resumed_at)))?;

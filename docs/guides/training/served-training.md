@@ -352,6 +352,27 @@ bytes, nll, bits_per_byte}}}`, `source` the `sha256:` of the text's UTF-8 bytes;
 forward, on the full-parameter build of an architecture whose trainer reads out per-token log-probabilities (the
 qwen3 and qwen35 families today; another is refused by name).
 
+**`probe`** takes one mechanistic probe pass over a base (`brain::MechanisticProbing`; the exact definitions are in
+the `model::probes` documentation). `data` is `{"texts": SRC}` (the blob `texts`), JSONL `{"text", "domain"?}`, at
+most 64 texts; each text, after the separator, gives its first `block` positions (default the smaller of 256 and the
+model's positions, at most 1024) one row, `rows` rows a forward. `induction_rows` rows (default 4, at most 64) of the
+induction set, a random sequence of distinct ordinary tokens repeated once, are drawn from `seed` (random when omitted,
+reported). The report is `{arch, base_digest, reference_digest, block, rows, seed, texts, probe}`, where `probe` holds
+`boundaries` (per residual boundary: `lens_loss`, the logit-lens loss; `activations` `{values, mean, std, kurtosis,
+absmax, dead_fraction}`; `cka_previous`, linear CKA with the boundary before; `cka_reference`, against the same boundary
+of `reference`, a model of the base's architecture probed on the same positions), `attention` (per layer, per head
+`{entropy, previous_token, self_mass, first_token, mean_distance, induction}`, the layer's `induction_max` and its MLP
+activations' statistics), `induction_score` (the largest head's), `gradients` (`{total, layers, other}`, the L2 norms
+of the gradient of the mean probe-text loss; with `gradients`, default on), `spectra` (per linear `{name, rows, cols,
+spectral_norm, frobenius, stable_rank, effective_rank, top}`; with `spectra`, default on), `experts` (per MoE layer
+`{layer, tokens, router_entropy, load, load_max_share, inactive, grad_norm}`, empty for a dense model), `tokens` and
+`cost` (`{forwards, backwards, capture_seconds, attention_seconds, gradient_seconds, spectra_seconds, seconds}`). CKA is
+measured over the first `cka_tokens` real text positions (default 256, at most 1024; 0 for none). A value that could
+not be measured is null, never 0. It runs on the full-parameter build of an architecture whose model offers probe
+seams (qwen3 today; another is refused by name). `pretrain` takes the same passes as it trains with `probes`
+(`{"every": N, "induction_rows"?: R}`, at most 8 passes, over the first 64 held-out texts and R induction rows); its
+report's `probes` lists each `{step, probe}`, and a probed run trains the same weights as an unprobed one.
+
 Every step frame (of every training action) carries `work` (that step's phase seconds, `useful_tokens`,
 `computed_tokens`, `supervised_positions`, `device_peak_bytes`, null when the backend does not account for its
 memory, and `flops`: a `pretrain` step's priced work, the forward and backward of its rows, a recomputed forward and
