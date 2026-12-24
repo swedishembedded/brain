@@ -39,6 +39,19 @@
 //! matrix rule, its orthogonality residual `sqrt(mean((s_i / mean(s) - 1)^2))`
 //! over its singular values `s_i` (0 for an exactly orthogonal update). The
 //! seconds the measurement took are reported with it.
+//!
+//! # Whole-tensor ownership (optimizer-state sharding)
+//!
+//! Under [`crate::zero::Sharding::Optimizer`] a host optimizer is built over a [`TensorOwnership`]: every trained
+//! tensor is owned by exactly one rank of the data-parallel group (the largest tensors first, each to the rank holding
+//! the fewest elements so far, ties to the lower rank: a pure function of the tensors' sizes and the world size, so
+//! every rank computes the same layout). Only the owner keeps the tensor's rule state and updates it; a matrix rule
+//! such as Muon needs the whole matrix in one place for its Newton-Schulz orthogonalization, which a flat ZeRO slice
+//! would cut. Every rank still holds every reduced gradient (the step all-reduces them, as ZeRO-1 does), so the global
+//! clip is computed alike everywhere; after the owners' updates each rank broadcasts the values it updated, one
+//! payload per owning rank, and every rank writes them back. The values the owner computed are the ones a replicated
+//! run computes on every rank, so the sharded run ends where the replicated one ends. Diagnostics are not taken
+//! under ownership (each rank sees only its own tensors' updates).
 
 use std::io;
 
@@ -487,6 +500,41 @@ enum TensorState {
     Element(Box<StreamedOptimizer<BlockStateStorage<MemBacking>>>),
     /// Created at the tensor's first update (a rule may read the weight then).
     Matrix(Option<MatrixState>),
+    /// Owned by another rank ([`TensorOwnership`]): no state here, updated there.
+    Elsewhere,
+}
+
+/// Which rank of a data-parallel group owns each trained tensor of a host optimizer (see the module docs).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TensorOwnership {
+    pub world: usize,
+    pub rank: usize,
+    /// The owning rank of each tensor, in the optimizer's tensor order.
+    pub owners: Vec<usize>,
+}
+
+impl TensorOwnership {
+    /// The whole-tensor layout of `sizes` (elements per tensor, in order) over `world` ranks, as seen by `rank`:
+    /// largest tensors first, each to the least-loaded rank, ties to the earlier tensor and the lower rank.
+    pub fn whole_tensors(sizes: &[usize], world: usize, rank: usize) -> Result<TensorOwnership, String> {
+        if world == 0 || rank >= world {
+            return Err(format!("rank {rank} is not one of a world of {world}"));
+        }
+        let mut order: Vec<usize> = (0..sizes.len()).collect();
+        order.sort_by(|&a, &b| sizes[b].cmp(&sizes[a]).then(a.cmp(&b)));
+        let mut load = vec![0usize; world];
+        let mut owners = vec![0usize; sizes.len()];
+        for i in order {
+            let owner = (0..world).min_by_key(|&r| (load[r], r)).expect("a world of at least one rank");
+            owners[i] = owner;
+            load[owner] += sizes[i];
+        }
+        Ok(TensorOwnership { world, rank, owners })
+    }
+
+    fn owns(&self, i: usize) -> bool {
+        self.owners[i] == self.rank
+    }
 }
 
 /// The host optimizer of a [`OptimizerSpec`] (see the module docs).
@@ -495,6 +543,8 @@ pub struct HostOptimizer {
     params: Vec<ResolvedParam>,
     states: Vec<TensorState>,
     seed: u64,
+    /// `Some` under optimizer-state sharding: this rank updates only the tensors it owns.
+    ownership: Option<TensorOwnership>,
 }
 
 impl HostOptimizer {
@@ -517,9 +567,32 @@ impl HostOptimizer {
     /// The host optimizer of `spec` over `params` (resolved by [`OptimizerSpec::resolve`] or `resolve_unroled`);
     /// `seed` keys any stochastic rounding of element-wise state (none for its f32 state).
     pub fn new(spec: OptimizerSpec, params: Vec<ResolvedParam>, seed: u64) -> Result<HostOptimizer, String> {
+        HostOptimizer::build(spec, params, seed, None)
+    }
+
+    /// The host optimizer of `spec` over `params` as rank `rank` of a data-parallel group of `world` that shards its
+    /// optimizer state by whole tensors ([`TensorOwnership::whole_tensors`]): this rank keeps state for, and updates,
+    /// only the tensors it owns, and [`Self::step_owned`] hands every rank the owners' values. Diagnostics are refused
+    /// (each rank would measure only its own tensors).
+    pub fn new_owned(spec: OptimizerSpec, params: Vec<ResolvedParam>, seed: u64, world: usize, rank: usize) -> Result<HostOptimizer, String> {
+        if spec.diagnostics_every > 0 {
+            return Err("optimizer diagnostics measure every tensor's update on one rank; under optimizer-state sharding each rank updates only the tensors it owns, so diagnostics are not taken there".into());
+        }
+        let ownership = TensorOwnership::whole_tensors(&params.iter().map(ResolvedParam::numel).collect::<Vec<_>>(), world, rank)?;
+        HostOptimizer::build(spec, params, seed, Some(ownership))
+    }
+
+    /// The tensor ownership this optimizer updates under, `None` when it updates every tensor.
+    pub fn ownership(&self) -> Option<&TensorOwnership> {
+        self.ownership.as_ref()
+    }
+
+    fn build(spec: OptimizerSpec, params: Vec<ResolvedParam>, seed: u64, ownership: Option<TensorOwnership>) -> Result<HostOptimizer, String> {
         let states = params
             .iter()
-            .map(|p| match p.rule {
+            .enumerate()
+            .map(|(i, p)| match p.rule {
+                _ if ownership.as_ref().is_some_and(|o| !o.owns(i)) => Ok(TensorState::Elsewhere),
                 RuleChoice::Matrix(_) => Ok(TensorState::Matrix(None)),
                 RuleChoice::Element(rule) => {
                     let row_len = matches!(rule, Rule::Adafactor { .. }).then(|| p.matrix().map(|m| m.cols)).flatten();
@@ -532,7 +605,7 @@ impl HostOptimizer {
                 }
             })
             .collect::<Result<Vec<_>, String>>()?;
-        Ok(HostOptimizer { spec, params, states, seed })
+        Ok(HostOptimizer { spec, params, states, seed, ownership })
     }
 
     pub fn spec(&self) -> &OptimizerSpec {
@@ -560,6 +633,9 @@ impl HostOptimizer {
         let mut measured = std::time::Duration::ZERO;
         let mut groups: Vec<(String, GroupAccumulator)> = Vec::new();
         for (i, g) in grads.iter().enumerate() {
+            if matches!(self.states[i], TensorState::Elsewhere) {
+                continue;
+            }
             let p = self.params[i].clone();
             let rule = p.rule.with_weight_decay(p.rule.weight_decay() * wd_factor).map_err(io::Error::other)?;
             let lr_eff = lr * p.lr_scale;
@@ -600,6 +676,43 @@ impl HostOptimizer {
         Ok(HostStep { grad_norm, diagnostics })
     }
 
+    /// [`Self::step`] under whole-tensor ownership: this rank updates the tensors it owns from the reduced gradients
+    /// every rank holds, then every owning rank in turn broadcasts its updated values over `group` (one payload per
+    /// owner, its tensors in order) and every other rank writes them into `model`. Every rank of the group makes the
+    /// same call. A transport failure part way leaves some tensors updated on some ranks: the run then ends as the
+    /// job's failure, and the job restarts from its last committed generation.
+    #[allow(clippy::too_many_arguments)] // `step`'s scalars plus the group and this rank
+    pub fn step_owned(&mut self, model: &dyn HostParams, group: &dyn crate::Collective, rank: usize, t: u32, lr: f32, wd_factor: f32, clip: Option<f32>, extra_scale: f32) -> Result<HostStep, crate::collective::CollectiveError> {
+        use crate::collective::{CollectiveError, Payload};
+        let ownership = self.ownership.clone().ok_or_else(|| CollectiveError::Transport("step_owned: this host optimizer updates every tensor; it was not built with an ownership".into()))?;
+        if (ownership.world, ownership.rank) != (group.world_size(), rank) {
+            return Err(CollectiveError::Transport(format!("the optimizer owns tensors as rank {} of {}, the group is rank {rank} of {}", ownership.rank, ownership.world, group.world_size())));
+        }
+        let host = self.step(model, t, lr, wd_factor, clip, extra_scale).map_err(|e| CollectiveError::Transport(format!("host update: {e}")))?;
+        for owner in 0..ownership.world {
+            let owned: Vec<usize> = (0..self.params.len()).filter(|&i| ownership.owners[i] == owner).collect();
+            if owned.is_empty() {
+                continue;
+            }
+            let local = if owner == rank { owned.iter().flat_map(|&i| model.read_weight(&self.params[i].name)).collect() } else { Vec::new() };
+            let values = pollster::block_on(group.broadcast(rank, Payload::f32(local), owner))?.data;
+            if owner == rank {
+                continue;
+            }
+            let expected: usize = owned.iter().map(|&i| self.params[i].numel()).sum();
+            if values.len() != expected {
+                return Err(CollectiveError::Transport(format!("rank {owner} broadcast {} updated values, its tensors hold {expected}", values.len())));
+            }
+            let mut at = 0;
+            for &i in &owned {
+                let n = self.params[i].numel();
+                model.write_weight(&self.params[i].name, &values[at..at + n]);
+                at += n;
+            }
+        }
+        Ok(host)
+    }
+
     /// Tensor `i`'s first state slot (its momentum), when its rule keeps one.
     fn momentum(&mut self, i: usize) -> io::Result<Option<Vec<f32>>> {
         let numel = self.params[i].numel();
@@ -617,6 +730,7 @@ impl HostOptimizer {
                 Ok(Some(out))
             }
             TensorState::Matrix(state) => Ok(state.as_ref().map(|s| s.slots[0].clone())),
+            TensorState::Elsewhere => Ok(None),
         }
     }
 
@@ -640,17 +754,21 @@ impl HostOptimizer {
                     opt.export_factored(&mut bytes)?;
                     bytes
                 }
-                TensorState::Matrix(None) => Vec::new(),
+                TensorState::Matrix(None) | TensorState::Elsewhere => Vec::new(),
                 TensorState::Matrix(Some(state)) => state.to_bytes(),
             };
             blobs.push((self.params[i].name.clone(), blob));
         }
-        let header = serde_json::json!({
+        let mut header = serde_json::json!({
             "format": STATE_FORMAT,
             "applied": applied,
             "optimizer": self.spec.to_json(),
             "tensors": blobs.iter().map(|(name, blob)| serde_json::json!({"name": name, "bytes": blob.len()})).collect::<Vec<_>>(),
         });
+        // Absent for an optimizer that updates every tensor, so its states keep their bytes.
+        if let Some(ownership) = &self.ownership {
+            header["ownership"] = serde_json::json!(ownership);
+        }
         let header = serde_json::to_vec(&header).map_err(io::Error::other)?;
         let mut out = Vec::with_capacity(8 + header.len() + blobs.iter().map(|(_, b)| b.len()).sum::<usize>());
         out.extend_from_slice(&(header.len() as u64).to_le_bytes());
@@ -672,8 +790,13 @@ impl HostOptimizer {
         if header["applied"] != applied {
             return Err(bad(format!("saved after {} updates, the run resumes after {applied}", header["applied"])));
         }
-        if header["optimizer"] != self.spec.to_json() {
+        if header["optimizer"] != checkpoint::st::as_stored(&self.spec.to_json()) {
             return Err(bad("saved by a different optimizer".into()));
+        }
+        let saved_ownership: Option<TensorOwnership> = header.get("ownership").map(|o| serde_json::from_value(o.clone())).transpose().map_err(|e| bad(format!("an unreadable tensor ownership: {e}")))?;
+        if saved_ownership != self.ownership {
+            let describe = |o: &Option<TensorOwnership>| o.as_ref().map_or("every tensor on every rank".to_string(), |o| format!("whole tensors owned over {} ranks, as rank {}", o.world, o.rank));
+            return Err(bad(format!("saved with {}, this run holds {}: an optimizer-sharded host state resumes only on the layout it was saved by", describe(&saved_ownership), describe(&self.ownership))));
         }
         let tensors = header["tensors"].as_array().ok_or_else(|| bad("no tensor list".into()))?;
         if tensors.len() != self.params.len() || tensors.iter().zip(&self.params).any(|(t, p)| t["name"] != p.name.as_str()) {
@@ -686,6 +809,8 @@ impl HostOptimizer {
             at += n;
             let numel = self.params[i].numel();
             match &mut self.states[i] {
+                TensorState::Elsewhere if blob.is_empty() => {}
+                TensorState::Elsewhere => return Err(bad(format!("{}: state saved for a tensor another rank owns", self.params[i].name))),
                 TensorState::Element(opt) => {
                     let slots = opt.rule().slots().len();
                     if blob.len() < 4 * slots * numel {
@@ -940,6 +1065,58 @@ mod tests {
             }
             assert_eq!(model.read_weight(&p.name), w, "{}", p.name);
         }
+    }
+
+    /// Spec (B-028): under optimizer-state sharding each tensor is owned whole by one rank (a balanced layout every
+    /// rank computes alike); two in-process ranks, each updating only what it owns with Muon on the hidden matrices
+    /// and broadcasting it, end with the values one optimizer updating everything reaches; each rank keeps state for
+    /// its own tensors only, and its state resumes only on the layout it was saved by.
+    #[test]
+    fn owned_tensors_updated_on_their_rank_and_broadcast_equal_the_unsharded_step() {
+        let owners = TensorOwnership::whole_tensors(&[32, 16, 24, 4, 4], 2, 0).unwrap();
+        assert_eq!(owners.owners, [0, 1, 1, 0, 0], "largest first, each to the least-loaded rank");
+        let s = spec(serde_json::json!({"rule": "muon", "weight_decay": 0.01, "groups": [
+            {"role": "tied", "rule": "adamw", "lr_scale": 0.5}, {"role": "vector", "rule": "adamw"}, {"role": "bias", "rule": "adamw"}]}));
+        let params = decoder();
+        let resolved = s.resolve(&params).unwrap();
+        let values: BTreeMap<String, Vec<f32>> = params.iter().enumerate().map(|(i, p)| (p.name.clone(), filler(p.numel(), 10 + i as u64))).collect();
+        let grads: BTreeMap<String, Vec<f32>> = params.iter().enumerate().map(|(i, p)| (p.name.clone(), filler(p.numel(), 50 + i as u64))).collect();
+        let reference = Params { values: RefCell::new(values.clone()), grads: grads.clone() };
+        let mut whole = HostOptimizer::new(s.clone(), resolved.clone(), 1).unwrap();
+        for t in 1..=3 {
+            whole.step(&reference, t, 0.01, 1.0, Some(0.5), 1.0).unwrap();
+        }
+        let group = crate::collective::HostCollective::new(2);
+        let dir = brain_testutil::Scratch::dir("owned-host-optimizer");
+        let ranks: Vec<BTreeMap<String, Vec<f32>>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..2)
+                .map(|rank| {
+                    let (s, resolved, values, grads, group, dir) = (s.clone(), resolved.clone(), values.clone(), grads.clone(), group.clone(), dir.path().to_path_buf());
+                    scope.spawn(move || {
+                        let model = Params { values: RefCell::new(values), grads };
+                        let mut host = HostOptimizer::new_owned(s.clone(), resolved.clone(), 1, 2, rank).unwrap();
+                        for t in 1..=3 {
+                            host.step_owned(&model, &*group, rank, t, 0.01, 1.0, Some(0.5), 1.0).unwrap();
+                        }
+                        let path = dir.join(format!("rank{rank}.hostopt"));
+                        host.save(&path, 3).unwrap();
+                        let mut again = HostOptimizer::new_owned(s.clone(), resolved.clone(), 1, 2, rank).unwrap();
+                        again.restore(&path, 3).unwrap();
+                        let other = HostOptimizer::new_owned(s.clone(), resolved.clone(), 1, 2, 1 - rank).unwrap().restore(&path, 3).unwrap_err().to_string();
+                        assert!(other.contains("resumes only on the layout it was saved by"), "{other}");
+                        let unowned = HostOptimizer::new(s, resolved, 1).unwrap().restore(&path, 3).unwrap_err().to_string();
+                        assert!(unowned.contains("whole tensors owned over 2 ranks"), "{unowned}");
+                        model.values.into_inner()
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let expected = reference.values.into_inner();
+        assert_eq!(ranks[0], expected, "rank 0 holds the unsharded run's values");
+        assert_eq!(ranks[1], expected, "rank 1 holds the unsharded run's values");
+        let diagnosed = OptimizerSpec { diagnostics_every: 1, ..s.clone() };
+        assert!(HostOptimizer::new_owned(diagnosed, resolved, 1, 2, 0).is_err(), "diagnostics are refused under ownership");
     }
 
     /// Spec: the host optimizer's state saves and restores exactly, element-wise (Adafactor's factored statistics

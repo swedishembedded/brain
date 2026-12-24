@@ -56,6 +56,9 @@ pub enum StepPhase {
     Reduced,
     /// The optimizer step is applied on this rank.
     Applied,
+    /// Part way through writing this rank's exact-resume state of the step: the optimizer state beside the resume file
+    /// is written, the resume file is not (a generation with no resume file is no rank's state).
+    StateWriting,
     /// This rank's exact-resume state of the step is durable.
     StateSaved,
     /// The step's generation is committed (every rank's state named in rank 0's manifest).

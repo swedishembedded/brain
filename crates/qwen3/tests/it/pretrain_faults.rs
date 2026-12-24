@@ -69,6 +69,19 @@ fn job(root: &Path, name: &str, data: &Path) -> FaultJob {
     FaultJob::new(root.join(name), &format!("qwen3-pretrain-faults-{name}"), 2, false, CHILD, vec![format!("--data={}", data.display())]).unwrap()
 }
 
+/// A job whose ranks train with Muon on the hidden matrices (AdamW on the rest) under optimizer-state sharding: each
+/// tensor updated on the rank that owns it, then broadcast (B-028), so a step's update is a collective of its own.
+fn muon_job(root: &Path, name: &str, data: &Path) -> FaultJob {
+    FaultJob::new(root.join(name), &format!("qwen3-pretrain-faults-{name}"), 2, false, CHILD, vec![format!("--data={}", data.display()), "--muon-sharded".to_string()]).unwrap()
+}
+
+/// The optimizer of a `--muon-sharded` rank.
+fn muon() -> model::optimizer::OptimizerSpec {
+    model::optimizer::OptimizerSpec::from_json(&serde_json::json!({"rule": "muon", "weight_decay": 0.01, "groups": [
+        {"role": "vector", "rule": "adamw"}, {"role": "tied", "rule": "adamw"}]}))
+    .unwrap()
+}
+
 type Weights = Vec<(String, Vec<f32>)>;
 
 fn final_weights(job: &FaultJob, rank: usize) -> Weights {
@@ -78,7 +91,11 @@ fn final_weights(job: &FaultJob, rank: usize) -> Weights {
 
 /// Lose a rank to `fault`, check what the failure left, restart the job and compare it with `reference`.
 fn lose_and_restart(root: &Path, data: &Path, name: &str, fault: &str, survivor_may_apply: bool, reference: &Weights) {
-    let job = job(root, name, data);
+    lose_and_restart_job(job(root, name, data), name, fault, survivor_may_apply, reference, &|_| {});
+}
+
+/// [`lose_and_restart`] of `job`, with `left` checking what the failed attempt left before the restart.
+fn lose_and_restart_job(job: FaultJob, name: &str, fault: &str, survivor_may_apply: bool, reference: &Weights, left: &dyn Fn(&FaultJob)) {
     let status = job.run(0, &[None, Some(fault)]);
     assert_eq!(status[0], Some(RESTART_STATUS), "{name}: the survivor exits with the restart status; log:\n{}", job.log(0, 0));
     assert_ne!(status[1], Some(0), "{name}: the faulty rank did not finish");
@@ -100,6 +117,7 @@ fn lose_and_restart(root: &Path, data: &Path, name: &str, fault: &str, survivor_
         })
         .collect();
     assert_eq!(weights[0], weights[1], "{name}: every rank's committed state holds the same weights");
+    left(&job);
 
     let status = job.run(1, &[None, None]);
     assert_eq!(status, [Some(0), Some(0)], "{name}: the restarted job completes; logs:\n{}\n{}", job.log(0, 1), job.log(1, 1));
@@ -125,6 +143,33 @@ fn a_pretraining_job_that_loses_a_rank_commits_no_partial_step_and_resumes_where
     lose_and_restart(root.path(), &data, "killed-in-all-reduce", "kill-in-reduce", false, &reference);
     lose_and_restart(root.path(), &data, "killed-after-agreement", "kill-after-agreement", true, &reference);
     lose_and_restart(root.path(), &data, "killed-before-commit", "kill-after-state-saved", true, &reference);
+}
+
+/// Spec (B-035): the same job under Muon with optimizer-state sharding loses a rank during the optimizer step and
+/// during the checkpoint write. Killed inside the step's update (in the broadcast of the owners' updated tensors,
+/// after the first owner's values were exchanged: some tensors updated on some ranks), the survivor fails the step
+/// without reporting it applied; killed part way through writing its state of the step (its optimizer state written,
+/// its resume file not), the generation stays uncommitted although the survivor's own state of it is durable. In both
+/// the newest commit is the step before, every rank's file of it verifies with the same weights, and the restarted job
+/// ends on the uninterrupted run's weights bit for bit.
+#[brain_testutil::test]
+fn a_pretraining_job_that_loses_a_rank_in_its_optimizer_step_or_checkpoint_write_resumes_where_it_would_have_been() {
+    let root = brain_testutil::Scratch::dir("brain-qwen3-pretrain-step-faults");
+    let data = corpus_dataset(root.path());
+    let reference = {
+        let job = muon_job(root.path(), "muon-reference", &data);
+        assert_eq!(job.run(0, &[None, None]), [Some(0), Some(0)], "the uninterrupted run; logs:\n{}\n{}", job.log(0, 0), job.log(1, 0));
+        let weights = final_weights(&job, 0);
+        assert!(final_weights(&job, 1) == weights, "the replicas agree");
+        weights
+    };
+    let unapplied = |job: &FaultJob| assert!(!job.phases(0).contains(&format!("applied {FAULT_STEP}\n")), "the survivor's update of step {FAULT_STEP} did not complete: {}", job.phases(0));
+    lose_and_restart_job(muon_job(root.path(), "killed-in-update", &data), "killed-in-update", "kill-in-broadcast@2", true, &reference, &unapplied);
+    let durable_alone = |job: &FaultJob| {
+        assert!(job.phases(0).contains(&format!("state-saved {FAULT_STEP}\n")), "the survivor's own state of step {FAULT_STEP} is durable: {}", job.phases(0));
+        assert!(!job.phases(1).contains(&format!("state-saved {FAULT_STEP}\n")) && job.phases(1).contains(&format!("state-writing {FAULT_STEP}\n")), "the lost rank died writing its state: {}", job.phases(1));
+    };
+    lose_and_restart_job(muon_job(root.path(), "killed-in-state-write", &data), "killed-in-state-write", "kill-in-state-write", true, &reference, &durable_alone);
 }
 
 /// Spec (PT-B23): a pretraining job stopped after a committed step at two ranks continues at three only as a deliberate
@@ -177,7 +222,8 @@ fn rank_process() {
     let sync = GradSync { collective: &faulty, rank, checkpoint: Some(CheckpointIdentity { job: &context.plan().job, plan: &identity }), observer: Some(&observe) };
     let state = args.dir.join("state.safetensors");
     let out = args.dir.join(format!("replica-{rank}.safetensors"));
-    let opts = opts();
+    // `--muon-sharded`: Muon under optimizer-state sharding, each tensor owned by one rank.
+    let opts = if args.has("muon-sharded") { model::FitOpts { optimizer: Some(muon()), sharding: model::zero::Sharding::Optimizer, ..opts() } } else { opts() };
     let stop_after: Option<u32> = args.flag("stop-after").map(|s| s.parse().expect("--stop-after=N"));
     let mut stop = |report: &model::StepReport| stop_after.is_none_or(|last| report.step < last);
     let previous = args.flag("reshard-from").map(PathBuf::from);

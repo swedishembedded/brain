@@ -168,7 +168,9 @@ pub struct FitOpts {
     pub champion_beta: f32,
     /// The update rule of every trainable tensor and its parameter groups ([`crate::optimizer::OptimizerSpec`]),
     /// run on the host by [`crate::optimizer::HostOptimizer`]. `None` (the default) is the model's own AdamW step
-    /// with [`Self::adam`] and [`Self::weight_decay`]. Part of a run's identity when set.
+    /// with [`Self::adam`] and [`Self::weight_decay`]. Under [`crate::zero::Sharding::Optimizer`] each tensor's state
+    /// lives on the one rank that owns it whole ([`crate::optimizer::TensorOwnership`]); gradient and parameter
+    /// sharding refuse a selected rule by name. Part of a run's identity when set.
     pub optimizer: Option<crate::optimizer::OptimizerSpec>,
     /// The learning-rate and weight-decay schedule ([`crate::schedule::Schedule`]), as factors of [`Self::lr`] and
     /// [`Self::weight_decay`]. `None` (the default) is [`LrSchedule`] from [`Self::lr`], [`Self::min_lr`],
@@ -2352,15 +2354,27 @@ fn host_optimizer_path(path: &Path) -> std::path::PathBuf {
 }
 
 /// The host optimizer of a run with a [`FitOpts::optimizer`], over the model's trainable tensors as its manifest
-/// declares their roles. Refused by name where the update must run elsewhere: a sharded run, a build that keeps its
-/// state off the device, an optimizer-state precision other than f32. A build whose AdamW moments are offloaded to the
-/// host keeps its weights and gradients where the model reads them, and is trained like any other.
-fn host_optimizer<M: Model>(model: &M, opts: &FitOpts, sharded: bool) -> std::io::Result<Option<crate::optimizer::HostOptimizer>> {
+/// declares their roles. Under optimizer-state sharding ([`crate::zero::Sharding::Optimizer`]) it is built over the
+/// group with whole-tensor ownership ([`crate::optimizer::TensorOwnership`]): each tensor updated on the one rank that
+/// owns it, then broadcast. Refused by name where the update must run elsewhere: gradient or parameter sharding (their
+/// flat slices cut a matrix that a shape-aware rule needs whole), a build that keeps its state off the device, an
+/// optimizer-state precision other than f32. A build whose AdamW moments are offloaded to the host keeps its weights
+/// and gradients where the model reads them, and is trained like any other.
+fn host_optimizer<M: Model>(model: &M, opts: &FitOpts, grad_sync: Option<&GradSync<'_>>) -> std::io::Result<Option<crate::optimizer::HostOptimizer>> {
     let Some(spec) = &opts.optimizer else { return Ok(None) };
     let refuse = |why: String| std::io::Error::new(std::io::ErrorKind::Unsupported, format!("optimizer {}: {why}", spec.rule.version()));
-    if sharded {
-        return Err(refuse("a sharded run updates its shards with the sharded AdamW; the host optimizer does not run under sharding".into()));
-    }
+    let owned = match opts.sharding {
+        crate::zero::Sharding::Replicated => None,
+        crate::zero::Sharding::Optimizer => {
+            let sync = grad_sync.ok_or_else(|| refuse("optimizer-state sharding shards over a data-parallel group, and this run has none".into()))?;
+            Some((sync.collective.world_size(), sync.rank))
+        }
+        other => {
+            return Err(refuse(format!(
+                "{other:?} sharding reduce-scatters flat slices that cut a tensor across ranks, and the selected rule updates each tensor whole; shard the optimizer state alone (sharding optimizer), which gives each tensor to one rank"
+            )))
+        }
+    };
     if model.off_device_state().is_some() {
         return Err(refuse("this build keeps its master copies and optimizer state in a layer-streamed state of its own, which runs AdamW".into()));
     }
@@ -2383,7 +2397,12 @@ fn host_optimizer<M: Model>(model: &M, opts: &FitOpts, sharded: bool) -> std::io
         (Err(_), false) => spec.resolve_unroled(&names.iter().map(|n| (n.clone(), model.read_weight(n).len())).collect::<Vec<_>>()),
     }
     .map_err(refuse)?;
-    crate::optimizer::HostOptimizer::new(spec.clone(), params, opts.seed).map(Some).map_err(refuse)
+    match owned {
+        Some((world, rank)) => crate::optimizer::HostOptimizer::new_owned(spec.clone(), params, opts.seed, world, rank),
+        None => crate::optimizer::HostOptimizer::new(spec.clone(), params, opts.seed),
+    }
+    .map(Some)
+    .map_err(refuse)
 }
 
 /// The sharded optimizer a run with [`FitOpts::sharding`] trains through, built over `grad_sync`'s group: every
@@ -2397,6 +2416,11 @@ fn sharded_optimizer<M: Model>(model: &mut M, opts: &FitOpts, grad_sync: Option<
     }
     let refuse = |why: String| std::io::Error::new(std::io::ErrorKind::Unsupported, format!("sharded training ({sharding:?}): {why}"));
     let sync = grad_sync.ok_or_else(|| refuse("it shards over a data-parallel group, and this run has none".into()))?;
+    if sharding != crate::zero::Sharding::Parameters && opts.optimizer.is_some() {
+        // A selected rule shards its state by whole tensors in the host optimizer instead, which refuses gradient
+        // sharding by name ([`host_optimizer`]): nothing sharded is built for it here.
+        return Ok(None);
+    }
     if sharding == crate::zero::Sharding::Parameters {
         // The model gathers, reduces and updates its own units: it must have been built over this group.
         let group = model.parameter_shards().ok_or_else(|| refuse("this model was not built with its parameters sharded (a layer-streamed bf16 resident full fine-tune over the run's group)".into()))?;
@@ -2425,18 +2449,35 @@ fn off_device_dir(path: &Path) -> std::path::PathBuf {
     path.with_extension("offdevice")
 }
 
-/// Write the exact-resume state of a run that has completed `step` steps,
-/// atomically: a crash mid-write leaves the previous state, never half of
-/// this one. A run selecting on held-out loss saves its selection with it:
-/// the watch, the curve and the best parameters so far.
-#[allow(clippy::too_many_arguments)] // the run's position, as `load_train_state` reads it back
 /// The trained tensors `model`'s own optimizer does not hold on the device (`device` are those it does): what a run
 /// whose host optimizer updates every trained tensor saves the values of beside the device-held ones.
 fn host_only_params<M: Model>(model: &M, device: &[String]) -> Vec<String> {
     model.param_names().into_iter().filter(|n| !device.contains(n)).collect()
 }
 
-fn save_train_state<M: Model>(model: &M, path: &Path, step: u32, applied: u32, rng: &Rng, opts: &FitOpts, identity: &serde_json::Value, selection: Option<&Selection>, cursor: Option<serde_json::Value>, zero: Option<&crate::zero::ZeroOptimizer>, host: Option<&mut crate::optimizer::HostOptimizer>, ledger: &crate::runctl::RunLedger) -> std::io::Result<()> {
+/// Write the exact-resume state of a run that has completed `step` steps,
+/// atomically: a crash mid-write leaves the previous state, never half of
+/// this one. A run selecting on held-out loss saves its selection with it:
+/// the watch, the curve and the best parameters so far. `writing` is told once
+/// the optimizer state beside the resume file is written and the resume file
+/// is not yet (the fault harness kills a rank there,
+/// [`crate::jobfault::StepPhase::StateWriting`]).
+#[allow(clippy::too_many_arguments)] // the run's position, as `load_train_state` reads it back
+fn save_train_state<M: Model>(
+    model: &M,
+    path: &Path,
+    step: u32,
+    applied: u32,
+    rng: &Rng,
+    opts: &FitOpts,
+    identity: &serde_json::Value,
+    selection: Option<&Selection>,
+    cursor: Option<serde_json::Value>,
+    zero: Option<&crate::zero::ZeroOptimizer>,
+    host: Option<&mut crate::optimizer::HostOptimizer>,
+    ledger: &crate::runctl::RunLedger,
+    writing: Option<&dyn Fn()>,
+) -> std::io::Result<()> {
     let names = model.optimized_params().ok_or_else(|| std::io::Error::other("exact resume: this model does not expose its optimizer state"))?;
     let mut tensors: Vec<(String, Vec<u64>, Vec<f32>)> = Vec::with_capacity(names.len() * 4);
     for name in &names {
@@ -2496,6 +2537,9 @@ fn save_train_state<M: Model>(model: &M, path: &Path, step: u32, applied: u32, r
     } else if let Some(host) = model.optimizer_parts().filter(|p| !host_owned && !p.store.offload.is_empty()) {
         // The moments of an offloaded store live in its host optimizer: committed beside the resume file the same way.
         host.optim.host_commit(host.gpu, host.store, &optim::checkpoint::CheckpointDir::new(off_device_dir(path))?, applied)?;
+    }
+    if let Some(writing) = writing {
+        writing();
     }
     // save_safetensors writes a per-process temporary, syncs it and renames it
     // into place durably, so a crash or a power loss leaves the previous state.
@@ -2908,7 +2952,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
     model.set_pipeline_schedule(opts.pipeline_schedule).map_err(|why| std::io::Error::new(std::io::ErrorKind::Unsupported, format!("{}: {why}", std::any::type_name::<M>())))?;
     // A sharded run's optimizer takes the parameters over first: it refuses a parameter precision of its own accord.
     let mut zero = sharded_optimizer(&mut model, opts, grad_sync.as_ref())?;
-    let mut host = host_optimizer(&model, opts, zero.is_some() || parameter_sharded)?;
+    let mut host = host_optimizer(&model, opts, grad_sync.as_ref())?;
     // The tokens each applied update was drawn over, for a schedule indexed by tokens: rows x block x accumulation x
     // ranks, the same on every rank.
     let tokens_per_update = u64::from(opts.batch_size) * u64::from(opts.block_size) * u64::from(opts.grad_accum.max(1)) * grad_sync.as_ref().map_or(1, |s| s.collective.world_size() as u64);
@@ -3081,7 +3125,8 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
                 let completed = $completed;
                 match (&generations, &grad_sync) {
                     (Some(g), Some(sync)) => {
-                        save_train_state(&model, &g.path(completed), completed, applied, &rng, opts, &identity, Some(&selection), obj.cursor(), zero.as_ref(), host.as_mut(), &ledger)?;
+                        let writing = sync.observer.map(|observe| move || observe(crate::jobfault::StepPhase::StateWriting, completed));
+                        save_train_state(&model, &g.path(completed), completed, applied, &rng, opts, &identity, Some(&selection), obj.cursor(), zero.as_ref(), host.as_mut(), &ledger, writing.as_ref().map(|w| w as &dyn Fn()))?;
                         if let Some(observe) = sync.observer {
                             observe(crate::jobfault::StepPhase::StateSaved, completed);
                         }
@@ -3090,7 +3135,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
                             observe(crate::jobfault::StepPhase::Committed, completed);
                         }
                     }
-                    _ => save_train_state(&model, state, completed, applied, &rng, opts, &identity, Some(&selection), obj.cursor(), zero.as_ref(), host.as_mut(), &ledger)?,
+                    _ => save_train_state(&model, state, completed, applied, &rng, opts, &identity, Some(&selection), obj.cursor(), zero.as_ref(), host.as_mut(), &ledger, None)?,
                 }
                 obj.state_saved(completed);
             }
@@ -3279,7 +3324,12 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
                         applied += 1;
                         match host.as_mut() {
                             Some(host) => {
-                                host_step = host.step(&ModelParams(&model), applied, lr, wd_factor, clip, scale)?;
+                                host_step = match (host.ownership().is_some(), &grad_sync) {
+                                    // Each rank updates the tensors it owns and broadcasts them: a failure part way is the
+                                    // job's, and the job restarts from its last commit.
+                                    (true, Some(sync)) => health.guarded(step + 1, "owned host update and broadcast", || host.step_owned(&ModelParams(&model), sync.collective, sync.rank, applied, lr, wd_factor, clip, scale))?,
+                                    _ => host.step(&ModelParams(&model), applied, lr, wd_factor, clip, scale)?,
+                                };
                                 if opts.objectives.has_heads() {
                                     // The auxiliary heads are not model tensors: they take their own AdamW at the run's
                                     // rate and the spec's default decay, clipped on their own norm, as on the device path.

@@ -41,25 +41,29 @@ pub enum Fault {
     KillAfterAgreement,
     /// `kill-after-state-saved`: aborts once this rank's state of the step is durable, before the commit.
     KillAfterStateSaved,
+    /// `kill-in-state-write`: aborts part way through writing this rank's state of the step: its optimizer state is
+    /// written, its resume file is not.
+    KillInStateWrite,
 }
 
 impl Fault {
     /// Parse a fault's spelling (the variants' documentation). Operations: `reduce` (an all-reduce), `all-gather`,
-    /// `reduce-scatter`.
+    /// `reduce-scatter`, `broadcast`.
     pub fn parse(spec: &str) -> Result<Fault, String> {
         let in_op = |rest: &str| -> Result<(String, u32), String> {
             let (op, nth) = match rest.split_once('@') {
                 Some((op, n)) => (op, n.parse::<u32>().map_err(|e| format!("fault {spec:?}: call number {n:?}: {e}"))?),
                 None => (rest, 1),
             };
-            if !["reduce", "all-gather", "reduce-scatter"].contains(&op) || nth == 0 {
-                return Err(format!("fault {spec:?}: no operation {op:?} call {nth} (reduce, all-gather or reduce-scatter, from 1)"));
+            if !["reduce", "all-gather", "reduce-scatter", "broadcast"].contains(&op) || nth == 0 {
+                return Err(format!("fault {spec:?}: no operation {op:?} call {nth} (reduce, all-gather, reduce-scatter or broadcast, from 1)"));
             }
             Ok((op.to_string(), nth))
         };
         match spec {
             "kill-after-agreement" => Ok(Fault::KillAfterAgreement),
             "kill-after-state-saved" => Ok(Fault::KillAfterStateSaved),
+            "kill-in-state-write" => Ok(Fault::KillInStateWrite),
             _ => {
                 if let Some(rest) = spec.strip_prefix("kill-in-") {
                     let (op, nth) = in_op(rest)?;
@@ -143,13 +147,14 @@ impl FaultyCollective {
         let name = match phase {
             StepPhase::Reduced => "reduced",
             StepPhase::Applied => "applied",
+            StepPhase::StateWriting => "state-writing",
             StepPhase::StateSaved => "state-saved",
             StepPhase::Committed => "committed",
         };
         writeln!(self.phases.lock().expect("phases"), "{name} {step}").expect("the phase log");
         if step == self.fault_step {
             match (&self.fault, phase) {
-                (Some(Fault::KillAfterAgreement), StepPhase::Reduced) | (Some(Fault::KillAfterStateSaved), StepPhase::StateSaved) => std::process::abort(),
+                (Some(Fault::KillAfterAgreement), StepPhase::Reduced) | (Some(Fault::KillAfterStateSaved), StepPhase::StateSaved) | (Some(Fault::KillInStateWrite), StepPhase::StateWriting) => std::process::abort(),
                 _ => {}
             }
         }
@@ -177,6 +182,7 @@ impl Collective for FaultyCollective {
         self.inner.reduce_scatter(rank, local)
     }
     fn broadcast<'a>(&'a self, rank: usize, local: Payload, root: usize) -> CollectiveFuture<'a, Payload> {
+        self.enter("broadcast", false);
         self.inner.broadcast(rank, local, root)
     }
     fn all_reduce_device<'a>(&'a self, rank: usize, gpu: &'a gpu_core::Gpu, bufs: &'a [(&'a gpu_core::DeviceBuffer, u64)], dtype: gpu_core::CollectiveDtype, scale: f32) -> CollectiveFuture<'a, bool> {

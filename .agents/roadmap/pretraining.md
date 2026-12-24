@@ -679,6 +679,17 @@ Done (WP-02 token data, data part of WP-09):
   applying an unagreed step, the newest committed generation is the step before with equal, verifying files on both
   ranks, and the restarted job ends on the uninterrupted run's weights bit for bit (`qwen3`
   `it::pretrain_faults`, the shared `conformance_faults` harness).
+- PT-B23 matrix rules under optimizer-state sharding (B-028, 2026-12-24): `optimizer::TensorOwnership` gives every
+  trained tensor whole to one rank (largest first, each to the least-loaded rank, ties to the lower rank: a pure
+  function of the sizes and the world); `HostOptimizer::new_owned` keeps rule state for the owned tensors only and
+  `step_owned` updates them from the reduced gradients every rank holds, then each owner broadcasts its updated values
+  and every rank writes them back. A host state saved under ownership records it and resumes only on that layout. The
+  fit loop builds it for `Sharding::Optimizer` with a selected rule; gradient and parameter sharding refuse a selected
+  rule by name (their flat slices cut a matrix Muon orthogonalizes whole); diagnostics are refused under ownership.
+  Tests: `model` lib `optimizer::tests::owned_tensors_updated_on_their_rank_and_broadcast_equal_the_unsharded_step`
+  (two in-process ranks, Muon plus AdamW groups, three steps: equal to one optimizer updating everything), `sdk`
+  `it::pretrain_ranks::muon_under_optimizer_state_sharding_*` (through `Pretrain`, within the reduction band of the
+  replicated group, ranks bit-identical, gradient sharding refused).
 - Exact resume compares a saved header with the value it would read back (`checkpoint::st::as_stored`), not the value
   built in memory (2026-12-24): serde_json parses floats exactly only when a crate in the build enables
   `float_roundtrip`, so a binary without one (the `qwen3` test binary) refused its own state of a run with AdamW's
@@ -689,6 +700,13 @@ Done (WP-02 token data, data part of WP-09):
   `HostGroup` routes every all-to-all through the star, ring plans included. Test: `model` lib
   `netcollective::tests::net_all_to_all_delivers_each_part_to_its_rank_in_sender_order` (three loopback ranks, empty
   parts included, equal to the in-process transport). The expert-parallel backward exists (`moe::ep::moe_ep_bwd`).
+- PT-B23 fault cases inside the optimizer step and the checkpoint write (B-035, 2026-12-24): the fault harness
+  injects `kill-in-broadcast@N` (the owners' broadcast of a step's updated tensors) and `kill-in-state-write` (a new
+  `StepPhase::StateWriting`: the optimizer state beside the resume file written, the resume file not). Test: `qwen3`
+  `it::pretrain_faults::a_pretraining_job_that_loses_a_rank_in_its_optimizer_step_or_checkpoint_write_*` (two
+  processes, Muon under optimizer-state sharding: killed in the update the survivor does not report the step applied;
+  killed writing its state the generation stays uncommitted although the survivor's own state is durable; in both the
+  newest commit is the step before and the restart ends bit for bit on the uninterrupted run).
 - PT-B23 served reshard of `full_train` and of a multi-server job (B-034, 2026-12-24): `full_train` opens its run
   through `runs::open_resharding` and hands each rank `Run::reshard_rank`. A record's `Layout` keeps the job plan
   identity its ranks were launched with (`plan`, absent for cards alone and in older records) and `ReshardedFrom`
