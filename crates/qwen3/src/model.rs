@@ -992,6 +992,7 @@ struct Tape {
 
 mod edit_seams;
 mod objectives;
+mod probe_seams;
 
 /// The rows copied over the residual stream at one boundary: another model's hidden states after the embedding
 /// ([`Qwen::enable_row_injection`]), or an edit's candidate representations at any boundary
@@ -5674,6 +5675,9 @@ impl model::Model for Qwen {
         Some(self)
     }
     fn edit_seams_mut(&mut self) -> Option<&mut dyn model::editing::EditSeams> {
+        Some(self)
+    }
+    fn probe_seams(&self) -> Option<&dyn model::probes::ProbeSeams> {
         Some(self)
     }
     fn forward(&self) -> f32 {

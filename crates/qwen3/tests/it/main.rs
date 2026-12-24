@@ -98,6 +98,7 @@ mod parity;
 mod peft_export;
 mod pipeline_schedules;
 mod pretrain_faults;
+mod probes;
 mod real_full_ft_precision;
 mod real_resident_full_ft;
 mod replay_sessions;
