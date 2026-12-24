@@ -255,13 +255,12 @@ measures the communication part of C9.
   `qwen3` `it::pretrain_faults`, two processes to three). Open there: the SDK
   and served job layer passing a reshard. The tensor- and expert-parallel dimensions
   whose groups `Grid` already addresses. Expert parallelism has its forward
-  (`model::moe::ep`, Delivered); open there: the backward (the same two
-  exchanges in reverse around a grouped backward, which one device lacks too),
-  the per-layer host read of the counts (size the exchange on the device, or
+  and backward (`model::moe::ep`, Delivered); open there: the per-layer host read of the counts (size the exchange on the device, or
   exchange a worst-case bound), overlap of the exchanges with the shared
   expert and the next layer's attention, per-node dedup of a token sent to
   several experts on one rank (today one row per (token, expert) pair, top-k
   rows per token), a model's forward calling it with the `Grid`'s ep
-  sub-group, the host-star transport (`NetworkCollective` has no all-to-all),
-  and the two-node run (cross-node all-to-all is adapter-bound,
+  sub-group (qwen35moe's training graph does not call it), and the two-node run
+  (the host star's all-to-all is built 2026-12-24: `NetworkCollective::all_to_all_v`,
+  every `HostGroup` all-to-all through the star) (cross-node all-to-all is adapter-bound,
   large-models.md).

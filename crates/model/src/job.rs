@@ -368,8 +368,12 @@ impl Collective for HostGroup {
     fn broadcast<'a>(&'a self, rank: usize, local: Payload, root: usize) -> CollectiveFuture<'a, Payload> {
         self.ops().broadcast(rank, local, root)
     }
+    /// Always through the star: an all-to-all moves distinct parts between every pair, which a ring would only
+    /// relay hop by hop, and the star's coordinator regroups them in one pass.
     fn all_to_all_v<'a>(&'a self, rank: usize, parts: Vec<Payload>) -> CollectiveFuture<'a, Vec<Payload>> {
-        self.ops().all_to_all_v(rank, parts)
+        match self {
+            HostGroup::Star(star) | HostGroup::Ring { star, .. } => star.all_to_all_v(rank, parts),
+        }
     }
     /// Breaks both: the ring's neighbours fail at once, and the star's coordinator sees the member go.
     fn abort(&self, why: &str) {

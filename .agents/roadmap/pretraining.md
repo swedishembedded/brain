@@ -679,6 +679,12 @@ Done (WP-02 token data, data part of WP-09):
   applying an unagreed step, the newest committed generation is the step before with equal, verifying files on both
   ranks, and the restarted job ends on the uninterrupted run's weights bit for bit (`qwen3`
   `it::pretrain_faults`, the shared `conformance_faults` harness).
+- PT-B23 host-star all-to-all (B-030 part, 2026-12-24): `NetworkCollective::all_to_all_v` packs a rank's parts with
+  their lengths into one payload, the coordinator regroups them by destination in sender order and returns each
+  worker its own (two frames per worker per op; a payload whose lengths do not add up is refused); a job's
+  `HostGroup` routes every all-to-all through the star, ring plans included. Test: `model` lib
+  `netcollective::tests::net_all_to_all_delivers_each_part_to_its_rank_in_sender_order` (three loopback ranks, empty
+  parts included, equal to the in-process transport). The expert-parallel backward exists (`moe::ep::moe_ep_bwd`).
 - PT-B23 served reshard of `full_train` and of a multi-server job (B-034, 2026-12-24): `full_train` opens its run
   through `runs::open_resharding` and hands each rank `Run::reshard_rank`. A record's `Layout` keeps the job plan
   identity its ranks were launched with (`plan`, absent for cards alone and in older records) and `ReshardedFrom`

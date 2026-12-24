@@ -402,6 +402,36 @@ impl NetworkCollective {
     }
 }
 
+/// One rank's all-to-all parts as one payload: `world` part lengths (as u32 bit patterns, exact at any length) then
+/// the parts back to back, the layout the in-process transport publishes too.
+fn pack_parts(parts: &[Payload], dtype: Dtype) -> Payload {
+    let mut packed: Vec<f32> = parts.iter().map(|p| f32::from_bits(p.data.len() as u32)).collect();
+    for p in parts {
+        packed.extend_from_slice(&p.data);
+    }
+    Payload::new(dtype, packed)
+}
+
+/// [`pack_parts`] read back into `world` parts, refusing a payload whose lengths do not add up to what it holds (it
+/// arrived off the wire).
+fn unpack_parts(packed: &Payload, world: usize) -> CollectiveResult<Vec<Payload>> {
+    let bad = |why: String| CollectiveError::Transport(format!("an all-to-all payload {why}"));
+    let lens: Vec<usize> = packed.data.get(..world).ok_or_else(|| bad(format!("of {} values holds no {world} part lengths", packed.data.len())))?.iter().map(|v| v.to_bits() as usize).collect();
+    let total = lens.iter().try_fold(world, |acc, &n| acc.checked_add(n)).ok_or_else(|| bad("declares more values than it can hold".into()))?;
+    if total != packed.data.len() {
+        return Err(bad(format!("declares {total} values and holds {}", packed.data.len())));
+    }
+    let mut at = world;
+    Ok(lens
+        .iter()
+        .map(|&n| {
+            let part = Payload::new(packed.dtype, packed.data[at..at + n].to_vec());
+            at += n;
+            part
+        })
+        .collect())
+}
+
 impl Collective for NetworkCollective {
     fn world_size(&self) -> usize {
         self.world
@@ -513,6 +543,41 @@ impl Collective for NetworkCollective {
                 out
             } else {
                 self.round_trip(&local)
+            }
+        })
+    }
+
+    /// The host star's all-to-all: every worker sends the coordinator all its parts in one payload ([`pack_parts`]),
+    /// the coordinator regroups them by destination (each destination's parts in sender order) and sends each worker
+    /// its own, so every rank receives part `j` of sender `j`'s payload at position `j`. Two frames per worker per op;
+    /// the coordinator moves every byte, which is what a star costs.
+    fn all_to_all_v<'a>(&'a self, rank: usize, parts: Vec<Payload>) -> CollectiveFuture<'a, Vec<Payload>> {
+        let world = self.world;
+        Box::pin(async move {
+            check_rank(rank, world)?;
+            if parts.len() != world {
+                return Err(CollectiveError::Transport(format!("rank {rank} passed {} all-to-all parts for {world} ranks", parts.len())));
+            }
+            let dtype = check_dtypes(&parts)?;
+            if world == 1 {
+                return Ok(parts);
+            }
+            if self.rank == 0 {
+                let out = (|| -> CollectiveResult<Vec<Payload>> {
+                    let slots = self.gather_slots(pack_parts(&parts, dtype))?;
+                    check_dtypes(&slots)?;
+                    let sent: Vec<Vec<Payload>> = slots.iter().map(|s| unpack_parts(s, world)).collect::<CollectiveResult<_>>()?;
+                    let to = |r: usize| -> Vec<Payload> { sent.iter().map(|from| from[r].clone()).collect() };
+                    self.scatter(|r| pack_parts(&to(r), dtype))?;
+                    Ok(to(0))
+                })();
+                if let Err(e) = &out {
+                    self.abort_peers(&e.to_string());
+                }
+                out
+            } else {
+                let received = self.round_trip(&pack_parts(&parts, dtype))?;
+                unpack_parts(&received, world)
             }
         })
     }
@@ -664,6 +729,42 @@ mod tests {
         let out = run_net(2, |c, r| c.reduce_scatter(r, Payload::f32(vec![1.0, 2.0, 3.0, 4.0])));
         assert_eq!(out[0].data, vec![2.0, 4.0]);
         assert_eq!(out[1].data, vec![6.0, 8.0]);
+    }
+
+    /// Spec: the star's all-to-all hands rank `i` part `i` of every sender, in sender order, parts of any length
+    /// (empty ones included) arriving exactly; the result is what the in-process transport gives for the same parts.
+    #[test]
+    fn net_all_to_all_delivers_each_part_to_its_rank_in_sender_order() {
+        let world = 3;
+        let part = |from: usize, to: usize| -> Vec<f32> { (0..(from + 2 * to) % 4).map(|i| (100 * from + 10 * to + i) as f32).collect() };
+        let parts = move |r: usize| -> Vec<Payload> { (0..world).map(|to| Payload::f32(part(r, to))).collect() };
+        let out = run_net(world, move |c, r| {
+            Box::pin(async move {
+                let got = c.all_to_all_v(r, parts(r)).await?;
+                let mut flat = vec![got.len() as f32];
+                for p in got {
+                    flat.push(p.data.len() as f32);
+                    flat.extend(p.data);
+                }
+                Ok(Payload::f32(flat))
+            })
+        });
+        let host = crate::collective::HostCollective::new(world);
+        let in_process: Vec<Vec<Payload>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..world).map(|r| { let host = host.clone(); scope.spawn(move || pollster::block_on(host.all_to_all_v(r, parts(r))).unwrap()) }).collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for (r, (row, local)) in out.iter().zip(&in_process).enumerate() {
+            let mut expected = vec![world as f32];
+            for (from, received) in local.iter().enumerate() {
+                expected.push(part(from, r).len() as f32);
+                expected.extend(part(from, r));
+                assert_eq!(received.data, part(from, r), "the in-process transport agrees");
+            }
+            assert_eq!(row.data, expected, "rank {r}");
+        }
+        let wrong = run_net(2, |c, r| Box::pin(async move { Ok(Payload::f32(vec![c.all_to_all_v(r, vec![Payload::f32(vec![1.0])]).await.is_err() as u8 as f32])) }));
+        assert!(wrong.iter().all(|p| p.data == [1.0]), "a rank passing the wrong number of parts is refused before any I/O");
     }
 
     #[test]
