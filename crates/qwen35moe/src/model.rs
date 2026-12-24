@@ -4543,6 +4543,18 @@ impl model::Model for Qwen35 {
     fn read_grad(&self, name: &str) -> Vec<f32> {
         Qwen35::read_grad(self, name)
     }
+    /// Replace a trainable parameter's gradient with the group's mean, as a data-parallel step applies. A tensor
+    /// streamed through a layer window keeps no gradient past its layer, so a streamed build is refused by name.
+    fn write_grad(&self, name: &str, data: &[f32]) -> Result<(), String> {
+        if !model::Model::param_names(self).iter().any(|n| n == name) {
+            return Err(format!("{name}: not a trainable parameter of this qwen35moe model, so it has no gradient to reduce"));
+        }
+        if self.is_streamed(name) {
+            return Err(format!("{name}: streams through a layer window, and no gradient outlives its layer to be reduced"));
+        }
+        self.ps.write_grad(&self.gpu, name, data);
+        Ok(())
+    }
     fn logits_all(&self, tokens: &[u32]) -> Option<Vec<f32>> {
         Some(Qwen35::logits_all(self, tokens))
     }

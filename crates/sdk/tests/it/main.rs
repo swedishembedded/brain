@@ -44,6 +44,7 @@ mod chat_full_finetune_projected;
 mod from_scratch;
 mod from_scratch_chat;
 mod from_scratch_research;
+mod pretrain_ranks;
 mod pretrain_reshard;
 mod pretrain_pipetempo;
 mod chat_pipeline;

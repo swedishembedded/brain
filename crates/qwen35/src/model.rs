@@ -7849,6 +7849,22 @@ impl model::Model for Qwen35 {
     fn read_grad(&self, name: &str) -> Vec<f32> {
         Qwen35::read_grad(self, name)
     }
+    /// Replace a trainable parameter's gradient with the group's mean, as a data-parallel step applies: the resident
+    /// state's buffer for a tensor that state holds, the parameter store's otherwise.
+    fn write_grad(&self, name: &str, data: &[f32]) -> Result<(), String> {
+        if !model::Model::param_names(self).iter().any(|n| n == name) {
+            return Err(format!("{name}: not a trainable parameter of this qwen35 model, so it has no gradient to reduce"));
+        }
+        if let Some(ft) = self.resident.as_ref() {
+            let ft = ft.borrow();
+            if let Some(i) = ft.index_of(name) {
+                ft.write_grad(&self.ops, i, data);
+                return Ok(());
+            }
+        }
+        self.ps.write_grad(&self.gpu, name, data);
+        Ok(())
+    }
     fn device_grads(&self) -> Result<model::DeviceGrads, String> {
         let resident = self.resident.as_ref().map(|ft| ft.borrow());
         model::DeviceGrads::from_store_and_resident(&self.gpu, &self.ps, resident.as_deref(), &model::Model::param_names(self))

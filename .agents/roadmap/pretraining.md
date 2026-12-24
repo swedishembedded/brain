@@ -690,6 +690,12 @@ Done (WP-02 token data, data part of WP-09):
   (two in-process ranks, Muon plus AdamW groups, three steps: equal to one optimizer updating everything), `sdk`
   `it::pretrain_ranks::muon_under_optimizer_state_sharding_*` (through `Pretrain`, within the reduction band of the
   replicated group, ranks bit-identical, gradient sharding refused).
+- PT-B23 data-parallel pretraining beyond qwen3 (B-025, B-027, 2026-12-24): qwen35 and qwen35moe implement
+  `Model::write_grad` (qwen35 into its resident state or the store; qwen35moe refuses a tensor streamed through a
+  layer window by name), so their gradients reduce over the group. `sdk` `it::pretrain_ranks` trains each as two
+  in-process ranks through `Pretrain` (weights and optimizer state bit-identical, unlike the single process over the
+  whole stream) and pretrains a ZeRO-1 and a ZeRO-2 group end to end, landing within 1e-5 relative of the replicated
+  group.
 - Exact resume compares a saved header with the value it would read back (`checkpoint::st::as_stored`), not the value
   built in memory (2026-12-24): serde_json parses floats exactly only when a crate in the build enables
   `float_roundtrip`, so a binary without one (the `qwen3` test binary) refused its own state of a run with AdamW's
@@ -797,8 +803,8 @@ WP-05 optimizers and schedules (B-007..B-011, B-010)
   a factor such a layer stores.
 - PT-B11 a LoRA or layer-streamed build of any family declares no roles (huginn's full build declares them since
   2026-12-23).
-- PT-B08 the layer-streamed resident build (`weights=`) and sharded optimizers run AdamW only and refuse a
-  selected rule by name (the resident build's store tensors take the device AdamW, so a rule there would reach
+- PT-B08 the layer-streamed resident build (`weights=`) and gradient or parameter sharding run AdamW only and
+  refuse a selected rule by name (optimizer-state sharding runs it with whole-tensor ownership since 2026-12-24, B-028) (the resident build's store tensors take the device AdamW, so a rule there would reach
   part of the model); a host optimizer state in a narrow format (it keeps f32) is refused likewise. Auxiliary
   heads under a host optimizer take their own AdamW (built, below); a matrix rule for the heads themselves is not
   offered.
