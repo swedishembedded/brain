@@ -273,7 +273,16 @@ read and write the trainer's brain-format file. `OptimizerMigration::migrate_fil
 run from them (every optimised parameter at its size, nothing else; ignored by a resumed run, refused with the host
 optimizer or ZeRO): `model` `train::tests::a_fresh_run_starts_from_the_moments_file_it_names`, `modelopt`
 `it::growth::a_growth_migrates_the_parents_optimizer_state`. A growth is a new run identity: its own resume states
-follow as usual. Open: `Pretrain` and the served action do not take `initial_moments` yet.
+follow as usual. `Pretrain::initial_moments` and the served `pretrain` `initial_moments` (a digest or the action's own
+blob, staged into the job's work directory; refused beside `optimizer`/`mup` at the door) reach it (2026-12-23):
+`sdk it::from_scratch::a_pretraining_run_starts_from_the_initial_moments_it_names` (first loss equal to the cold run's,
+weights not; a file missing a parameter fails naming it; a selected optimizer refused). The default `Pretrain` build
+keeps its AdamW moments in the host optimizer of an offloaded store, where the engine path wrote nothing (the file was
+checked against the device-held parameters only, an empty list, so it was read and silently ignored): `Model::
+moment_params` lists every parameter with moments wherever they live, `Model::{read,write}_moments` reach the host
+optimizer (`optim::Optim::host_{read,write}_moments`, `OffloadAdam::{read,write}_moments`), and such a run's own
+training state, which holds no moments, is refused naming the first parameter it lacks; `trainjob
+it::pretrain_research` (the blob reaches the trainer, `resolved.initial_moments` states the document, door refusals).
 
 PT-B19 research components (done 2026-12-23, part): `model::hires` (outer stream `outer` wide, sublayer at `inner`:
 read RMSNorm + `R`, write RMSNorm on the output + `W`, generic over `Fp`; a hand-worked forward golden and every
@@ -693,7 +702,6 @@ WP-06 objectives and initialization (B-006, B-012..B-015, B-019)
 - PT-B17 (rest, see Status) selective-head skipping as a `full_train` option (it is a `Pretrain` one).
 
 WP-07 architecture (B-016..B-020)
-- PT-B18 (rest, see Status) `initial_moments` through `Pretrain` and the served action.
 - PT-B19 (rest, see Status) HiRes and Ouro's memory in the serving engines (both are run options since 2026-12-23);
   loop forcing as a `full_train` option; LLAL on qwen35moe through PT-B14's `intermediate_head`.
 

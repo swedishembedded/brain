@@ -196,7 +196,11 @@ distribution over them; the checkpoint keeps every loop; Ouro) and `mup` (a base
 trains with the learning-rate scale its `init.json` records for each tensor, the hidden matrices, routers and head at
 `base_width / width`, applied as optimizer role groups; refused for a base not initialized with muP, a tied embedding
 or an `optimizer` that already groups those roles), each refused by name for an architecture that cannot run it and
-part of the run's identity, `stages` (cut the model into exactly that many pipeline stages on this server; an
+part of the run's identity, `initial_moments` (`{"digest"}` or `{"blob": "initial_moments"}`: a
+`brain-moments/1` file, as a growth's optimizer migration writes it, or a run's saved training state; a fresh run
+starts its AdamW moments from it, on the device or in host memory where the run keeps them, every optimised
+parameter at its size and no other name or the run fails naming the parameter (a training state saved by a run that
+kept its moments in host memory holds none); a resumed run continues its own; refused beside `optimizer` or `mup`), `stages` (cut the model into exactly that many pipeline stages on this server; an
 architecture whose trainer lays itself out refuses a count), `pipetempo` (`{"stage_lr": "unscaled" | "sqrt" |
 "linear", "clip"?: norm}`: the experimental PipeTempo arm instead of the synchronous schedule, over two or more
 `stages` whose tensors no two stages share: each step is a segment of `grad_accum` micro-batches in which every stage
@@ -253,8 +257,8 @@ step carries `eval_loss`; the report adds `evaluations` (`[{step, train_loss, ev
   `steps`, `batch`, `block`, `grad_accum`, `lr`, `min_lr`, `warmup`, `weight_decay`, `grad_clip`, `objectives`,
   `teacher`, `ensemble_teachers`, `utility`, `eval_every`, `eval_batches`, `separator`, `seed`, `exit_entropy`, `train_precision`, `cards`, `job`,
   `sharding`, `world_size`, `stages`, `strict_updates`, `checkpoint_every`, `budget`, `mixture` `{weights,
-  exhaustion}`, `mixture_exhaustion`, `checkpoint_at`, `head_skipping`, `loop_passes`, `mup` `{base_width, width,
-  lr_scale}`), `build` (what the base's configuration builds into the model: Ouro's `total_ut_steps`,
+  exhaustion}`, `mixture_exhaustion`, `checkpoint_at`, `head_skipping`, `loop_passes`, `initial_moments` (the document that named the file),
+  `mup` `{base_width, width, lr_scale}`), `build` (what the base's configuration builds into the model: Ouro's `total_ut_steps`,
   `loop_arrangement` and `loop_memory`, qwen3's `hires_outer_width` and `attention_scale`), `optimizer` `{rule, lr, weight_decay, beta1, beta2, eps,
   grad_clip}` (a selected rule as `{spec, lr, weight_decay, grad_clip, groups}`, `groups` the parameter groups it
   resolved over the model's tensors: per group its rule, `lr_scale`, tensors and parameters) and `schedule` `{kind,

@@ -206,6 +206,11 @@ impl Optim {
     /// Pin the stochastic-rounding seed of int8 moments (checkpoint resume).
     pub fn set_rounding_seed(&self, seed: u64) {
         self.rounding_seed.set(seed);
+        // A host optimizer built before the pin (its moments written by a fresh run's initial moments) takes it too.
+        if let Some(host) = self.host.borrow_mut().as_mut() {
+            let step = host.streamed().step_count();
+            host.streamed().set_position(step, seed);
+        }
     }
 
     /// The seed in use; record it with the run so it can be resumed.
@@ -240,6 +245,21 @@ impl Optim {
     /// when no such generation was committed.
     pub fn host_restore_at(&self, gpu: &Gpu, ps: &ParamStore, dir: &crate::checkpoint::CheckpointDir, step: u32) -> std::io::Result<bool> {
         self.with_host(gpu, ps, |host| host.restore_at(gpu, ps, dir, step)).map(|run| run.is_some())
+    }
+
+    /// `name`'s AdamW moments held by the host optimizer of `ps`'s offloaded parameters; `None` when `name` is not
+    /// offloaded.
+    pub fn host_read_moments(&self, gpu: &Gpu, ps: &ParamStore, name: &str) -> Option<(Vec<f32>, Vec<f32>)> {
+        if !ps.offload.iter().any(|(n, _)| n == name) {
+            return None;
+        }
+        self.with_host(gpu, ps, |host| host.read_moments(name)).unwrap_or_else(|e| panic!("host optimizer state of {name}: {e}"))
+    }
+
+    /// Put `name`'s AdamW moments into the host optimizer of `ps`'s offloaded parameters (what a fresh run starting
+    /// from a moments file does for a store whose moments live on the host).
+    pub fn host_write_moments(&self, gpu: &Gpu, ps: &ParamStore, name: &str, m: &[f32], v: &[f32]) -> Result<(), String> {
+        self.with_host(gpu, ps, |host| host.write_moments(name, m, v)).map_err(|e| e.to_string())
     }
 
     /// Host bytes of the offloaded parameters' optimizer state and its staging; `None` before their first step.

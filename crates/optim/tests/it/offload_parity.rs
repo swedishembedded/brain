@@ -174,3 +174,41 @@ fn offload_state_streams_from_disk_and_shrinks_with_int8_state() {
     assert!(int8_state * 3 < fp32_state, "int8 state {int8_state} vs fp32 {fp32_state}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Moments written into the host optimizer of an offloaded store read back exactly and start its next update as the
+/// same moments written into the device optimizer start that one's: a run continuing a parent's optimizer state takes
+/// it wherever the moments live. A name that is not offloaded, or moments of another size, is refused.
+#[test]
+fn offloaded_moments_are_written_and_read_where_they_live() {
+    let n = 4096usize;
+    let w0: Vec<f32> = (0..n).map(|i| ((i * 7 % 101) as f32 / 101.0) - 0.5).collect();
+    let init: HashMap<String, Vec<f32>> = [("w".to_string(), w0)].into_iter().collect();
+    let gpu = Gpu::new_cpu(&kernels());
+    let ps_g = ParamStore::new(&gpu, vec![("w".to_string(), n)], &init);
+    let ps_o = ParamStore::new_with_roles(&gpu, vec![("w".to_string(), n, Role::Offload)], &init);
+    let (opt_g, opt_o) = (Optim::new(ADAMW, GRADNORM_SQ, GRAD_SCALE, CLIP_COEF, GRAD_SCALE_BUF), Optim::new(ADAMW, GRADNORM_SQ, GRAD_SCALE, CLIP_COEF, GRAD_SCALE_BUF));
+    let m: Vec<f32> = (0..n).map(|i| ((i % 17) as f32 - 8.0) * 1e-3).collect();
+    let v: Vec<f32> = (0..n).map(|i| ((i % 5) as f32 + 1.0) * 1e-6).collect();
+    optim::write_moments(&gpu, &ps_g, "w", &m, &v).unwrap();
+    opt_o.host_write_moments(&gpu, &ps_o, "w", &m, &v).unwrap();
+    assert_eq!(opt_o.host_read_moments(&gpu, &ps_o, "w"), Some((m.clone(), v.clone())), "f32 host state reads back exactly");
+    assert_eq!(opt_g.host_read_moments(&gpu, &ps_g, "w"), None, "a device-held parameter has no host moments");
+    assert!(opt_o.host_write_moments(&gpu, &ps_o, "w", &m[1..], &v).is_err());
+    assert!(opt_o.host_write_moments(&gpu, &ps_o, "x", &m, &v).is_err());
+
+    let g: Vec<f32> = (0..n).map(|i| ((i % 13) as f32 / 13.0 - 0.5) * 0.1).collect();
+    gpu.write(ps_g.g("w"), bytemuck::cast_slice(&g));
+    gpu.write(ps_o.g("w"), bytemuck::cast_slice(&g));
+    let adam = optim::Adam { beta1: 0.8, beta2: 0.95, eps: 1e-6 };
+    opt_g.step(&gpu, &ps_g, 1, 1e-3, 0.0, adam, None, 1.0);
+    opt_o.step(&gpu, &ps_o, 1, 1e-3, 0.0, adam, None, 1.0);
+    let (wg, wo) = (gpu.read(ps_g.w("w"), n), gpu.read(ps_o.w("w"), n));
+    let maxd = wg.iter().zip(&wo).fold(0f32, |acc, (a, b)| acc.max((a - b).abs()));
+    assert!(maxd < 1e-6, "the host update starts from the written moments as the device one does: {maxd:e}");
+    // Zero moments would have moved the weights elsewhere: the written ones were used.
+    let cold = ParamStore::new_with_roles(&gpu, vec![("w".to_string(), n, Role::Offload)], &init);
+    let opt_c = Optim::new(ADAMW, GRADNORM_SQ, GRAD_SCALE, CLIP_COEF, GRAD_SCALE_BUF);
+    gpu.write(cold.g("w"), bytemuck::cast_slice(&g));
+    opt_c.step(&gpu, &cold, 1, 1e-3, 0.0, adam, None, 1.0);
+    assert_ne!(gpu.read(cold.w("w"), n), wo);
+}

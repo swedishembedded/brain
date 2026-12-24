@@ -73,9 +73,10 @@ pub fn spec() -> ActionSpec {
         .param(ParamSpec::new("utility", ParamType::Str, "JSON document of a utility probe measured as the run trains: {\"candidates\": SRC, \"target\": SRC, \"every\": N, \"sketch_dim\"?: K} where SRC is {\"digest\": \"<blake3 hex>\"} or {\"blob\": \"utility_candidates\" | \"utility_target\"}: every N steps (before the first, and on the final weights when the cadence lands on the end) each candidate document's loss and the estimated inner product of its gradient with the target corpus's (a K-row sketch, default 1024), as document_utility measures it; the report's utility lists each measurement with its step. At most 256 candidate documents and 8 measurements; changes nothing the run trains with"))
         .param(ParamSpec::new("checkpoint_at", ParamType::Str, "JSON document of the milestones whose weights the run keeps, {\"steps\"?: [N], \"tokens\"?: [N], \"score\"?: bool}: after the step reaching each (a token milestone counts the tokens forwarded over every rank) the weights are exported and published like the final checkpoint, listed in the report's checkpoints as {step, tokens, flops, digest, weights_sha256, installed_as?, scored?}; with install_as each is installed as `local/<install_as>-step-<step>`, a base a new run forks from; with score (needs held_out) each scores the held-out texts, its totals per domain in scored and the per-text values in a published file (scored.digest). At most 64 milestones, each within the run"))
         .param(ParamSpec::new("pipeline_schedule", ParamType::Str, "the order a pipelined model's stages run each step's micro-batches in: `gpipe` (the default; every forward, then every backward) or `1f1b` (warm-up forwards, then a forward and a backward in turn), which train the same gradients; each step frame of a pipelined step carries its stages' measurement under `pipeline`. An architecture whose trainer cuts no pipeline stages refuses `1f1b` by name"))
-        .param(ParamSpec::new("head_skipping", ParamType::Bool, "skip the LM-head chunks that hold no supervised token in the forward and the backward: the loss and gradients are the unskipped ones up to the order of the head's weight-gradient sum, and each step frame's work states what was not computed. Part of the run's identity when on; an architecture whose model cannot skip (anything but qwen3) is refused by name"))
+        .param(ParamSpec::new("head_skipping", ParamType::Bool, "skip the LM-head chunks that hold no supervised token in the forward and the backward: the loss and gradients are the unskipped ones up to the order of the head's weight-gradient sum, and each step frame's work states what was not computed. Part of the run's identity when on; an architecture whose model cannot skip (anything but qwen3 and qwen35) is refused by name"))
         .param(ParamSpec::new("loop_passes", ParamType::Int, "a looped architecture (ouro): train only the first this-many loops (loop forcing; the exit distribution over them, the last taking the remaining mass), the checkpoint keeping every loop its configuration declares. Part of the run's identity; refused by name for an architecture without loops, and when it exceeds the base's loops").min(1.0).max(f64::from(MAX_LOOP_PASSES)).step(1.0))
         .param(ParamSpec::new("mup", ParamType::Bool, "train a muP-initialized base (init_model with init.mup) with muP's learning rates: each tensor's rate is lr times the lr_scale its init.json records (the hidden matrices, routers and the head at base_width / width), applied as optimizer role groups (AdamW at weight_decay unless optimizer names a rule; one that already groups those roles is refused). Refused by name for a base not initialized with muP or with a tied embedding"))
+        .param(ParamSpec::new("initial_moments", ParamType::Str, "JSON document {\"digest\": \"<blake3 hex>\"} or {\"blob\": \"initial_moments\"} naming a moments file (brain-moments/1, as a growth's optimizer migration writes it for the grown model, or a run's saved training state): a fresh run starts its AdamW moments from it instead of zeros (every parameter the run optimises at its size, no other name, or the run fails naming the parameter); a resumed run continues its own. Refused beside optimizer or mup, whose state is not the model's AdamW"))
         .param(ParamSpec::new("stages", ParamType::Int, "cut the model into exactly this many pipeline stages on this server (omitted: the trainer lays the model out itself); an architecture whose trainer lays itself out refuses a count by name").min(1.0).max(f64::from(MAX_STAGES)).step(1.0))
         .param(ParamSpec::new("pipetempo", ParamType::Str, "JSON document {\"stage_lr\": \"unscaled\" | \"sqrt\" | \"linear\", \"clip\"?: norm} selecting the experimental PipeTempo arm instead of the synchronous schedule (needs `stages` of two or more, by an architecture whose trainer cuts stages): each step is a segment of grad_accum micro-batches in which every stage updates its own weights on its own window (AdamW at weight_decay, the stage's rate lr times stage_lr's factor of its window, its window gradient clipped to clip on its own norm), with weight stashing and at most one update of staleness; never reported as the synchronous schedule (resolved.pipeline_schedule is null, resolved.pipetempo and every step frame's pipetempo name the arm and say experimental). A setting the arm does not run is refused by name. Part of the run's identity"))
         .param(ParamSpec::new("validate_only", ParamType::Bool, "check the request against the base and its architecture's trainer (train_precision, stages of the plan, lr, warmup, block against the model's positions, the separator, exit_entropy, arch, cards and sharding, the memory each card needs) and answer with what the run would train with, without training: host work that takes no card. A setting the run would refuse is refused the same way, at submission").default(json!(false)))
@@ -83,6 +84,7 @@ pub fn spec() -> ActionSpec {
         .input(BlobSpec::new("held_out", Media::Bytes, "the held-out corpus (JSONL)"))
         .input(BlobSpec::new("utility_candidates", Media::Bytes, "the utility probe's candidate documents (JSONL)"))
         .input(BlobSpec::new("utility_target", Media::Bytes, "the utility probe's target corpus (JSONL)"))
+        .input(BlobSpec::new("initial_moments", Media::Bytes, "the moments file a fresh run starts its AdamW state from (safetensors)"))
         .output(BlobSpec::new("report", Media::Text, "the report (JSON) when the server has no artifact store to publish a checkpoint to"))
 }
 
@@ -129,6 +131,7 @@ pub struct Params {
     pub head_skipping: Option<bool>,
     pub loop_passes: Option<u32>,
     pub mup: Option<bool>,
+    pub initial_moments: Option<String>,
     pub stages: Option<u32>,
     pub pipetempo: Option<String>,
     pub utility: Option<String>,
@@ -289,6 +292,26 @@ fn utility_of(text: Option<&str>, steps: u32, inv: &Invocation) -> Result<Option
     Ok(Some(probe))
 }
 
+/// The `initial_moments` document `text`, checked: bounded, no unknown field, a digest or the action's own attached
+/// blob, and not beside an optimizer (or muP's role groups) whose state is not the model's AdamW.
+fn initial_moments_of(p: &Params, inv: &Invocation) -> Result<Option<Source>, String> {
+    let Some(text) = p.initial_moments.as_deref() else { return Ok(None) };
+    if text.len() > crate::request::MAX_DATA_DOCUMENT_BYTES {
+        return Err(format!("{ACTION}: initial_moments: the document is {} bytes; at most {} are accepted", text.len(), crate::request::MAX_DATA_DOCUMENT_BYTES));
+    }
+    let doc: crate::request::SourceDoc = serde_json::from_str(text).map_err(|e| format!("{ACTION}: initial_moments: {e}"))?;
+    let source = doc.resolve("initial_moments").map_err(|e| format!("{ACTION}: {e}"))?;
+    match &source {
+        Source::Blob(name) if name != "initial_moments" => return Err(format!("{ACTION}: initial_moments: the blob of the moments is \"initial_moments\", not \"{name}\"")),
+        Source::Blob(name) if !inv.blobs.contains_key(name) => return Err(format!("{ACTION}: the input blob \"{name}\" is named but not attached")),
+        _ => {}
+    }
+    if p.optimizer.is_some() || p.mup == Some(true) {
+        return Err(format!("{ACTION}: initial_moments go into the model's own AdamW state, and this run selects an optimizer (or muP's role groups) that keeps its state on the host"));
+    }
+    Ok(Some(source))
+}
+
 /// The non-blank lines of the JSONL file `path`, counted without parsing them (the run's reader names a bad one).
 fn count_documents(path: &std::path::Path) -> Result<usize, String> {
     use std::io::BufRead;
@@ -335,6 +358,8 @@ pub struct Request {
     pub utility: Option<UtilityProbe>,
     /// The further teachers of a distillation ensemble, by name.
     pub ensemble: Vec<String>,
+    /// The moments file a fresh run starts its AdamW state from.
+    pub initial_moments: Option<Source>,
 }
 
 impl Request {
@@ -385,7 +410,8 @@ impl Request {
         let spread = crate::parallel::Spread::parse(ACTION, params.cards, params.job.as_deref(), params.seed, true)?;
         let sharding = spread.sharding(ACTION, params.sharding.as_deref())?;
         let utility = utility_of(params.utility.as_deref(), params.steps, inv)?;
-        let probe_blobs: Vec<&str> = utility.iter().flat_map(|u| u.sources()).filter_map(|s| if let Source::Blob(n) = s { Some(n.as_str()) } else { None }).collect();
+        let initial_moments = initial_moments_of(&params, inv)?;
+        let probe_blobs: Vec<&str> = utility.iter().flat_map(|u| u.sources()).chain(initial_moments.iter()).filter_map(|s| if let Source::Blob(n) = s { Some(n.as_str()) } else { None }).collect();
         crate::request::check_attached_also(&data, &probe_blobs, inv)?;
         let objectives = match &params.objectives {
             Some(json) => brain::ObjectiveSpec::parse(json).map_err(|e| format!("{ACTION}: {e}"))?,
@@ -411,7 +437,7 @@ impl Request {
         let document = |name: &str, text: &str| serde_json::from_str::<serde_json::Value>(text).map_err(|e| format!("{ACTION}: {name} is not a JSON document: {e}"));
         let optimizer = params.optimizer.as_deref().map(|t| document("optimizer", t).and_then(|v| brain::OptimizerSpec::from_json(&v).map_err(|e| format!("{ACTION}: {e}")))).transpose()?;
         let schedule = params.schedule.as_deref().map(|t| document("schedule", t).and_then(|v| brain::Schedule::from_json(&v).map_err(|e| format!("{ACTION}: {e}")))).transpose()?;
-        Ok(Request { params, data, objectives, optimizer, schedule, spread, sharding, checkpoint_at, mixture, utility, ensemble })
+        Ok(Request { params, data, objectives, optimizer, schedule, spread, sharding, checkpoint_at, mixture, utility, ensemble, initial_moments })
     }
 
     /// The teacher and the ensemble's further teachers, resolved in the model store.
@@ -420,10 +446,10 @@ impl Request {
         Ok(Teachers { first: self.params.teacher.as_deref().map(resolve).transpose()?, ensemble: self.ensemble.iter().map(|n| resolve(n)).collect::<Result<_, _>>()? })
     }
 
-    /// Every digest the request names: its corpora's and its utility probe's.
+    /// Every digest the request names: its corpora's, its utility probe's and its initial moments'.
     pub fn digests(&self) -> Vec<crate::store::Digest> {
         let mut digests = self.data.digests();
-        digests.extend(self.utility.iter().flat_map(|u| u.sources()).filter_map(|s| if let Source::Digest(d) = s { Some(*d) } else { None }));
+        digests.extend(self.utility.iter().flat_map(|u| u.sources()).chain(self.initial_moments.iter()).filter_map(|s| if let Source::Digest(d) = s { Some(*d) } else { None }));
         digests
     }
 
@@ -539,6 +565,8 @@ fn served_resolved(p: &Params, mut resolved: serde_json::Value) -> serde_json::V
     resolved["cards"] = json!(p.cards);
     resolved["job"] = json!(p.job);
     resolved["mixture_exhaustion"] = json!(p.mixture_exhaustion);
+    // The moments by the document that named them, not the staged file's path on this server.
+    resolved["initial_moments"] = p.initial_moments.as_deref().and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok()).unwrap_or(serde_json::Value::Null);
     resolved
 }
 
@@ -645,6 +673,11 @@ pub fn run(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], progre
             return Err(format!("{ACTION}: the utility candidates hold {documents} documents; a probe measures 1 to {MAX_UTILITY_DOCUMENTS}"));
         }
         run = run.utility_probe(candidates, target, probe.every, probe.sketch_dim);
+    }
+    if let Some(source) = &request.initial_moments {
+        let moments = work.path().join("initial-moments.safetensors");
+        job::bring(source, &inv.blobs, env.store.as_ref(), work.staging(), &moments)?;
+        run = run.initial_moments(moments);
     }
     if let Some(r) = &resumable {
         run = run.seed(r.seed()).resume_state(r.state_path()).checkpoint_every(p.checkpoint_every.unwrap_or(crate::runs::DEFAULT_CHECKPOINT_EVERY)).milestones_dir(r.milestones_dir());

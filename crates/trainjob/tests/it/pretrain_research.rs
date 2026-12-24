@@ -9,7 +9,7 @@
 
 //! The research options of a served model from nothing: `init_model` builds Ouro's cross-loop KV memory, qwen3's HiRes
 //! residual streams and a muP initialization from its `config` and `init` documents, and `pretrain` takes `loop_passes`, `head_skipping`,
-//! `mup` and `pipetempo`, states each in `resolved` with what the base builds, and refuses an architecture that cannot
+//! `mup`, `pipetempo` and `initial_moments`, states each in `resolved` with what the base builds, and refuses an architecture that cannot
 //! run one by name at the door; a resumable run reshards onto another count of cards.
 
 use serde_json::{json, Value};
@@ -66,6 +66,22 @@ fn served_pretraining_takes_the_research_options_its_base_can_run() {
     assert_eq!((hires["status"].as_str(), &hires["resolved"]["build"]["hires_outer_width"]), (Some("completed"), &json!(48)), "{hires}");
     assert_eq!(hires["installed_as"], "local/pre-wide");
     assert_reservation_returned(&rig);
+
+    // Initial moments arrive as the action's own blob and reach the trainer, which holds them to the run's parameters
+    // (this file names none of them); validate_only states the document that named them.
+    let scratch = brain_testutil::Scratch::file("served-moments", ".safetensors");
+    model::train::write_moments_file(scratch.path(), &[("not.a.parameter".to_string(), (vec![0.5], vec![0.25]))].into_iter().collect()).unwrap();
+    let moments = std::fs::read(scratch.path()).unwrap();
+    let by_blob = json!({"blob": "initial_moments"}).to_string();
+    let valid = run_action(&rig, ACTION, &spec(), params("local/wide", json!({"initial_moments": by_blob, "validate_only": true})), &[("initial_moments", moments.clone())], &Frames::default()).expect("the check").outputs;
+    assert_eq!(valid["resolved"]["initial_moments"], json!({"blob": "initial_moments"}), "{valid}");
+    let e = run_action(&rig, ACTION, &spec(), params("local/wide", json!({"initial_moments": by_blob})), &[("initial_moments", moments.clone())], &Frames::default()).unwrap_err();
+    assert!(e.contains("not.a.parameter"), "the staged moments reach the trainer: {e}");
+    assert_reservation_returned(&rig);
+    let e = run_action(&rig, ACTION, &spec(), params("local/wide", json!({"initial_moments": by_blob, "optimizer": json!({"rule": "lion", "beta1": 0.9, "beta2": 0.99}).to_string()})), &[("initial_moments", moments)], &Frames::default()).unwrap_err();
+    assert!(e.contains("initial_moments") && e.contains("optimizer"), "{e}");
+    let e = run_action(&rig, ACTION, &spec(), params("local/wide", json!({"initial_moments": json!({"blob": "dataset"}).to_string()})), &[], &Frames::default()).unwrap_err();
+    assert!(e.contains("initial_moments"), "{e}");
 
     for (base, patch, needle) in [
         ("local/mup", json!({"loop_passes": 2}), "loop forcing"),

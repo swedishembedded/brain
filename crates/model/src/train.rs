@@ -2244,7 +2244,9 @@ pub fn read_moments_file(path: &Path) -> std::io::Result<Moments> {
 fn load_initial_moments<M: Model>(model: &M, path: &Path) -> std::io::Result<()> {
     let invalid = |why: String| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: {why}", path.display()));
     let moments = read_moments_file(path)?;
-    let names = model.optimized_params().ok_or_else(|| std::io::Error::other("initial moments: this model does not expose its optimizer state"))?;
+    // Every parameter the model's optimizer holds moments for, the offloaded ones included: a store whose moments
+    // live on the host must not take a file it never reads.
+    let names = model.moment_params().ok_or_else(|| std::io::Error::other("initial moments: this model does not expose its optimizer state"))?;
     if let Some(extra) = moments.keys().find(|n| !names.contains(n)) {
         return Err(invalid(format!("holds moments for {extra}, which this model does not optimise")));
     }

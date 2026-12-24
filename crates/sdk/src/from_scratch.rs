@@ -538,6 +538,7 @@ pub struct Pretrain {
     loop_passes: Option<u32>,
     mup: bool,
     tempo: Option<(model::pipetempo::StageLr, Option<f32>)>,
+    initial_moments: Option<PathBuf>,
 }
 
 /// The milestones whose weights a pretraining run keeps ([`Pretrain::checkpoint_at`]).
@@ -868,6 +869,7 @@ impl Pretrain {
             loop_passes: None,
             mup: false,
             tempo: None,
+            initial_moments: None,
         }
     }
 
@@ -912,6 +914,17 @@ impl Pretrain {
     /// read, and a count outside the base's loops when the model is built. Part of the run's resume identity.
     pub fn loop_passes(mut self, passes: u32) -> Self {
         self.loop_passes = Some(passes);
+        self
+    }
+
+    /// Start a fresh run's AdamW moments from the file at `path` instead of zeros: a `brain-moments/1` file (what
+    /// `OptimizerMigration::migrate_file` writes for a grown model from its parent's state) or a run's saved training
+    /// state. Every parameter the run optimises must have its moments there at its size and the file may name no
+    /// other; a mismatch fails before the first step, naming the parameter. A resumed run continues its own moments
+    /// and ignores the file. The moments go into the model's own AdamW state, so a selected optimizer (or muP's role
+    /// groups) is refused by name before anything is read, as is a sharded optimizer state at the first step.
+    pub fn initial_moments(mut self, path: impl Into<PathBuf>) -> Self {
+        self.initial_moments = Some(path.into());
         self
     }
 
@@ -1274,6 +1287,14 @@ impl Pretrain {
         if self.head_skipping && !chat.head_skipping {
             return Err(Error::InvalidRequest(format!("Pretrain: head skipping asked for, and the {} architecture's model has no selective LM-head chunks", chat.model)));
         }
+        if let Some(path) = &self.initial_moments {
+            if self.optimizer.is_some() || self.mup {
+                return Err(Error::InvalidRequest("Pretrain: initial moments go into the model's own AdamW state, and this run selects an optimizer (or muP's role groups) that keeps its state on the host".to_string()));
+            }
+            if !path.is_file() {
+                return Err(Error::InvalidRequest(format!("Pretrain: the initial moments file {} does not exist", path.display())));
+            }
+        }
         match self.loop_passes {
             Some(0) => return Err(Error::InvalidRequest("Pretrain: loop_passes must be at least 1".to_string())),
             Some(passes) if !chat.loop_forcing => return Err(Error::InvalidRequest(format!("Pretrain: loop forcing to {passes} passes asked for, and the {} architecture's trainer has no loops to force", chat.model))),
@@ -1367,6 +1388,7 @@ impl Pretrain {
             mixture: self.mixture.clone(),
             head_skipping: self.head_skipping,
             loop_passes: self.loop_passes,
+            initial_moments: self.initial_moments.clone(),
             ..fit_opts(self.steps, self.block, self.lr, seed)
         });
         let opts = model::training_plan::ValidatedTrainingPlan::build(requested, &[]).map_err(|e| Error::InvalidRequest(format!("Pretrain: {e}")))?.into_opts();
@@ -1445,6 +1467,7 @@ impl Pretrain {
             "checkpoint_at": {"steps": self.checkpoint_at.steps, "tokens": self.checkpoint_at.tokens, "score": self.checkpoint_at.score},
             "head_skipping": opts.head_skipping,
             "loop_passes": opts.loop_passes,
+            "initial_moments": opts.initial_moments.as_ref().map(|p| p.display().to_string()),
             "mup": base.mup.as_ref().map(|(m, _)| serde_json::json!({"base_width": m.base_width, "width": m.width, "lr_scale": m.base_width as f32 / m.width as f32})),
             // What the base's configuration builds into the model (loop arrangement and memory, residual width,
             // attention scale): part of the run's identity through the base's digest.

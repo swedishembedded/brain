@@ -768,15 +768,31 @@ pub trait Model {
         Err("this model does not shard its parameters".into())
     }
 
-    /// `name`'s AdamW `(m, v)` moments; `None` when it has none to give.
+    /// `name`'s AdamW `(m, v)` moments, on the device or (an offloaded store's) in its host optimizer; `None` when it
+    /// has none to give.
     fn read_moments(&self, name: &str) -> Option<(Vec<f32>, Vec<f32>)> {
-        self.optimizer_parts().and_then(|p| optim::read_moments(p.gpu, p.store, name))
+        let p = self.optimizer_parts()?;
+        optim::read_moments(p.gpu, p.store, name).or_else(|| p.optim.host_read_moments(p.gpu, p.store, name))
     }
 
-    /// Restore `name`'s AdamW moments, as [`Model::read_moments`] returned them.
+    /// Restore `name`'s AdamW moments, as [`Model::read_moments`] returned them, where its optimizer holds them.
     fn write_moments(&self, name: &str, m: &[f32], v: &[f32]) -> Result<(), String> {
         let p = self.optimizer_parts().ok_or_else(|| format!("{name}: this model does not expose its optimizer state"))?;
+        if p.store.offload.iter().any(|(n, _)| n == name) {
+            return p.optim.host_write_moments(p.gpu, p.store, name, m, v);
+        }
         optim::write_moments(p.gpu, p.store, name, m, v)
+    }
+
+    /// Every parameter whose AdamW moments the model's own optimizer holds, on the device or in the host optimizer
+    /// of an offloaded store ([`paramstore::ParamStore::trained_params`]): what a moments file must cover
+    /// ([`train::FitOpts::initial_moments`]). A model without a store of its own answers its
+    /// [`Self::optimized_params`]; `None` for a model that does not expose its optimizer state.
+    fn moment_params(&self) -> Option<Vec<String>> {
+        match self.optimizer_parts() {
+            Some(p) => Some(p.store.trained_params().map(|(n, _)| n.clone()).collect()),
+            None => self.optimized_params(),
+        }
     }
 
     // ---- parameter access (also satisfies gradcheck::CheckModel) ----

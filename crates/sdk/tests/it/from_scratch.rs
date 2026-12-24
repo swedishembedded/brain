@@ -494,7 +494,7 @@ fn a_pretraining_run_with_every_default_reports_each_effective_setting_and_its_c
         "train_precision": "fp32", "sharding": "replicated", "world_size": 1, "stages": 0, "pipeline_schedule": "gpipe", "strict_updates": false, "checkpoint_every": 0,
         "budget": {"max_tokens": null, "max_seconds": null}, "mixture": null,
         "checkpoint_at": {"steps": [], "tokens": [], "score": false},
-        "head_skipping": false, "loop_passes": null, "mup": null, "build": {"hires_outer_width": null, "attention_scale": "inv_sqrt_head_dim"},
+        "head_skipping": false, "loop_passes": null, "initial_moments": null, "mup": null, "build": {"hires_outer_width": null, "attention_scale": "inv_sqrt_head_dim"},
         "pipetempo": null,
     });
     assert_eq!(resolved, &expected, "{resolved:#}");
@@ -944,4 +944,55 @@ fn a_resumed_run_with_a_host_optimizer_ends_where_the_straight_run_ends() {
             assert_eq!(resumed.terms, straight.terms, "{tag}: and the same heads");
         }
     }
+}
+
+/// A fresh run starts its AdamW moments from a file it names (a grown model continuing its parent's optimizer state),
+/// wherever its optimizer holds them (the default full-parameter build keeps them in host memory): its first step's
+/// loss is the cold run's (moments do not change a forward), its weights are not, and the run states the file. A file
+/// missing one of the run's parameters fails naming it, as does the training state of a run whose moments lived in
+/// host memory (it holds none); a selected optimizer, whose state is not the model's AdamW, is refused by name before
+/// anything is read.
+#[brain_testutil::test]
+fn a_pretraining_run_starts_from_the_initial_moments_it_names() {
+    let dir = TempDir::new("pretrain-moments");
+    write_corpus(&dir.join("corpus.jsonl"), 200, 0);
+    let made = init("qwen3", &dir.join("corpus.jsonl"), &dir.join("base"), 7).unwrap();
+    let run = |out: &str| Pretrain::from_pretrained(made.checkpoint.to_str().unwrap()).corpus(dir.join("corpus.jsonl")).steps(4).batch(2).block(32).lr(5e-3).seed(3).device(crate::chat_fixture::cpu()).out_dir(dir.join(out));
+    // Moments for every trained tensor of the base: a first moment that pushes each weight one way, a small second.
+    let (cfg, _) = qwen3::open_checkpoint(made.checkpoint.to_str().unwrap()).unwrap();
+    let moments: model::train::Moments = cfg.param_list().into_iter().map(|(name, n)| (name, (vec![0.05; n], vec![1e-4; n]))).collect();
+    let file = dir.join("parent.moments");
+    model::train::write_moments_file(&file, &moments).unwrap();
+
+    let cold = run("cold").run().unwrap();
+    let warm = run("warm").initial_moments(&file).run().unwrap();
+    assert_eq!(warm.resolved["initial_moments"], serde_json::json!(file.display().to_string()), "{}", warm.resolved);
+    assert_eq!(cold.resolved["initial_moments"], serde_json::Value::Null);
+    assert_eq!(warm.initial_loss.to_bits(), cold.initial_loss.to_bits(), "the first forward does not read the moments");
+    assert_ne!(warm.weights_digest, cold.weights_digest, "the updates start from the file's moments");
+
+    let mut partial = moments.clone();
+    let dropped = partial.keys().next().cloned().unwrap();
+    partial.remove(&dropped);
+    let partial_file = dir.join("partial.moments");
+    model::train::write_moments_file(&partial_file, &partial).unwrap();
+    let e = run("partial").initial_moments(&partial_file).run().unwrap_err().to_string();
+    assert!(e.contains(&dropped), "the missing parameter is named: {e}");
+
+    // A run whose moments live in host memory saves none in its training state.
+    let state = dir.join("parent.state");
+    let cancel = brain::CancelToken::armed();
+    let parent = run("parent").resume_state(&state).checkpoint_every(2).run_with(&cancel, |p| {
+        if p.step == 2 {
+            cancel.cancel();
+        }
+    });
+    assert_eq!(parent.unwrap().status, FineTuneStatus::Cancelled);
+    let e = run("from-state").initial_moments(&state).run().unwrap_err().to_string();
+    assert!(e.contains("holds no moments for"), "{e}");
+
+    let selected = brain::OptimizerSpec::from_json(&serde_json::json!({"rule": "adamw"})).unwrap();
+    let e = run("refused").initial_moments(&file).optimizer(selected).check().unwrap_err().to_string();
+    assert!(e.contains("initial moments") && e.contains("optimizer"), "{e}");
+    assert!(!dir.join("refused").exists(), "a refused run writes nothing");
 }

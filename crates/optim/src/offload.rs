@@ -216,6 +216,39 @@ impl<S: OptimizerStateStorage> OffloadAdam<S> {
         dir.restore_at(&mut self.opt, &mut tiles, step)
     }
 
+    /// `name`'s AdamW moments `(m, v)` as this optimiser holds them, decoded to f32; `None` when `name` is not one of
+    /// its parameters.
+    pub fn read_moments(&mut self, name: &str) -> io::Result<Option<(Vec<f32>, Vec<f32>)>> {
+        let Some(ti) = self.opt.specs().iter().position(|s| s.name == name) else { return Ok(None) };
+        let (n, tile) = (self.opt.specs()[ti].numel, self.opt.tile_elems());
+        let (mut m, mut v) = (vec![0.0; n], vec![0.0; n]);
+        let state = self.opt.state_mut();
+        for start in (0..n).step_by(tile) {
+            let end = (start + tile).min(n);
+            state.read_tile(ti, 0, start, &mut m[start..end])?;
+            state.read_tile(ti, 1, start, &mut v[start..end])?;
+        }
+        Ok(Some((m, v)))
+    }
+
+    /// Put `name`'s AdamW moments into this optimiser's state, encoded to its state format (nearest rounding), as
+    /// [`Self::read_moments`] returns them. Refused for a name it does not hold or moments of another size.
+    pub fn write_moments(&mut self, name: &str, m: &[f32], v: &[f32]) -> io::Result<()> {
+        let invalid = |why: String| io::Error::new(io::ErrorKind::InvalidInput, why);
+        let ti = self.opt.specs().iter().position(|s| s.name == name).ok_or_else(|| invalid(format!("{name} is not an offloaded parameter")))?;
+        let (n, tile) = (self.opt.specs()[ti].numel, self.opt.tile_elems());
+        if m.len() != n || v.len() != n {
+            return Err(invalid(format!("{name}: moments of {}/{} values for a {n}-value parameter", m.len(), v.len())));
+        }
+        let state = self.opt.state_mut();
+        for start in (0..n).step_by(tile) {
+            let end = (start + tile).min(n);
+            state.write_tile(ti, 0, start, &m[start..end], Rounding::NEAREST)?;
+            state.write_tile(ti, 1, start, &v[start..end], Rounding::NEAREST)?;
+        }
+        Ok(())
+    }
+
     /// The streamed optimiser, for checkpointing its state and position.
     pub fn streamed(&mut self) -> &mut StreamedOptimizer<S> {
         &mut self.opt

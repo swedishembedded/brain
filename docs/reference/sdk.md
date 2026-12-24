@@ -571,6 +571,14 @@ checkpoint, which no `transformers` class reads) and `InitSpec::mup` muP's initi
 architecture that cannot run an option is refused by name before anything is read; `head_skipping`, `loop_passes`
 and `mup` are part of the run's resume identity, the build options through the base's digest.
 
+`Pretrain::initial_moments(path)` starts a fresh run's AdamW moments from a `brain-moments/1` file (what
+`OptimizerMigration::migrate_file` writes for a grown model from its parent's state) or a run's saved training state
+instead of zeros, wherever the run's optimizer holds them (the device, or host memory for the default full-parameter
+build); every optimised parameter must be there at its size, a resumed run ignores it, and a selected optimizer or
+`mup` is refused by name. A training state carries moments only for a run that kept them on the device (one that kept
+them in host memory holds none, and is refused naming the first parameter it lacks). `resolved.initial_moments`
+states the file.
+
 `Pretrain::pipetempo(stage_lr, clip)` trains with the experimental PipeTempo arm (arXiv:2612.17260) over two or more
 `stages` whose tensors no two stages share: every step is a segment of stage-local updates with weight stashing,
 reported as the arm's (`FineTuneProgress::tempo`, `PretrainOutcome::tempo`, `resolved.pipetempo`), never as a
