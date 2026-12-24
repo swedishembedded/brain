@@ -12,7 +12,8 @@
 //! Pretraining as data-parallel ranks beyond qwen3 and ouro: the hybrid delta-net decoder (qwen35) and its
 //! mixture-of-experts sibling (qwen35moe) train as two in-process ranks through [`brain::Pretrain`], and a ZeRO-sharded
 //! group (optimizer state, then gradients too) trains end to end through the same call, landing where the replicated
-//! group lands within the reduction band.
+//! group lands within the reduction band, as does qwen35moe with its experts split over the whole group or over
+//! expert groups smaller than it.
 
 use std::path::Path;
 
@@ -183,7 +184,7 @@ fn muon_under_optimizer_state_sharding_owns_whole_matrices_and_lands_where_the_r
 /// split over them (each computes half of every layer's experts for both ranks' windows) and exports weights equal to
 /// the replicated group's within the reduction band, the ranks agreeing bit for bit. The resolved settings name the
 /// degree, a state saved with the experts split resumes only split the same way, and the degree is refused by name for
-/// an architecture without routed experts, for a run that is no rank, and for an expert group smaller than the group.
+/// an architecture without routed experts and for a run that is no rank.
 #[brain_testutil::test]
 fn qwen35moe_pretrains_with_its_experts_split_over_the_ranks_and_lands_where_the_replicated_group_lands() {
     let dir = TempDir::new("pretrain-expert-parallel");
@@ -227,7 +228,53 @@ fn qwen35moe_pretrains_with_its_experts_split_over_the_ranks_and_lands_where_the
     assert!(e.to_string().contains("no routed experts"), "{e}");
     let e = pretrain("alone".to_string()).expert_parallel(2).run().expect_err("no group");
     assert!(e.to_string().contains("data-parallel group"), "{e}");
+}
+
+/// An expert group smaller than the data-parallel group (B-030): four in-process ranks split the experts two ways form
+/// two expert groups (ranks 0-1 and 2-3), each exchanging its rows among its own ranks while every expert's gradient
+/// reduces over all four with the dense tensors. The exported weights equal the replicated four-rank group's within
+/// the reduction band and the four ranks agree bit for bit; a degree that does not divide the group is refused by name.
+#[brain_testutil::test]
+fn qwen35moe_pretrains_with_expert_groups_smaller_than_the_group_and_lands_where_the_replicated_group_lands() {
+    let dir = TempDir::new("pretrain-expert-subgroups");
+    write_corpus(&dir.join("corpus.jsonl"), 200, 0);
+    let made = init("qwen35moe", &dir.join("corpus.jsonl"), &dir.join("base"), 7).unwrap();
+    let run = |out: String, state: &Path, rank: brain::DataParallel, degree: u32| {
+        Pretrain::from_pretrained(made.checkpoint.to_str().unwrap())
+            .corpus(dir.join("corpus.jsonl"))
+            .steps(2)
+            .batch(2)
+            .block(32)
+            .lr(5e-3)
+            .seed(3)
+            .device(crate::chat_fixture::cpu())
+            .out_dir(dir.join(out))
+            .resume_state(state)
+            .checkpoint_every(2)
+            .expert_parallel(degree)
+            .data_parallel(rank)
+            .run()
+    };
+    let replicated = ranks(4, brain::Sharding::Replicated, |rank| run(format!("rep{}", rank.rank()), &dir.join("rep.state"), rank, 1).expect("the rank pretrains"));
+    let split = ranks(4, brain::Sharding::Replicated, |rank| run(format!("ep{}", rank.rank()), &dir.join("ep.state"), rank, 2).expect("the expert-parallel rank pretrains"));
+    for o in &split {
+        assert_eq!((o.status, o.steps_completed, o.parallel.world_size), (FineTuneStatus::Completed, 2, 4));
+        assert_eq!(o.resolved["expert_parallel"], serde_json::json!(2));
+    }
+    let weights = |rank: usize| rank_state(&dir.join("ep.state"), rank, 2).into_iter().filter(|(name, _)| name.starts_with("w:")).collect::<Vec<_>>();
+    for rank in 1..4 {
+        assert_eq!(weights(0), weights(rank), "rank {rank} holds rank 0's weights bit for bit");
+    }
+    assert_ne!(split[0].weights_digest, replicated[0].weights_digest, "the experts were computed expert-parallel");
+    let (reference, got) = (exported(&replicated[0]), exported(&split[0]));
+    assert_eq!(got.iter().map(|t| &t.0).collect::<Vec<_>>(), reference.iter().map(|t| &t.0).collect::<Vec<_>>());
+    for ((tensor, a), (_, b)) in got.iter().zip(&reference) {
+        let scale = b.iter().fold(0f32, |m, v| m.max(v.abs())).max(1e-3);
+        let worst = a.iter().zip(b).fold(0f32, |m, (x, y)| m.max((x - y).abs()));
+        assert!(worst <= 1e-4 * scale, "{tensor} differs from the replicated group's by {worst} (scale {scale})");
+    }
+
     let rank = brain::DataParallel::in_process(4).unwrap().swap_remove(0);
-    let e = pretrain("quarter".to_string()).expert_parallel(2).data_parallel(rank).check().expect_err("half the group");
-    assert!(e.to_string().contains("2 of the group's 4 ranks"), "{e}");
+    let e = Pretrain::from_pretrained(made.checkpoint.to_str().unwrap()).corpus(dir.join("corpus.jsonl")).steps(1).batch(2).block(32).seed(3).out_dir(dir.join("thirds")).expert_parallel(3).data_parallel(rank).check().expect_err("three of four");
+    assert!(e.to_string().contains("ep=3 does not divide"), "{e}");
 }

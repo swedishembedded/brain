@@ -916,8 +916,10 @@ impl Pretrain {
     /// layer for every rank's tokens, which reach it and return in an all-to-all exchange each forward and backward,
     /// and holds that shard's weight gradients; the dense tensors stay replicated and reduce over the group as before.
     /// The step is the replicated group's within the reduction band (the expert GEMMs sum in another order). 1 (the
-    /// default) keeps every expert on every rank. The degree must be the group's size (an expert group smaller than
-    /// the data-parallel group is not formed yet) and the experts must split evenly over it; a degree above one is
+    /// default) keeps every expert on every rank. The degree must divide the group's size: below it, its consecutive
+    /// ranks form an expert group, every expert group exchanges in the same all-to-all of the group
+    /// ([`model::SubGroup`]) and each expert's gradient reduces over every rank with the dense tensors. The experts
+    /// must split evenly over the degree; a degree above one is
     /// refused by name for an architecture without routed experts, without a group, and beside a sharded state, a
     /// utility probe or probe passes. Part of the run's resume identity when above one.
     pub fn expert_parallel(mut self, degree: u32) -> Self {

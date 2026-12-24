@@ -741,6 +741,21 @@ Done (WP-02 token data, data part of WP-09):
   `it::pretrain_ranks::qwen35moe_pretrains_with_its_experts_split_over_the_ranks_*` (two in-process ranks split two
   ways land within 1e-4 of each tensor's scale of the replicated group, ranks bit-identical; the resume and the
   refusals), `trainjob` `it::pretrain_research::served_pretraining_holds_expert_parallel_*`.
+- PT-B23 expert groups smaller than the data-parallel group (B-030, 2026-12-24): a degree that divides the group
+  forms expert groups of consecutive ranks (`Grid::ep_group`; world 4 split 2 ways is ranks 0-1 and 2-3). Below the
+  group's size the expert group is a `model::SubGroup` of the data-parallel group: its all-to-all is the group's own
+  with an empty part for every rank outside it, so every expert group of the run exchanges in one call of the group
+  (they run the same steps in lockstep), a part arriving from outside the group is refused naming the rank (the
+  groups are out of step), and the device path passes zero-length splits; it offers no other collective. No second
+  connection is formed, so it holds alike for an in-process group and a launched job's network group. The expert
+  weighting is unchanged: each rank's shard gradient sums its own expert group's rows scaled by micro-batches over its
+  weight, and the reduction over every rank adds the expert groups. `Pretrain::expert_parallel` and the served
+  `pretrain`'s `expert_parallel` take any divisor of the run's ranks. Tests: `model` lib `subgroup::tests` (two
+  sub-groups of a 4-rank group exchange among their own ranks in one call, stray rows and other ops refused), `sdk`
+  `it::pretrain_ranks::qwen35moe_pretrains_with_expert_groups_smaller_than_the_group_*` (four in-process ranks split
+  two ways land within 1e-4 of each tensor's scale of the replicated four-rank group, all four ranks bit-identical; a
+  degree of 3 of 4 refused), `trainjob` `it::pretrain_research::served_pretraining_holds_expert_parallel_*` (3 of 2
+  cards refused). A launched job's sub-group is the same type over its network group; no multi-process run of it here.
 - PT-B23 fault cases inside the optimizer step and the checkpoint write (B-035, 2026-12-24): the fault harness
   injects `kill-in-broadcast@N` (the owners' broadcast of a step's updated tensors) and `kill-in-state-write` (a new
   `StepPhase::StateWriting`: the optimizer state beside the resume file written, the resume file not). Test: `qwen3`
@@ -851,9 +866,9 @@ WP-07 architecture (B-016..B-020)
   `model::helix` component and a plan option, not yet run by a family).
 
 WP-09 distributed (B-025..B-035, CPU part)
-- PT-B23 (rest, see Status) expert parallelism beyond the CPU part (B-030): an expert group smaller than the
-  data-parallel group (`DataParallel::expert_group` lays the ranks out as a `Grid` and refuses `ep < world` by name;
-  in-process sub-groups and a job's sub-communicators are not formed), expert weights and their optimizer state
+- PT-B23 (rest, see Status) expert parallelism beyond the CPU part (B-030): a multi-process job run with expert
+  groups smaller than the job (the sub-group is formed over the job's group, tested in process only), expert weights
+  and their optimizer state
   sharded instead of replicated (each rank still holds every expert and gathers its shard into banks every layer
   forward and backward), the expert-parallel exchange on the cards and across two nodes (not run here); a served
   end-to-end multi-server resize run (the record and the ranks' reshard are tested, two real servers are not).

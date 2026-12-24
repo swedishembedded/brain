@@ -459,8 +459,10 @@ impl DataParallel {
     /// The expert group this rank trains a model's routed experts over when they are split `degree` ways
     /// ([`crate::Pretrain::expert_parallel`]): the group's ranks laid out as a [`model::Grid`] of `world` replicas in
     /// expert groups of `degree` (rank `r` holds expert shard `r % degree` of group `r / degree`). `None` for a degree
-    /// of one (every rank holds every expert). Refused by name for a degree that does not divide the group, and for an
-    /// expert group smaller than the group: only the whole group is formed as an expert group so far.
+    /// of one (every rank holds every expert). An expert group of the whole group exchanges over it; a smaller one is a
+    /// [`model::SubGroup`] of its `degree` consecutive ranks, carried over the group's own all-to-all, so every expert
+    /// group of the run exchanges in the same call while the dense gradients still reduce over every rank. Refused by
+    /// name for a degree that does not divide the group.
     pub(crate) fn expert_group(&self, degree: u32) -> Result<Option<model::moe::ep::ExpertParallel>> {
         let world = self.world();
         if degree <= 1 {
@@ -468,12 +470,12 @@ impl DataParallel {
         }
         let grid = model::Grid::new(1, 1, world).with_ep(degree as usize);
         grid.check().map_err(|why| Error::InvalidRequest(format!("expert parallelism over {degree} ranks: {why}")))?;
-        if grid.ep_group(self.rank).len() != world {
-            return Err(Error::InvalidRequest(format!(
-                "expert parallelism over {degree} of the group's {world} ranks: an expert group smaller than the data-parallel group is not formed yet; split the experts over all {world} ranks"
-            )));
-        }
-        Ok(Some(model::moe::ep::ExpertParallel { collective: Arc::clone(&self.group), rank: grid.expert_shard(self.rank) }))
+        let members = grid.ep_group(self.rank);
+        let collective: Arc<dyn Collective> = match members.len() == world {
+            true => Arc::clone(&self.group),
+            false => Arc::new(model::SubGroup::new(Arc::clone(&self.group), members).map_err(|why| Error::InvalidRequest(format!("expert parallelism over {degree} ranks: {why}")))?),
+        };
+        Ok(Some(model::moe::ep::ExpertParallel { collective, rank: grid.expert_shard(self.rank) }))
     }
 
     /// What the group shards across its ranks.

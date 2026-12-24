@@ -599,7 +599,10 @@ let ranks = brain::DataParallel::in_process(3)?
 run's data-parallel group (qwen35moe): rank `i` computes expert shard `i` of every layer for every rank's tokens,
 exchanged in an all-to-all each forward and backward, while the dense tensors stay replicated and reduce over the
 group as before. The step equals the replicated group's within the reduction band (the expert GEMMs sum in another
-order). The degree must be the group's size, the experts must split evenly over it and the state replicated; it is
+order). The degree must divide the group's size: its consecutive ranks form an expert group (world 4 split 2 ways is
+two expert groups, ranks 0-1 and 2-3), every expert group exchanges its rows in the same all-to-all of the group, and
+each expert's gradient reduces with the dense tensors over every rank. The experts must split evenly over the degree
+and the state be replicated; it is
 stated in `resolved.expert_parallel` and, above one, part of the resume identity. An architecture without routed
 experts, a run that is no rank, a sharded state and a utility probe or probe passes are refused by name.
 

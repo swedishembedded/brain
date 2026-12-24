@@ -79,6 +79,7 @@ brain-model	matopt	1
 brain-model	optimizer	1
 brain-model	pipesched	1
 brain-model	ringcollective	1
+brain-model	subgroup	1
 brain-model	roles	1
 brain-model	schedule	1
 brain-model	index_share	1

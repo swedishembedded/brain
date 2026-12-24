@@ -137,8 +137,8 @@ fn a_resumable_pretraining_run_reshards_onto_another_count_of_cards() {
     assert_reservation_returned(&rig);
 }
 
-/// `expert_parallel` at the door (B-030): the degree is held to the run's ranks (one card cannot split the experts two
-/// ways), an architecture without routed experts is refused by name before anything is trained, and `validate_only`
+/// `expert_parallel` at the door (B-030): the degree must divide the run's ranks (one card cannot split the experts two
+/// ways, two cannot split them three ways), an architecture without routed experts is refused by name before anything is trained, and `validate_only`
 /// states the degree the run would train with. (The split run itself is the SDK's `pretrain_ranks`.)
 #[test]
 fn served_pretraining_holds_expert_parallel_to_the_runs_ranks_and_its_architecture() {
@@ -151,7 +151,9 @@ fn served_pretraining_holds_expert_parallel_to_the_runs_ranks_and_its_architectu
         p
     };
     let e = run_action(&rig, ACTION, &spec(), params(json!({"expert_parallel": 2})), &[], &Frames::default()).unwrap_err();
-    assert!(e.contains("expert_parallel 2") && e.contains("it has 1"), "{e}");
+    assert!(e.contains("expert_parallel 2") && e.contains("does not divide its 1"), "{e}");
+    let e = run_action(&rig, ACTION, &spec(), params(json!({"expert_parallel": 3, "cards": 2, "validate_only": true})), &[], &Frames::default()).unwrap_err();
+    assert!(e.contains("expert_parallel 3") && e.contains("does not divide its 2"), "{e}");
     let e = run_action(&rig, ACTION, &spec(), params(json!({"expert_parallel": 2, "cards": 2, "validate_only": true})), &[], &Frames::default()).unwrap_err();
     assert!(e.contains("no routed experts"), "{e}");
     let valid = run_action(&rig, ACTION, &spec(), params(json!({"expert_parallel": 1, "cards": 2, "validate_only": true})), &[], &Frames::default()).expect("the check").outputs;

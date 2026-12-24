@@ -202,8 +202,8 @@ trains with the learning-rate scale its `init.json` records for each tensor, the
 or an `optimizer` that already groups those roles), each refused by name for an architecture that cannot run it and
 part of the run's identity, `expert_parallel` (split a mixture-of-experts model's routed experts over that many ranks:
 each computes its shard of every layer's experts for every rank's tokens, exchanged each forward and backward, the
-dense tensors replicated; the step is the replicated run's within the reduction band. Above one it must equal the
-run's ranks, `cards` or a job's world, with a replicated `sharding`; refused for an architecture without routed
+dense tensors replicated; the step is the replicated run's within the reduction band. Above one it must divide the
+run's ranks, `cards` or a job's world (consecutive ranks form an expert group), with a replicated `sharding`; refused for an architecture without routed
 experts, anything but qwen35moe; part of the run's identity above one), `initial_moments` (`{"digest"}` or `{"blob": "initial_moments"}`: a
 `brain-moments/1` file, as a growth's optimizer migration writes it, or a run's saved training state; a fresh run
 starts its AdamW moments from it, on the device or in host memory where the run keeps them, every optimised
