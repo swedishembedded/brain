@@ -121,7 +121,7 @@ distillation form, plus the tiny-qwen3 directional check through the seams at th
 `sdk/tests/it/from_scratch.rs::pretraining_trains_auxiliary_objective_terms_and_reports_each` (qwen3 trains every
 term and reports it, ouro refused through the capability). Open: the terms run on the host over logits formed there
 (`rows x vocab x d` per logit term per step): a device path for real vocabularies; a cached top-K teacher instead of
-a live teacher forward; other families opting in. Ouro (owner decision 2026-12-23, which the owner may override): a term on Ouro is defined over the same
+a live teacher forward; other families opting in. Ouro (owner decision 2026-12-23, confirmed 2026-12-24): a term on Ouro is defined over the same
 exit-weighted mixture Ouro's own loss uses, the expectation over each position's exit distribution, with gradients
 flowing into the exit gates; residual and hidden-state terms read the final pass. Built for `z_loss`,
 `label_smoothing`, `multi_token` and `intermediate_head` (`ObjectiveTerms::forward_part` with a row weight per pass and
@@ -833,9 +833,7 @@ measured/calculated/estimated/unknown, phase seconds) and `hardware`; each step 
 ## Finish for release
 
 WP-05 optimizers and schedules (B-007..B-011, B-010)
-- PT-B10 PreFira (scaled low-rank): no publication of that name was found (the nearest is Fira,
-  arXiv:2410.01623); it needs its citation before a reference can be written, and is not invented here. The
-  Monarch parameterization itself (`P1 L P2 R` layers in a model) is architecture work; `monarch_muon` updates
+- PT-B10 The Monarch parameterization itself (`P1 L P2 R` layers in a model) is architecture work; `monarch_muon` updates
   a factor such a layer stores.
 - PT-B11 a LoRA or layer-streamed build of any family declares no roles (huginn's full build declares them since
   2026-12-23).
@@ -868,6 +866,9 @@ WP-10 accounting (B-037..B-041)
 - PT-B26 (rest) Nestor's device path (a WGSL kernel) and the larger families opting in; gpt2 runs it on the host.
 
 ## Needs a GPU run or hardware
+
+Owner decision 2026-12-24: these stay here and run on GPU machines; this workstation runs only small CPU
+tests. PreFira (B-008) is dropped from the specification: no publication of that name exists.
 
 - Device kernels for Lion, SGD, Adafactor and the matrix rules (bf16 Newton-Schulz GEMM chains), their
   throughput, and matrix optimizers under parameter sharding across NCCL ranks (B-028).
