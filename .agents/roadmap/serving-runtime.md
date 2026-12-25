@@ -50,8 +50,8 @@ admission; `tracestate` is carried on the invocation but not echoed.
 Measured with `brain perf run` on gpu0 of the two-P40 host (CUDA backend, release
 build, Qwen3-1.7B as stored: bf16 weights, int8 KV); gpu0 had 310 MiB of foreign
 memory, gpu1 21.5 GB (another session's server), the host was shared with other
-sessions' builds and browser runs. Formal comparisons go through the root
-`svenloop-tools perf compare` (interleaved A B A B, 3 repeats a side, its own
+sessions' builds and browser runs. Formal comparisons go through an interleaved
+comparison (A B A B, 3 repeats a side, its own
 host and gpu0 leases); a comparison it marks invalid for host load says so here.
 
 - Engine-direct sweep (`--target qwen:<dir> --workload interactive --output 128
